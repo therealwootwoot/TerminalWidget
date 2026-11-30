@@ -660,7 +660,7 @@ if (-not (Get-Command Get-LayoutNames -ErrorAction SilentlyContinue)) {
     exit 1
 }
 
-$script:AppVersion    = "14.6"
+$script:AppVersion    = "14.8"
 $script:SchemaVersion = 5
 $script:AppTitle      = "Terminal Widget v$($script:AppVersion)"
 
@@ -1011,6 +1011,7 @@ $defaultConfig = [PSCustomObject]@{
     PosChartRange         = "1Y"
     PosChartAvg           = $true
     PosChartMarks         = $true
+    PosChartLevels        = $true             # own target and price alerts as lines
     PrivacyMode           = $false            # F9: hide amounts, keep percentages
     RecentTickers         = @()               # last opened tickers (search list)
     ShowPrevClose         = $true             # dotted previous-close line in the chart

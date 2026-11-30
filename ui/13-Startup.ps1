@@ -1656,6 +1656,10 @@ function Invoke-SmokeTest {
                 if ($c.Bookings.Rows.Count -lt 1 -or $c.Years.Rows.Count -lt 1 -or $c.Brokers.Rows.Count -lt 1) { return "tables: bookings $($c.Bookings.Rows.Count), years $($c.Years.Rows.Count), brokers $($c.Brokers.Rows.Count)" }
                 Set-PositionView "Chart"; $c.MouseX = [int]($c.Chart.Width * 0.55); $c.Chart.Invalidate(); $c.Dlg.Refresh()
                 & $script:SmokeShot "67-position-chart" $c.Dlg
+                Set-OwnTarget -Sym "NVDA" -Price 190 -Currency "USD"; $c.Chart.Refresh()
+                if (@(Get-PositionLevels -Sym "NVDA" -Currency "USD" | Where-Object { $_.Kind -eq "Target" }).Count -ne 1) { return "own target is no chart line" }
+                & $script:SmokeShot "69-position-levels" $c.Dlg
+                Set-OwnTarget -Sym "NVDA" -Price 0 -Currency ""
                 $c.MouseX = -1; $script:Config.PosChartRange = "Max"; Set-PositionView "Chart"; $c.Dlg.Refresh()
                 & $script:SmokeShot "68-position-chart-all" $c.Dlg
                 $script:Config.PosChartRange = "1Y"

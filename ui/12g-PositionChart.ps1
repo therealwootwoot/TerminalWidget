@@ -29,6 +29,20 @@ function Get-PositionRangeMonths {
     switch ($Id) { "3M" { return 3 } "1Y" { return 12 } "3Y" { return 36 } default { return 0 } }
 }
 
+function Get-PositionLevels {
+    # horizontal lines: the own price target and the price alerts of this symbol, in the currency of the chart
+    param([string]$Sym, [string]$Currency)
+    $out = @()
+    $own = Get-OwnTarget $Sym
+    if ($null -ne $own) { $out += [PSCustomObject]@{ Price = [double](Convert-CurrencyValue -Amount ([double]$own.Price) -FromCurrency ([string]$own.Currency) -ToCurrency $Currency); Label = (Tr "Zielkurs"); Kind = "Target" } }
+    foreach ($a in @($script:Alerts.ToArray())) {
+        if (([string]$a.Ticker).ToUpper() -ne $Sym -or (Get-AlertKind ([string]$a.Condition)) -ne "PRICE") { continue }
+        if ((Get-AlertStatusName -Alert $a) -notin @("Active", "Hit")) { continue }
+        $out += [PSCustomObject]@{ Price = [double](Convert-CurrencyValue -Amount ([double]$a.TargetPrice) -FromCurrency ([string]$a.Currency) -ToCurrency $Currency); Label = ("{0} {1}" -f (Tr "Alarm"), [string]$a.Condition); Kind = "Alert" }
+    }
+    return $out
+}
+
 function Write-PositionChart {
     param($G, [int]$W, [int]$H)
     $c = $script:PosCtl
@@ -65,6 +79,13 @@ function Write-PositionChart {
         if ($showAvg -and -not [double]::IsNaN($avg[$i])) { if ($avg[$i] -lt $lo) { $lo = $avg[$i] }; if ($avg[$i] -gt $hi) { $hi = $avg[$i] } }
     }
     if ($showMarks) { foreach ($m in $data.Markers) { if ($m.Kind -ne "D" -and [string]::CompareOrdinal([string]$m.Date, $dates[$i0]) -ge 0) { if ($m.Price -lt $lo) { $lo = $m.Price }; if ($m.Price -gt $hi) { $hi = $m.Price } } } }
+    # lines near the price widen the scale; far ones would flatten the chart and are left out
+    $levels = @()
+    if ([bool]$script:Config.PosChartLevels) {
+        $span = [math]::Max(0.01, $hi - $lo)
+        $levels = @(Get-PositionLevels -Sym $c.Ticker -Currency $cur | Where-Object { $_.Price -gt ($lo - $span * 0.5) -and $_.Price -lt ($hi + $span * 0.5) })
+        foreach ($lv in $levels) { if ($lv.Price -lt $lo) { $lo = $lv.Price }; if ($lv.Price -gt $hi) { $hi = $lv.Price } }
+    }
     $pad = [math]::Max(0.01, ($hi - $lo) * 0.08); $lo -= $pad; $hi += $pad
     $L = S 12; $R = $W - (S 70); $T = S 30; $B = $H - (S 24)
     if ($R - $L -lt 50 -or $B - $T -lt 50) { return }
@@ -104,6 +125,13 @@ function Write-PositionChart {
             if ($avg[$i] -ne $avg[$i - 1]) { $G.DrawLine($ap, (& $toX $i), (& $toY $avg[$i - 1]), (& $toX $i), (& $toY $avg[$i])) }
         }
         $ap.Dispose()
+    }
+    foreach ($lv in $levels) {
+        $col = if ($lv.Kind -eq "Target") { $colGreen } else { $p.Muted }
+        $y = & $toY $lv.Price
+        $lp = New-Object System.Drawing.Pen($col, 1); $lp.DashStyle = [System.Drawing.Drawing2D.DashStyle]::DashDot
+        $G.DrawLine($lp, [float]$L, $y, [float]$R, $y); $lp.Dispose()
+        Write-OvText $G ("{0} {1:N2}" -f $lv.Label, $lv.Price) $fontUi $col ($L + (S 4)) ([int]$y - (S 17)) (S 220) (S 16)
     }
     $marks = @{}
     if ($showMarks) {
@@ -207,12 +235,16 @@ function Add-PositionChart {
     $pn.Add_MouseMove({ param($sender, $e) if ($null -ne $script:PosCtl -and $script:PosCtl.MouseX -ne $e.X) { $script:PosCtl.MouseX = $e.X; $sender.Invalidate() } })
     $pn.Add_MouseLeave({ param($sender, $e) if ($null -ne $script:PosCtl) { $script:PosCtl.MouseX = -1; $sender.Invalidate() } })
     $menu = New-Object System.Windows.Forms.ContextMenuStrip
-    foreach ($def in @(@("PosChartAvg", "Einstandslinie zeigen"), @("PosChartMarks", "Käufe, Verkäufe, Dividenden zeigen"))) {
+    foreach ($def in @(@("PosChartAvg", "Einstandslinie zeigen"), @("PosChartMarks", "Käufe, Verkäufe, Dividenden zeigen"), @("PosChartLevels", "Zielkurs und Kursalarme zeigen"))) {
         $it = New-Object System.Windows.Forms.ToolStripMenuItem((Tr $def[1])); $it.Tag = $def[0]
         $it.Add_Click({ param($sender, $e) $key = [string]$sender.Tag; $script:Config.$key = -not [bool]$script:Config.$key; Save-Config; $script:PosCtl.Chart.Invalidate() })
         [void]$menu.Items.Add($it)
     }
-    $menu.Add_Opening({ param($sender, $e) foreach ($it in $sender.Items) { $it.Checked = [bool]$script:Config.([string]$it.Tag) } })
+    [void]$menu.Items.Add("-")
+    $own = New-Object System.Windows.Forms.ToolStripMenuItem((Tr "Eigenen Zielkurs setzen ..."))
+    $own.Add_Click({ Show-OwnTargetDialog $script:PosCtl.Ticker; $script:PosCtl.Chart.Invalidate() })
+    [void]$menu.Items.Add($own)
+    $menu.Add_Opening({ param($sender, $e) foreach ($it in $sender.Items) { if ($it -is [System.Windows.Forms.ToolStripMenuItem] -and $it.Tag) { $it.Checked = [bool]$script:Config.([string]$it.Tag) } } })
     $pn.ContextMenuStrip = $menu
     $Dlg.Controls.Add($pn)
     $script:PosCtl.Chart = $pn

@@ -55,6 +55,8 @@ foreach ($pair in @(
     @('Gewinn- und Verlustfarben stellst du in den Einstellungen ein.', 'Gain and loss colours are set in the settings.'),
     @('Speichern und anwenden', 'Save and apply'),
     @('Exportieren ...', 'Export ...'),
+    @('Zielkurs und Kursalarme zeigen', 'Show price target and price alerts'),
+    @('Eigenen Zielkurs setzen ...', 'Set own price target ...'),
     @('Rekorde', 'Records'),
     @('zeitgew. {0:+0.0;-0.0;0.0}% · Index {1:+0.0;-0.0;0.0}%', 'time-w. {0:+0.0;-0.0;0.0}% · index {1:+0.0;-0.0;0.0}%'),
     @('Schwächster Tag', 'Worst day'),
