@@ -217,7 +217,7 @@ function Show-AnalysisDialog {
     $pr.Controls.Add($lblFxInfo)
     $gFx = New-V8Grid $pr 0 (S 30) (S 976) (S 490)
     $gFx.Anchor = $aAll; $gFx.Visible = $false
-    foreach ($cd in @(@("Ticker", "Symbol", 80), @("Cur", "Whg", 50), @("FxBuy", "FX beim Kauf", 84), @("FxNow", "FX heute", 84), @("FxChg", "FX %", 64), @("Cost", "Einstand", 96), @("Value", "Wert", 96), @("Total", "Gesamt", 90), @("Market", "Kursgewinn", 96), @("CurGain", "Währungsgewinn", 106), @("MarketPct", "Kurs %", 72), @("CurPct", "Währung %", 80))) {
+    foreach ($cd in @(@("Ticker", "Symbol", 72), @("Cur", "Whg", 46), @("FxBuy", "FX Kauf", 76), @("FxNow", "FX heute", 80), @("FxChg", "FX %", 60), @("Cost", "Einstand", 88), @("Value", "Wert", 88), @("Total", "Gesamt", 84), @("Market", "Kursgewinn", 98), @("CurGain", "Währungsgewinn", 128), @("MarketPct", "Kurs %", 68), @("CurPct", "Währung %", 96))) {
         Add-V8Column $gFx $cd[0] $cd[1] $cd[2] -ReadOnly
         if ($cd[0] -notin @("Ticker", "Cur")) {
             $gFx.Columns[$cd[0]].DefaultCellStyle.Alignment = [System.Windows.Forms.DataGridViewContentAlignment]::MiddleRight

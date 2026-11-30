@@ -1747,7 +1747,7 @@ function Invoke-SmokeTest {
                         if ($html -match 'text-anchor="end" dominant-baseline') { return "axis amounts in private report" }
                         # strict: apart from the key figures (masked by id) a number may only stand in these columns
                         $free = @("Ticker", "Seit", "XIRR p.a.", "Gruppe", "Anteil", "Jahr", "Jan", "Feb", "Mär", "Mrz", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez", "Gesamt %", "Kennzahl", "Depot", "Benchmark",
-                            "Rendite", "zum Vorjahr", "Rhythmus", "Letzte", "Pro Jahr", "auf EK", "Nächster Ex-Tag", "Zahltag", "Quartalszahlen")
+                            "Rendite", "FX Kauf", "FX heute", "zum Vorjahr", "Rhythmus", "Letzte", "Pro Jahr", "auf EK", "Nächster Ex-Tag", "Zahltag", "Quartalszahlen")
                         $sectionNo = 0
                         foreach ($part in [regex]::Split($html, '(?=<h2>)')) {
                             if ($part -notmatch '<h2>') { continue }

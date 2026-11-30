@@ -58,7 +58,7 @@ foreach ($pair in @(
     @('Währungseffekt: welcher Teil des Ergebnisses kommt vom Kurs, welcher vom Wechselkurs', 'Currency effect: which part of the result comes from the price, which from the exchange rate'),
     @('Ergebnis je Position', 'Result per position'),
     @('Währungseffekt', 'Currency effect'),
-    @('FX beim Kauf', 'FX at purchase'),
+    @('FX Kauf', 'FX bought'),
     @('FX heute', 'FX today'),
     @('Kursgewinn', 'Market profit'),
     @('Währungsgewinn', 'Currency profit'),
