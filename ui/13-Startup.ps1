@@ -210,6 +210,90 @@ $lstAlerts.Add_MouseUp({
     $alertMenu.Show($sender, $e.Location)
 })
 
+# ---- 14.2: alert list as cards (or the old one-line list) ----
+$script:AlertCardInfo = @{}
+
+function Set-AlertListStyle {
+    param([string]$Style)
+    if ($Style -ne "Lines") { $Style = "Cards" }
+    $script:Config.AlertListStyle = $Style
+    # the two item heights need a new handle, so switch the mode off and on
+    $lstAlerts.DrawMode = [System.Windows.Forms.DrawMode]::Normal
+    if ($Style -eq "Cards") {
+        $lstAlerts.ItemHeight = S 46
+        $lstAlerts.DrawMode = [System.Windows.Forms.DrawMode]::OwnerDrawFixed
+        $lstAlerts.ItemHeight = S 46
+        $lstAlerts.HorizontalScrollbar = $false
+    } else {
+        $lstAlerts.ItemHeight = $fontMono.Height + 2
+        $lstAlerts.HorizontalScrollbar = $true
+    }
+    $lstAlerts.Invalidate()
+}
+
+function Update-AlertCardInfo {
+    $map = @{}
+    if ([string]$script:Config.AlertListStyle -ne "Lines") {
+        foreach ($r in @(Get-AlertOverviewRows)) { $map[[string]$r.Id] = $r }
+    }
+    $script:AlertCardInfo = $map
+}
+
+function Write-AlertCard {
+    param($Sender, $E)
+    $p = $script:Pal
+    $g = $E.Graphics
+    $i = $E.Index
+    $back = New-Object System.Drawing.SolidBrush($p.Input)
+    $g.FillRectangle($back, $E.Bounds); $back.Dispose()
+    if ($i -lt 0) { return }
+    $b = $E.Bounds
+    if ($i -ge $script:Alerts.Count) {
+        # empty state: the help lines stay plain text
+        [System.Windows.Forms.TextRenderer]::DrawText($g, (Tr-Status ([string]$Sender.Items[$i])), $fontUi, (New-Object System.Drawing.Point(($b.X + (S 8)), ($b.Y + (S 6)))), $p.Muted)
+        return
+    }
+    $a = $script:Alerts[$i]
+    $row = $script:AlertCardInfo[[string]$a.Id]
+    $status = if ($null -ne $row) { [string]$row.Status } else { Get-AlertStatusName -Alert $a }
+    $selected = (($E.State -band [System.Windows.Forms.DrawItemState]::Selected) -ne 0)
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $card = New-Object System.Drawing.RectangleF([float]($b.X + (S 3)), [float]($b.Y + (S 2)), [float]($b.Width - (S 7)), [float]($b.Height - (S 4)))
+    $fill = New-Object System.Drawing.SolidBrush($(if ($selected) { $p.AccentSubtle } else { $p.Card }))
+    Fill-RoundedRect $g $fill $card ([float](S 6)) $null 0; $fill.Dispose()
+    $col = switch ($status) { "Hit" { $p.Warn } "Active" { $p.Accent } default { $p.Muted } }
+    $bar = New-Object System.Drawing.SolidBrush($col)
+    $g.FillRectangle($bar, ($b.X + (S 7)), ($b.Y + (S 9)), (S 3), ($b.Height - (S 18))); $bar.Dispose()
+    $x = $b.X + (S 16); $w = $b.Width - (S 26)
+    $right = switch ($status) {
+        "Hit"     { Tr "ausgelöst" }
+        "Paused"  { Tr "Pause" }
+        "Expired" { Tr "abgelaufen" }
+        default   { if ($null -ne $row) { [string]$row.Gap } else { "" } }
+    }
+    Write-OvText $g ([string]$a.Ticker) $fontUiBold $(if ($status -in @("Paused", "Expired")) { $p.Muted } else { $p.Text }) $x ($b.Y + (S 5)) ($w - (S 90)) (S 18)
+    Write-OvText $g $right $fontUiBold $col ($x + $w - (S 90)) ($b.Y + (S 5)) (S 90) (S 18) "Right"
+    $what = if ($null -ne $row) { [string]$row.What } else { Format-AlertBody -Alert $a }
+    if ($null -ne $row -and $row.Now -and $row.Now -ne [string][char]0x2013) { $what += "  " + [char]0x00B7 + "  " + (Tr "jetzt") + " " + $row.Now }
+    if ($a.Note) { $what += "  " + [char]0x00B7 + "  " + $a.Note }
+    Write-OvText $g $what $fontUi $p.Muted $x ($b.Y + (S 23)) $w (S 17)
+    # how close: full line = about to fire, empty = 20 % or more to go
+    if ($status -eq "Active" -and $null -ne $row -and $row.Score -lt [double]::MaxValue) {
+        $near = [math]::Max(0.0, 1.0 - [math]::Min(20.0, [double]$row.Score) / 20.0)
+        $track = New-Object System.Drawing.SolidBrush($p.Input); $g.FillRectangle($track, $x, ($b.Bottom - (S 6)), $w, (S 2)); $track.Dispose()
+        $nb = New-Object System.Drawing.SolidBrush($col); $g.FillRectangle($nb, $x, ($b.Bottom - (S 6)), [int]($w * $near), (S 2)); $nb.Dispose()
+    }
+}
+
+$lstAlerts.IntegralHeight = $false
+$lstAlerts.Add_DrawItem({ param($sender, $e) try { Write-AlertCard -Sender $sender -E $e } catch { Write-WidgetLog "Alert card: $($_.Exception.Message)" "WARN" } })
+$lstAlerts.Add_Resize({ param($sender, $e) $sender.Invalidate() })
+$miAlStyle = New-Object System.Windows.Forms.ToolStripMenuItem((Tr "Als Karten anzeigen"))
+$miAlStyle.Add_Click({ Set-AlertListStyle $(if ([string]$script:Config.AlertListStyle -eq "Lines") { "Cards" } else { "Lines" }); Save-Config; Refresh-WatchlistAndAlerts })
+[void]$alertMenu.Items.Add($miAlStyle)
+$alertMenu.Add_Opening({ $miAlStyle.Checked = ([string]$script:Config.AlertListStyle -ne "Lines") })
+Set-AlertListStyle ([string]$script:Config.AlertListStyle)
+
 # Header Ticker Dropdown & Live Search Events
 $btnTickerDrop.Add_Click({
     $lstCurrencyDropdown.Visible = $false

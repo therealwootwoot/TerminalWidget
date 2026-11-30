@@ -1070,6 +1070,7 @@ function Refresh-WatchlistAndAlerts {
     if ($lblWlDetail.Visible) { Update-WatchDetail }
 
     $alSel = $lstAlerts.SelectedIndex
+    if (Get-Command Update-AlertCardInfo -ErrorAction SilentlyContinue) { Update-AlertCardInfo }
     $lstAlerts.BeginUpdate()
     $lstAlerts.Items.Clear()
     foreach ($a in $script:Alerts) {
