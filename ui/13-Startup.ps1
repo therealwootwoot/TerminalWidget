@@ -1630,6 +1630,55 @@ function Invoke-SmokeTest {
             return ""
         } 6000
     } 9000
+    Invoke-SmokeStep "V12.4 trades page" {
+        # test sales only in memory; nothing is saved
+        $before = $script:Transactions.ToArray()
+        $wasPriv = $script:Config.PrivacyMode
+        try {
+            $mk = { param($d, $s, $t, $n, $px) [PSCustomObject]@{ Id = [Guid]::NewGuid().ToString("N"); Date = $d; Ticker = $s; Type = $t; Shares = [double]$n; Price = [double]$px; Fee = 1.0; Currency = "USD"; Realized = 0.0; Note = "smoke"; Broker = "" } }
+            foreach ($tx in @(
+                (& $mk "2024-02-05" "NVDA" "Kauf" 10 70), (& $mk "2024-09-03" "NVDA" "Verkauf" 4 110),
+                (& $mk "2024-03-04" "MSFT" "Kauf" 6 410), (& $mk "2025-04-08" "MSFT" "Verkauf" 3 360),
+                (& $mk "2025-05-05" "NVDA" "Verkauf" 2 115))) { $script:Transactions.Add($tx) }
+            foreach ($priv in @($false, $true)) {
+                $script:Config.PrivacyMode = $priv
+                & $probeRun { Show-AnalysisDialog -Page "Trades" } {
+                    $ac = $script:AnaCtl
+                    if ($null -eq $ac -or $null -eq $ac.TrGrid) { return "window not open" }
+                    if ($null -eq $ac.Model) { return "analysis still loading" }
+                    if ($ac.TrGrid.Rows.Count -lt 3) { return "rows: $($ac.TrGrid.Rows.Count) $($ac.TrInfo.Text)" }
+                    if (@($ac.TrInfo.Text -split "`r`n").Count -ne 3) { return "summary: $($ac.TrInfo.Text)" }
+                    $ac.Dlg.Refresh()
+                    if ($script:Config.PrivacyMode) {
+                        & $script:SmokeShot "55-analysis-trades-privacy" $ac.Dlg
+                        foreach ($r in $ac.TrGrid.Rows) { foreach ($n in @("Shares", "Proceeds", "Cost", "Result")) { if ([string]$r.Cells[$n].FormattedValue -match '\d') { return "amount visible in $n" } } }
+                        if ($ac.TrInfo.Text -match '\d[\d.,]* (EUR|USD)') { return "amount visible: $($ac.TrInfo.Text)" }
+                        $html = Join-Path $env:TEMP "tw-trades-report.html"
+                        [void](Export-AnalysisReport -Path $html)
+                        $text = [IO.File]::ReadAllText($html)
+                        Remove-Item $html -ErrorAction SilentlyContinue
+                        if ($text -notmatch 'Abgeschlossene Trades') { return "report without trades" }
+                    } else {
+                        & $script:SmokeShot "54-analysis-trades" $ac.Dlg
+                        $script:SmokeNotes.Add("trades: $($ac.TrInfo.Text -replace "`r`n", ' / ')")
+                        $all = $ac.TrGrid.Rows.Count
+                        $ix = $ac.TrYear.Items.IndexOf("2024")
+                        if ($ix -lt 1) { return "year list" }
+                        $ac.TrYear.SelectedIndex = $ix; Update-AnalysisTrades
+                        if ($ac.TrGrid.Rows.Count -ge $all -or $ac.TrGrid.Rows.Count -lt 1) { return "year filter: $($ac.TrGrid.Rows.Count) of $all" }
+                        $ac.TrYear.SelectedIndex = 0; $ac.TrSort.SelectedIndex = 2; Update-AnalysisTrades
+                        if ($ac.TrGrid.Rows.Count -ne $all) { return "sorting loses rows" }
+                        $ac.TrSort.SelectedIndex = 0; Update-AnalysisTrades
+                    }
+                    return ""
+                } 6000
+            }
+        } finally {
+            $script:Config.PrivacyMode = $wasPriv
+            $script:Transactions.Clear()
+            foreach ($tx in $before) { $script:Transactions.Add($tx) }
+        }
+    } 18000
     Invoke-SmokeStep "V12.0 full report" {
         $keepP = $script:Config.PrivacyMode
         try {

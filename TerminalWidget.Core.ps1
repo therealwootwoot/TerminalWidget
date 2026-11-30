@@ -1423,6 +1423,76 @@ function Convert-AmountOnDate {
     return @{ Value = (($Amount / $rates[0]) * $rates[1]); Approx = $approx }
 }
 
+function Get-FifoHeldDays {
+    # takes Shares from the oldest lots (the list is changed) -> Days = share-weighted age on Date,
+    # First = buy date of the oldest sold share; Days is -1 when no date could be read
+    param([System.Collections.Generic.List[object]]$Lots, [double]$Shares, [string]$Date)
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $left = $Shares; $sum = 0.0; $n = 0.0; $first = ""
+    $end = [DateTime]::MinValue
+    $okEnd = [DateTime]::TryParseExact($Date, "yyyy-MM-dd", $inv, [System.Globalization.DateTimeStyles]::None, [ref]$end)
+    while ($left -gt 0.000001 -and $Lots.Count -gt 0) {
+        $lot = $Lots[0]
+        $take = [math]::Min($left, [double]$lot.Shares)
+        $start = [DateTime]::MinValue
+        if ($okEnd -and [DateTime]::TryParseExact([string]$lot.Date, "yyyy-MM-dd", $inv, [System.Globalization.DateTimeStyles]::None, [ref]$start)) {
+            $sum += $take * ($end - $start).TotalDays
+            $n += $take
+            if (-not $first) { $first = [string]$lot.Date }
+        }
+        $lot.Shares -= $take
+        $left -= $take
+        if ($lot.Shares -le 0.000001) { $Lots.RemoveAt(0) }
+    }
+    $days = -1
+    if ($n -gt 0) { $days = [int][math]::Round($sum / $n) }
+    return @{ Days = $days; First = $first }
+}
+
+function Get-ClosedTrades {
+    # every sale of all years (same numbers as the yearly report), oldest first
+    param([array]$Transactions, [string]$Base = "EUR", [hashtable]$History = @{}, [hashtable]$FallbackFromEur = @{}, [hashtable]$Splits = @{})
+    $years = @(@($Transactions) | Where-Object { $null -ne $_ -and [string]$_.Type -eq "Verkauf" -and [string]$_.Date -match '^\d{4}-' } | ForEach-Object { [int]([string]$_.Date).Substring(0, 4) } | Sort-Object -Unique)
+    foreach ($y in $years) {
+        $rep = Get-RealizedReport -Transactions $Transactions -Year $y -Base $Base -History $History -FallbackFromEur $FallbackFromEur -Splits $Splits
+        foreach ($r in @($rep.Rows)) {
+            if ($r.Type -ne "Verkauf") { continue }
+            $pct = [double]::NaN
+            if ([double]$r.Cost -gt 0) { $pct = [double]$r.Result / [double]$r.Cost * 100.0 }
+            # sale price per share in today's shares (price histories are split-adjusted)
+            $price = [double]$r.Amount / [double]$r.Shares
+            $price = $price / (Get-SplitFactorAfter -Splits $Splits -Ticker $r.Ticker -Date $r.Date)
+            $r | Add-Member -NotePropertyName Pct -NotePropertyValue $pct -Force
+            $r | Add-Member -NotePropertyName SalePrice -NotePropertyValue $price -Force
+            $r
+        }
+    }
+}
+
+function Get-TradeStats {
+    # summary of sales (Result in one currency); $null without rows. A result of exactly 0 counts as no win.
+    param($Trades)
+    $rows = @(@($Trades) | Where-Object { $null -ne $_ })
+    if ($rows.Count -eq 0) { return $null }
+    $wins = @($rows | Where-Object { [double]$_.Result -gt 0.000001 })
+    $losses = @($rows | Where-Object { [double]$_.Result -lt -0.000001 })
+    $sumW = 0.0; foreach ($r in $wins) { $sumW += [double]$r.Result }
+    $sumL = 0.0; foreach ($r in $losses) { $sumL += [double]$r.Result }
+    $net = 0.0; foreach ($r in $rows) { $net += [double]$r.Result }
+    $avgDays = { param($list) $d = @($list | Where-Object { [int]$_.HeldDays -ge 0 }); if ($d.Count -eq 0) { return [double]::NaN }; $s = 0.0; foreach ($x in $d) { $s += [int]$x.HeldDays }; return $s / $d.Count }
+    $sorted = @($rows | Sort-Object -Property @{ Expression = { [double]$_.Result } })
+    return [PSCustomObject]@{
+        Count = $rows.Count; Wins = $wins.Count; Losses = $losses.Count
+        WinRate = 100.0 * $wins.Count / $rows.Count
+        Net = $net
+        AvgWin = $(if ($wins.Count) { $sumW / $wins.Count } else { [double]::NaN })
+        AvgLoss = $(if ($losses.Count) { $sumL / $losses.Count } else { [double]::NaN })
+        ProfitFactor = $(if ($sumL -lt 0) { $sumW / - $sumL } else { [double]::NaN })
+        DaysWin = (& $avgDays $wins); DaysLoss = (& $avgDays $losses)
+        Best = $sorted[$sorted.Count - 1]; Worst = $sorted[0]
+    }
+}
+
 function Get-RealizedReport {
     param(
         [array]$Transactions,
@@ -1456,6 +1526,8 @@ function Get-RealizedReport {
         $sh = 0.0
         $cost = 0.0
         $posApprox = $false
+        # v12.4: lots (oldest first) only to measure how long the sold shares were held
+        $lots = New-Object System.Collections.Generic.List[object]
         # v4.1: stock splits multiply the holding (the cost stays the same)
         $spl = @(Get-SplitEvents -Splits $Splits -Ticker $sym)
         $k = 0
@@ -1465,6 +1537,7 @@ function Get-RealizedReport {
             if ([string]::CompareOrdinal($date, $yearEnd) -gt 0) { break }
             while ($k -lt $spl.Count -and [string]::CompareOrdinal([string]$spl[$k].Date, $date) -le 0) {
                 if ($sh -gt 0) { $sh *= [double]$spl[$k].Ratio }
+                foreach ($lot in $lots) { $lot.Shares *= [double]$spl[$k].Ratio }
                 $k++
             }
             $inYear = $date.StartsWith($yearKey)
@@ -1479,6 +1552,7 @@ function Get-RealizedReport {
                     $cv = Convert-AmountOnDate -Amount (($q * $px) + $fee) -From $cur -To $base -Date $date -History $History -FallbackFromEur $FallbackFromEur
                     $cost += $cv.Value
                     $sh += $q
+                    $lots.Add(@{ Date = $date; Shares = $q })
                     if ($cv.Approx) { $posApprox = $true }
                 }
                 "Verkauf" {
@@ -1493,14 +1567,16 @@ function Get-RealizedReport {
                     $pr = Convert-AmountOnDate -Amount ($q * $px) -From $cur -To $base -Date $date -History $History -FallbackFromEur $FallbackFromEur
                     $fe = Convert-AmountOnDate -Amount $fee -From $cur -To $base -Date $date -History $History -FallbackFromEur $FallbackFromEur
                     $res = $pr.Value - $costPart - $fe.Value
+                    $held = Get-FifoHeldDays -Lots $lots -Shares $q -Date $date
                     $cost -= $costPart
                     $sh -= $q
-                    if ($sh -le 0.000001) { $sh = 0.0; $cost = 0.0 }
+                    if ($sh -le 0.000001) { $sh = 0.0; $cost = 0.0; $lots.Clear() }
                     if ($inYear) {
                         $rows.Add([PSCustomObject]@{
                             Date = $date; Ticker = $sym; Type = "Verkauf"; Shares = $q; Currency = $cur
                             Amount = ($q * $px); Proceeds = $pr.Value; Cost = $costPart; Fee = $fe.Value; Result = $res
                             Approx = ($pr.Approx -or $fe.Approx -or $posApprox)
+                            HeldDays = $held.Days; FirstBuy = $held.First
                         })
                     }
                     if ($sh -eq 0.0) { $posApprox = $false }
@@ -2956,6 +3032,7 @@ function Get-TerminalFunctions {
         "REBAL"  = @{ Scope = "G";  Desc = "Zielgewichte und Rebalancing-Vorschlag" }
         "RISK"   = @{ Scope = "G";  Desc = "Risiko: Drawdown, Volatilität, Sharpe, Beta, Korrelation" }
         "IBKR"   = @{ Scope = "G";  Desc = "IBKR-Import: Trades, Dividenden und Positionen per Flex-Bericht holen (nur lesen)" }
+        "TRADES" = @{ Scope = "G";  Desc = "Alle Verkäufe ausgewertet: Trefferquote, Haltedauer, Kurs seit dem Verkauf" }
         "MONAT"  = @{ Scope = "G";  Desc = "Rendite je Monat und Jahr (zeitgewichtet), Depot, Benchmark oder Abstand" }
         "HEAT"   = @{ Scope = "G";  Desc = "Heatmap des Depots (Größe = Anteil, Farbe = Tag %)" }
         "FULL"   = @{ Scope = "G";  Desc = "Liste als ganze Seite (Terminal): FULL PORT / FULL WATCH / FULL NEWS, FULL = zurück" }

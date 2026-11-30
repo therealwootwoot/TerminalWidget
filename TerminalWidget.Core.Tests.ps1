@@ -3704,3 +3704,49 @@ Describe "IBKR Flex import (12.2)" {
         ($c | ConvertTo-Json) | Should -Not -Match "abc|123456"
     }
 }
+
+Describe "Closed trades (12.4)" {
+    BeforeAll {
+        $script:tx124 = @(
+            [PSCustomObject]@{ Date = "2025-01-10"; Ticker = "AAA"; Type = "Kauf"; Shares = 10; Price = 100; Fee = 0; Currency = "EUR" }
+            [PSCustomObject]@{ Date = "2025-03-11"; Ticker = "AAA"; Type = "Kauf"; Shares = 10; Price = 200; Fee = 0; Currency = "EUR" }
+            [PSCustomObject]@{ Date = "2025-04-10"; Ticker = "AAA"; Type = "Verkauf"; Shares = 15; Price = 180; Fee = 0; Currency = "EUR" }
+            [PSCustomObject]@{ Date = "2026-04-10"; Ticker = "AAA"; Type = "Verkauf"; Shares = 5; Price = 120; Fee = 10; Currency = "EUR" }
+        )
+    }
+    It "takes the oldest shares first for the holding period" {
+        $t = @(Get-ClosedTrades -Transactions $script:tx124)
+        $t.Count | Should -Be 2
+        # 10 shares held 90 days, 5 held 30 days
+        $t[0].HeldDays | Should -Be 70
+        $t[0].FirstBuy | Should -Be "2025-01-10"
+        $t[1].HeldDays | Should -Be 395
+        $t[1].FirstBuy | Should -Be "2025-03-11"
+    }
+    It "keeps the money on average cost, like the yearly report" {
+        $t = @(Get-ClosedTrades -Transactions $script:tx124)
+        [math]::Round($t[0].Result, 2) | Should -Be 450
+        [math]::Round($t[0].Pct, 2) | Should -Be 20
+        [math]::Round($t[1].Result, 2) | Should -Be -160
+        $rep = Get-RealizedReport -Transactions $script:tx124 -Year 2026
+        [math]::Round($rep.Totals.SellNet, 2) | Should -Be -160
+    }
+    It "applies splits to the lots and to the sale price" {
+        $splits = @{ "AAA" = @(@{ Date = "2025-06-01"; Ratio = 2.0 }) }
+        $tx = @($script:tx124[0], [PSCustomObject]@{ Date = "2025-04-10"; Ticker = "AAA"; Type = "Verkauf"; Shares = 5; Price = 180; Fee = 0; Currency = "EUR" }, [PSCustomObject]@{ Date = "2025-07-09"; Ticker = "AAA"; Type = "Verkauf"; Shares = 10; Price = 90; Fee = 0; Currency = "EUR" })
+        $t = @(Get-ClosedTrades -Transactions $tx -Splits $splits)
+        $t[0].SalePrice | Should -Be 90
+        $t[1].HeldDays | Should -Be 180
+        [math]::Round($t[1].Result, 2) | Should -Be 400
+    }
+    It "summarises wins, losses and holding periods" {
+        $s = Get-TradeStats -Trades @(Get-ClosedTrades -Transactions $script:tx124)
+        $s.Count | Should -Be 2
+        $s.WinRate | Should -Be 50
+        [math]::Round($s.Net, 2) | Should -Be 290
+        [math]::Round($s.ProfitFactor, 4) | Should -Be 2.8125
+        $s.DaysWin | Should -Be 70
+        $s.DaysLoss | Should -Be 395
+        Get-TradeStats -Trades @() | Should -BeNullOrEmpty
+    }
+}
