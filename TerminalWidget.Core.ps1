@@ -3146,6 +3146,7 @@ function Get-TerminalFunctions {
         "FXE"    = @{ Scope = "G";  Desc = "Währungseffekt: welcher Teil des Ergebnisses kommt vom Kurs, welcher vom Wechselkurs" }
         "STICHTAG" = @{ Scope = "G";  Desc = "Depot an einem früheren Tag: Bestand, Wert und Gewinn" }
         "ZEITRAUM" = @{ Scope = "G";  Desc = "Ergebnis zwischen zwei Tagen: Kursentwicklung, Käufe, Verkäufe, Dividenden" }
+        "BLICK"  = @{ Scope = "G";  Desc = "Kurzblick an der Taskleiste: Depot heute, stärkste Bewegungen, Alarme, Termine" }
         "KOPIE"  = @{ Scope = "G";  Desc = "Zweitkopie: tägliche Sicherung zusätzlich in einen Ordner deiner Wahl" }
         "AUDIT"  = @{ Scope = "G";  Desc = "Buchungsprüfung: Fehler und Lücken in den Buchungen finden" }
         "TRADES" = @{ Scope = "G";  Desc = "Alle Verkäufe ausgewertet: Trefferquote, Haltedauer, Kurs seit dem Verkauf" }
@@ -5849,7 +5850,7 @@ function Get-PortableSettingKeys {
         "UiStyle", "RowDensity", "TapeSpeed", "ZebraRows", "UseIcons", "ShowStatusBar", "PortSimOpen", "WatchDetail", "ShowToasts", "PerMonitorDpi", "DayChangePill", "Animations", "FollowHighContrast",
         "ShowTrayNotifications", "NotifyMarketOpen", "NotifyEarnings", "QuietFrom", "QuietTo",
         "Layout", "Opacity", "TerminalShowWatch", "TerminalShowPortfolio", "TerminalChartPct", "CompactShow",
-        "UpDownScheme", "UpColor", "DownColor", "ShowArrows", "PriceFlash", "TrayFollowsDepot", "SnapToEdges",
+        "UpDownScheme", "UpColor", "DownColor", "ShowArrows", "PriceFlash", "TrayFollowsDepot", "TrayClickGlance", "LiveTitle", "GlanceSections", "GlanceRows", "SnapToEdges",
         "GlobalHotkey", "MonoFont", "FontScale", "AlignNumbersRight", "RoundCorners",
         "NewsRefreshMinutes", "NewsMoveThreshold", "NewsKeywords", "NewsKeywordWatch", "NewsMuted",
         "TooltipMode", "TooltipDelayMs", "HoverCards",
@@ -8456,4 +8457,80 @@ function Get-CombinedTrend {
     }
     if ($used -eq 0) { return @() }
     return $sum
+}
+
+# ---- 13.4: taskbar glance, live window title, selectable blocks ----
+function Get-SectionList {
+    # The user's chosen blocks, in his order. Unknown and double names are
+    # dropped. Nothing saved (or nothing valid) = the default list.
+    param($Saved, [string[]]$Choices, [string[]]$Default = @())
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($s in @($Saved)) {
+        $hit = @($Choices | Where-Object { $_ -eq [string]$s })
+        if ($hit.Count -gt 0 -and -not $out.Contains($hit[0])) { $out.Add($hit[0]) }
+    }
+    if ($out.Count -eq 0) { return @($(if (@($Default).Count) { $Default } else { $Choices })) }
+    return @($out.ToArray())
+}
+
+function Switch-SectionItem {
+    # Turn one block on (appended at the end) or off. The last block stays.
+    param($List, [string]$Name, [string[]]$Choices)
+    $cur = @(Get-SectionList -Saved $List -Choices $Choices)
+    if ($cur -contains $Name) {
+        if ($cur.Count -le 1) { return $cur }
+        return @($cur | Where-Object { $_ -ne $Name })
+    }
+    if ($Choices -notcontains $Name) { return $cur }
+    return @($cur) + @($Name)
+}
+
+function Move-SectionItem {
+    # Move one block up (-1) or down (+1) in the user's order
+    param([string[]]$List, [string]$Name, [int]$By)
+    $l = New-Object System.Collections.Generic.List[string]
+    foreach ($x in @($List)) { $l.Add($x) }
+    $i = $l.IndexOf($Name)
+    if ($i -lt 0) { return @($l.ToArray()) }
+    $j = [math]::Max(0, [math]::Min($l.Count - 1, $i + $By))
+    $l.RemoveAt($i); $l.Insert($j, $Name)
+    return @($l.ToArray())
+}
+
+function Get-FlyoutPosition {
+    # A panel next to the taskbar: Windows can have it on any of the four
+    # sides; the working area tells which one. Bounds/Work: @{X;Y;W;H}
+    param($Bounds, $Work, [int]$W, [int]$H, [int]$Margin = 8)
+    $x = $Work.X + $Work.W - $W - $Margin
+    $y = $Work.Y + $Work.H - $H - $Margin
+    if ($Work.Y -gt $Bounds.Y) { $y = $Work.Y + $Margin }        # taskbar on top
+    elseif ($Work.X -gt $Bounds.X) { $x = $Work.X + $Margin }    # taskbar left
+    return [PSCustomObject]@{ X = [int][math]::Max($Work.X, $x); Y = [int][math]::Max($Work.Y, $y) }
+}
+
+function Get-LiveTitle {
+    # Window title (also the text on the taskbar button). Percentages only,
+    # so it is safe in privacy mode. NaN = unknown, left out.
+    param([string]$Ticker, [string]$PriceText, [double]$TickerPct = [double]::NaN, [double]$DepotPct = [double]::NaN, [string]$AppTitle, [string]$DepotWord = "Depot")
+    $inv = [System.Globalization.CultureInfo]::CurrentCulture
+    $parts = @()
+    if (-not [double]::IsNaN($DepotPct)) { $parts += [string]::Format($inv, "{0} {1:+0.00;-0.00;0.00}%", $DepotWord, $DepotPct) }
+    if ($Ticker -and $PriceText) {
+        $t = "$Ticker $PriceText"
+        if (-not [double]::IsNaN($TickerPct)) { $t += [string]::Format($inv, " {0:+0.00;-0.00;0.00}%", $TickerPct) }
+        $parts += $t
+    }
+    if ($parts.Count -eq 0) { return $AppTitle }
+    $lead = if (-not [double]::IsNaN($DepotPct)) { $DepotPct } else { $TickerPct }
+    $arrow = switch (Get-DirectionKey -Pct $lead) { "up" { [string][char]0x25B2 + " " } "down" { [string][char]0x25BC + " " } default { "" } }
+    return ($arrow + ($parts -join ([string][char]0x20 + [char]0x00B7 + " ")) + " - " + $AppTitle)
+}
+
+function Get-GlanceMovers {
+    # Today's biggest moves, up or down, over positions and watchlist
+    param($Positions, $Watch, [int]$Count = 5)
+    $all = @()
+    foreach ($p in @($Positions)) { if ($null -ne $p -and $p.Live -and -not [double]::IsNaN([double]$p.DayPct)) { $all += [PSCustomObject]@{ Sym = $p.Sym; Pct = [double]$p.DayPct; Held = $true; Money = [double]$p.Day } } }
+    foreach ($w in @($Watch)) { if ($null -ne $w) { $all += [PSCustomObject]@{ Sym = $w.Sym; Pct = [double]$w.DayPct; Held = $false; Money = [double]::NaN } } }
+    return @($all | Sort-Object @{ Expression = { [math]::Abs($_.Pct) }; Descending = $true }, @{ Expression = { $_.Sym } } | Select-Object -First $Count)
 }

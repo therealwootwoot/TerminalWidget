@@ -2015,6 +2015,7 @@ function Invoke-TerminalCommand {
             "TRADES" { Show-AnalysisDialog -Page "Trades" }
             "AUDIT"  { Show-BookingCheck }
             "KOPIE"  { Show-MirrorDialog }
+            "BLICK"  { Show-Glance }
             "STICHTAG" { $script:AnaWantView = 2; Show-AnalysisDialog -Page "Ret"; $script:AnaWantView = -1 }
             "ZEITRAUM" { $script:AnaWantView = 3; Show-AnalysisDialog -Page "Ret"; $script:AnaWantView = -1 }
             "MONAT"  { Show-AnalysisDialog -Page "Months" }

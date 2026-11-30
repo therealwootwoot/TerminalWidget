@@ -1870,6 +1870,18 @@ function Invoke-SmokeTest {
             Remove-Item -Path $box -Recurse -Force -ErrorAction SilentlyContinue
         }
     } 9000
+    Invoke-SmokeStep "V13.4 taskbar glance" {
+        Show-Glance
+        try {
+            [System.Windows.Forms.Application]::DoEvents()
+            if ($null -eq $script:Gl) { throw "glance not open" }
+            $script:Gl.Pinned = $true
+            $script:Gl.Form.Refresh()
+            if ($script:Gl.Hits.Count -lt 4) { throw "glance rows: $($script:Gl.Hits.Count)" }
+            & $script:SmokeShot "65-glance" $script:Gl.Form
+            if (-not $form.Text.EndsWith($script:AppTitle)) { throw "window title: $($form.Text)" }
+        } finally { Close-Glance }
+    } 3000
     Invoke-SmokeStep "V12.0 full report" {
         $keepP = $script:Config.PrivacyMode
         try {

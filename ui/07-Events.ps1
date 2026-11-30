@@ -453,6 +453,7 @@ function Update-AllUiViews {
         $dl = Get-TrayDepotLine -Currency $baseCur
         if ($dl -and ($tt.Length + $dl.Length + 1) -le 63) { $tt = $tt + "`n" + $dl }
         $trayIcon.Text = if ($tt.Length -gt 63) { $tt.Substring(0, 63) } else { $tt }
+        Update-LiveTitle -Symbol $sym -PriceText ("{0:N2} {1}" -f $dispPrice, $curr) -Pct ([double]$q.ChangePct)
         # v4.9.5: the tray icon follows the depot's day result (setting), else the ticker
         $trayKey = if ($q.ChangePct -ge 0) { "up" } else { "down" }
         if ([bool]$script:Config.TrayFollowsDepot -and $script:Portfolio.Count -gt 0) {

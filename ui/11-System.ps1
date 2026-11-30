@@ -678,6 +678,8 @@ function Show-SettingsDialog {
     $cbCur = & $addCombo -Label "Währung (Auto = Währung des Tickers)" -Items $curItems -Value $(if ([bool]$cfg.AutoCurrency) { "Auto" } else { [string]$cfg.Currency }) -Tip "Auto: jeder Kurs und Chart in der Währung des Tickers, das Depot bleibt in der Basiswährung. Sonst alles in der gewählten Währung (auch Taste W)." -Key "Currency" -Default "Auto" -Words "Basiswährung EUR USD CHF GBP Currency"
     $nRf = & $addNum -Label "Risikofreier Zins für die Sharpe Ratio (%)" -Min 0 -Max 10 -Value ([double]$cfg.RiskFreePct) -Tip "Wird in der Analyse (Risiko) von der Rendite abgezogen" -Step 0.1 -Decimals 1 -Key "RiskFreePct" -Default ([double]$dc.RiskFreePct) -Words "Sharpe Risiko Zins"
     $chkTrayDepot = & $addCheck -Label "Tray-Symbol in der Farbe des Depot-Tages (statt Ticker)" -Value ([bool]$cfg.TrayFollowsDepot) -Tip "Grün / Rot / Grau nach dem heutigen Ergebnis des Depots. Ohne Positionen: aktiver Ticker." -Key "TrayFollowsDepot" -Default ([bool]$dc.TrayFollowsDepot)
+    $chkGlance = & $addCheck -Label "Ein Klick auf das Tray-Symbol öffnet den Kurzblick" -Value ([bool]$cfg.TrayClickGlance) -Tip "Kleine Übersicht an der Taskleiste. Doppelklick öffnet weiterhin das Widget." -Key "TrayClickGlance" -Default ([bool]$dc.TrayClickGlance) -Words "Kurzblick Taskleiste Glance BLICK"
+    $chkTitle = & $addCheck -Label "Fenstertitel und Taskleiste zeigen das Tagesergebnis" -Value ([bool]$cfg.LiveTitle) -Tip "Nur Prozentwerte, auch im Privat-Modus unbedenklich" -Key "LiveTitle" -Default ([bool]$dc.LiveTitle) -Words "Titel Taskleiste"
     & $addSection "Werkzeuge (speichert und öffnet)"
     $openAfter = { param([scriptblock]$Then) $script:SettingsThen = $Then; $script:SettingsCtl.Ok.PerformClick() }
     $script:SettingsOpenAfter = $openAfter
@@ -1036,6 +1038,8 @@ function Show-SettingsDialog {
     $cfg.DayChangePill         = [bool]$chkPill.Checked
     $cfg.PerMonitorDpi         = [bool]$chkPerMon.Checked
     $cfg.TrayFollowsDepot      = [bool]$chkTrayDepot.Checked
+    $cfg.TrayClickGlance       = [bool]$chkGlance.Checked
+    $cfg.LiveTitle             = [bool]$chkTitle.Checked
     $cfg.SnapToEdges           = [bool]$chkSnap.Checked
     $cfg.RiskFreePct           = [double]$nRf.Value
     $newCur = [string]$cbCur.SelectedItem

@@ -3907,3 +3907,22 @@ Describe "Second copy (13.2)" {
         (Get-MirrorHealth -Dir "x" -Last "2026-05-10T10:00:00" -ErrorText "weg" -Now $now).State | Should -Be "WARN"
     }
 }
+
+Describe "Taskbar glance (13.4)" {
+    It "keeps the chosen blocks in the user's order and never ends empty" {
+        (Get-SectionList -Saved @("b", "x", "b", "A") -Choices @("A", "B", "C")) -join "," | Should -Be "B,A"
+        (Get-SectionList -Saved @() -Choices @("A", "B")) -join "," | Should -Be "A,B"
+        (Switch-SectionItem -List @("A") -Name "A" -Choices @("A", "B")) -join "," | Should -Be "A"
+        (Move-SectionItem -List @("A", "B", "C") -Name "C" -By -1) -join "," | Should -Be "A,C,B"
+    }
+    It "opens next to the taskbar" {
+        $b = @{ X = 0; Y = 0; W = 1920; H = 1080 }
+        $p = Get-FlyoutPosition -Bounds $b -Work @{ X = 0; Y = 0; W = 1920; H = 1040 } -W 360 -H 500
+        "$($p.X),$($p.Y)" | Should -Be "1552,532"
+        (Get-FlyoutPosition -Bounds $b -Work @{ X = 0; Y = 40; W = 1920; H = 1040 } -W 360 -H 500).Y | Should -Be 48
+    }
+    It "sorts moves by size in both directions" {
+        $m = Get-GlanceMovers -Positions @(@{ Live = $true; Sym = "A"; DayPct = 1.0; Day = 5 }) -Watch @(@{ Sym = "B"; DayPct = -3.0 })
+        ($m | ForEach-Object { $_.Sym }) -join "," | Should -Be "B,A"
+    }
+}
