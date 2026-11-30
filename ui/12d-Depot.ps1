@@ -851,3 +851,524 @@ function Show-SavingsCalcDialog {
 }
 $script:CalcCtl = $null
 [void](Add-BarItem $mbPort "Sparrechner ..." { Show-SavingsCalcDialog })
+
+# ==============================================================================
+# v12.2: IBKR import via Flex report (read-only) into its own depot
+# ==============================================================================
+$script:IbkrCtl = $null
+
+function Get-IbkrDepotId {
+    # the depot created by the import; "" while there is none
+    $id = [string]$script:Config.IbkrDepotId
+    if ($id -and @(Get-DepotList | Where-Object { $_.Id -eq $id }).Count -gt 0) { return $id }
+    return ""
+}
+
+function Get-IbkrDepotData {
+    # bookings and cash entries of the IBKR depot without switching to it
+    $id = Get-IbkrDepotId
+    if (-not $id) { return @{ Tx = @(); Cash = @(); CashOn = $false } }
+    if ([string]$script:Config.ActiveDepot -eq $id) { return @{ Tx = $script:Transactions.ToArray(); Cash = $script:Cash.Entries.ToArray(); CashOn = [bool]$script:Cash.Enabled } }
+    $dir = Join-Path $script:DepotDir $id
+    $tx = @(Load-JsonState -Path (Join-Path $dir "transactions.json") -DefaultValue @() | ForEach-Object { $_ } | Where-Object { $null -ne $_ })
+    $raw = Load-JsonState -Path (Join-Path $dir "cash.json") -DefaultValue $null
+    $cash = @(); $on = $false
+    if ($null -ne $raw) { $cash = @($raw.Entries | Where-Object { $null -ne $_ }); $on = [bool]$raw.Enabled }
+    return @{ Tx = $tx; Cash = $cash; CashOn = $on }
+}
+
+function Get-IbkrSymbolMap {
+    # symbols the user (or the ISIN search) chose earlier: "SYMBOL@EXCHANGE" -> widget symbol
+    $m = @{}
+    $saved = $script:Config.IbkrSymbols
+    if ($null -ne $saved -and $saved -isnot [string]) { foreach ($p in $saved.PSObject.Properties) { if ($p.Value) { $m[$p.Name] = [string]$p.Value } } }
+    return $m
+}
+
+function Set-IbkrStatus {
+    param([string]$Text, [switch]$Problem)
+    $c = $script:IbkrCtl
+    if ($null -eq $c) { return }
+    $c.Status.ForeColor = if ($Problem) { $script:colRed } else { $script:Pal.Text }
+    $c.Status.Text = $Text
+}
+
+function Get-IbkrStateText {
+    param([string]$State)
+    switch ($State) {
+        "new"     { return (Tr "neu") }
+        "known"   { return (Tr "schon importiert") }
+        "dup"     { return (Tr "schon vorhanden (von Hand oder CSV)") }
+        "nosym"   { return (Tr "Symbol eintragen") }
+        "cashoff" { return (Tr "nur mit Cash-Konto") }
+        default   { return $State }
+    }
+}
+
+function Update-IbkrPlan {
+    # report + symbols + options -> preview table
+    $c = $script:IbkrCtl
+    if ($null -eq $c -or $null -eq $c.Report) { return }
+    $data = Get-IbkrDepotData
+    $c.Plan = @(Get-IbkrImportPlan -Report $c.Report -Existing $data.Tx -ExistingCash $data.Cash -Symbols $c.Symbols -WithCash ([bool]$c.ChkCash.Checked))
+    $g = $c.Grid
+    $g.Rows.Clear()
+    foreach ($row in $c.Plan) {
+        $it = $row.Item
+        $state = Get-IbkrStateText $row.State
+        if ($row.Cash) {
+            $ri = $g.Rows.Add([bool]$row.Use, (Format-IsoDateDe $it.Date), (Tr $it.Kind), "", "", "", ("{0:N2}" -f $it.Amount), "", $it.Currency, $state)
+            $g.Rows[$ri].Cells["Sym"].ReadOnly = $true
+        } else {
+            $shares = if ($it.Type -eq "Dividende") { "" } else { "{0:N4}" -f $it.Shares }
+            if ($it.Note) { $state += " - " + $(if ([bool]$script:Config.PrivacyMode) { Hide-AmountsInText $it.Note } else { $it.Note }) }
+            $ri = $g.Rows.Add([bool]$row.Use, (Format-IsoDateDe $it.Date), (Tr $it.Type), $it.Ident, $row.Sym, $shares, ("{0:N4}" -f $it.Price), ("{0:N2}" -f $it.Fee), $it.Currency, $state)
+        }
+        if ($row.State -in @("known", "cashoff")) { $g.Rows[$ri].Cells["Use"].ReadOnly = $true }
+        if (-not $row.Use) { $g.Rows[$ri].DefaultCellStyle.ForeColor = $script:Pal.Muted }
+    }
+    Update-IbkrSummary
+}
+
+function Update-IbkrSummary {
+    $c = $script:IbkrCtl
+    if ($null -eq $c -or $null -eq $c.Report) { return }
+    $r = $c.Report
+    $n = @($c.Plan | Where-Object { $_.State -eq "new" }).Count
+    $open = @($c.Plan | Where-Object { $_.State -eq "nosym" }).Count
+    $lines = @()
+    $period = if ($r.From -and $r.To) { "{0} - {1}" -f (Format-IsoDateDe $r.From), (Format-IsoDateDe $r.To) } else { "?" }
+    $lines += (Tr "Bericht {0}: {1} neu, {2} schon importiert, {3} ohne Symbol. Offene Positionen: {4}.") -f $period, $n, $r.Known, $open, @($r.Positions).Count
+    if ($r.Skipped.Count -gt 0) {
+        $parts = foreach ($k in @($r.Skipped.Keys | Sort-Object)) { "{0} x {1}" -f $r.Skipped[$k], $k }
+        $lines += (Tr "Nicht unterstützt und ausgelassen: {0}") -f ($parts -join ", ")
+    }
+    foreach ($w in @($r.Warnings | Select-Object -First 3)) { $lines += $w }
+    Set-IbkrStatus ($lines -join "`r`n") -Problem:(@($r.Warnings).Count -gt 0)
+}
+
+function Set-IbkrReport {
+    # XML text (fetched or from a file) -> preview; $true when it could be read
+    param([string]$Xml)
+    $c = $script:IbkrCtl
+    if ($null -eq $c) { return $false }
+    $data = Get-IbkrDepotData
+    $known = Get-IbkrKnownIds -Transactions $data.Tx -CashEntries $data.Cash
+    $r = ConvertFrom-FlexReport -Text $Xml -KnownIds $known
+    if (-not $r.Ok) { Set-IbkrStatus $r.Error -Problem; return $false }
+    $c.Report = $r
+    $c.Symbols = Get-IbkrSymbolMap
+    # unknown exchanges: look the ISIN up once
+    $need = @{}
+    foreach ($it in @($r.Trades) + @($r.Positions)) {
+        $key = Get-IbkrKey $it
+        if (-not $c.Symbols.ContainsKey($key) -and -not (ConvertTo-IbkrSymbol $it.Ident $it.Exchange) -and (Test-Isin $it.Isin)) { $need[$key] = [string]$it.Isin }
+    }
+    if ($need.Count -gt 0) {
+        $urls = @{}
+        foreach ($k in $need.Keys) { $urls[$k] = "https://query1.finance.yahoo.com/v1/finance/search?q={0}&quotesCount=10&newsCount=0" -f $need[$k] }
+        $res = Invoke-ParallelFetch -Urls @($urls.Values) -TimeoutSec 12
+        foreach ($k in $need.Keys) {
+            $s = Get-YahooSymbolFromSearch -Json $res[$urls[$k]]
+            if ($s) { $c.Symbols[$k] = $s }
+        }
+    }
+    $c.Compare.Visible = $false; $c.Grid.Visible = $true
+    $c.ChkPos.Enabled = [bool]$r.HasPositions
+    $c.ChkPos.Checked = [bool]$r.HasPositions
+    $c.Import.Enabled = $true
+    if ($data.CashOn) { $c.ChkCash.Checked = $true }
+    Update-IbkrPlan
+    return $true
+}
+
+function Stop-IbkrFetch {
+    $c = $script:IbkrCtl
+    if ($null -eq $c) { return }
+    $c.Timer.Stop()
+    if ($null -ne $c.Job -and $null -ne $c.Job.Cts) { try { $c.Job.Cts.Cancel() } catch { } }
+    $c.Job = $null
+    $c.Fetch.Text = Tr "Abrufen"
+    $c.FileBtn.Enabled = $true
+}
+
+function Start-IbkrFetch {
+    $c = $script:IbkrCtl
+    if ($null -eq $c) { return }
+    if ($null -ne $c.Job) { Stop-IbkrFetch; Set-IbkrStatus (Tr "Abruf abgebrochen."); return }
+    $token = $c.Token.Text.Trim()
+    if ($token -eq "********") { $token = Unprotect-Secret ([string]$script:Config.IbkrTokenEnc) }
+    $query = $c.Query.Text.Trim()
+    if ($token -notmatch '^[A-Za-z0-9]{6,}$') { Set-IbkrStatus (Tr "Bitte den Flex-Token eintragen (nur Ziffern und Buchstaben). Siehe Anleitung.") -Problem; return }
+    if ($query -notmatch '^\d{3,}$') { Set-IbkrStatus (Tr "Bitte die Query-ID eintragen (eine Zahl). Siehe Anleitung.") -Problem; return }
+    $script:Config.IbkrQueryId = $query
+    if ($c.Remember.Checked) {
+        if ($c.Token.Text.Trim() -ne "********") { $script:Config.IbkrTokenEnc = Protect-Secret $token }
+    } else { $script:Config.IbkrTokenEnc = "" }
+    Save-Config
+    $c.Job = @{ Phase = "Send"; Attempt = 0; Token = $token; Query = $query; Ref = ""; Task = $null; Cts = $null; NextAt = (Get-Date) }
+    $c.Fetch.Text = Tr "Abbrechen"
+    $c.FileBtn.Enabled = $false
+    $c.Import.Enabled = $false
+    Set-IbkrStatus (Tr "Bericht wird bei IBKR angefordert ...")
+    $c.Timer.Start()
+}
+
+function Step-IbkrFetch {
+    # timer tick: send the next request when it is due, or take the answer. The window stays usable.
+    $c = $script:IbkrCtl
+    if ($null -eq $c -or $null -eq $c.Job) { return }
+    $job = $c.Job
+    try {
+        if ($null -eq $job.Task) {
+            if ((Get-Date) -lt $job.NextAt) { return }
+            if ($null -eq $script:IbkrClient) {
+                $script:IbkrClient = New-Object System.Net.Http.HttpClient
+                $script:IbkrClient.Timeout = [TimeSpan]::FromSeconds(60)
+            }
+            $ref = if ($job.Phase -eq "Send") { $job.Query } else { $job.Ref }
+            $req = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, (Get-FlexUrl -Step $job.Phase -Token $job.Token -Reference $ref))
+            [void]$req.Headers.TryAddWithoutValidation("User-Agent", "TerminalWidget/$($script:AppVersion)")
+            $job.Cts = New-Object System.Threading.CancellationTokenSource
+            $job.Task = $script:IbkrClient.SendAsync($req, $job.Cts.Token)
+            return
+        }
+        if (-not $job.Task.IsCompleted) { return }
+        if ($job.Task.IsFaulted -or $job.Task.IsCanceled) { throw (Tr "keine Verbindung zu IBKR (Zeitüberschreitung oder kein Netz)") }
+        $resp = $job.Task.Result
+        if (-not $resp.IsSuccessStatusCode) { throw ("HTTP {0}" -f [int]$resp.StatusCode) }
+        $text = $resp.Content.ReadAsStringAsync().Result
+        $job.Task = $null
+        $job.Attempt++
+        $step = Get-FlexStep -Text $text -Phase $job.Phase -Attempt $job.Attempt -MaxAttempts $(if ($job.Phase -eq "Get") { 12 } else { 4 })
+        switch ($step.Action) {
+            "Get" {
+                $job.Phase = "Get"; $job.Attempt = 0; $job.Ref = $step.Reference; $job.NextAt = (Get-Date).AddSeconds($step.Wait)
+                Set-IbkrStatus (Tr "IBKR erstellt den Bericht ...")
+            }
+            "Retry" {
+                $job.NextAt = (Get-Date).AddSeconds($step.Wait)
+                Set-IbkrStatus ((Tr "Noch nicht fertig, neuer Versuch in {0} s ... {1}") -f $step.Wait, $step.Message)
+            }
+            "Done" {
+                Stop-IbkrFetch
+                Write-WidgetLog "IBKR Flex report received"
+                [void](Set-IbkrReport $text)
+            }
+            default {
+                Stop-IbkrFetch
+                Write-WidgetLog ("IBKR Flex: {0}" -f (Hide-ApiKeys $step.Message)) "WARN"
+                Set-IbkrStatus $step.Message -Problem
+            }
+        }
+    } catch {
+        # the request address holds the token: never log or show it
+        $msg = Hide-ApiKeys ([string]$_.Exception.Message)
+        if ($job.Token) { $msg = $msg.Replace([string]$job.Token, "***") }
+        Stop-IbkrFetch
+        Write-WidgetLog "IBKR Flex fetch failed: $msg" "WARN"
+        Set-IbkrStatus ((Tr "Abruf fehlgeschlagen:") + " " + $msg) -Problem
+    }
+}
+
+function Show-IbkrCompare {
+    param($Rows, [bool]$Applied)
+    $c = $script:IbkrCtl
+    $cg = $c.Compare
+    $cg.Rows.Clear()
+    foreach ($x in @($Rows)) {
+        $res = if ($x.Ok) { Tr "stimmt" } elseif ($Applied) { Tr "Buchungen unvollständig - Position wie bei IBKR gesetzt" } else { Tr "weicht ab" }
+        $ri = $cg.Rows.Add($x.Ticker, ("{0:N4}" -f $x.Ibkr), ("{0:N4}" -f $x.Widget), ("{0:N4}" -f $x.Diff), $res)
+        if (-not $x.Ok) { $cg.Rows[$ri].Cells["Result"].Style.ForeColor = $script:colRed }
+    }
+    $c.Grid.Visible = $false; $cg.Visible = $true
+    $cg.ClearSelection()
+}
+
+function Invoke-IbkrImport {
+    $c = $script:IbkrCtl
+    if ($null -eq $c -or $null -eq $c.Report) { return }
+    [void]$c.Grid.EndEdit()
+    $r = $c.Report
+    $take = New-Object System.Collections.Generic.List[object]
+    for ($k = 0; $k -lt $c.Plan.Count; $k++) {
+        $row = $c.Plan[$k]
+        if ($row.State -in @("known", "cashoff")) { continue }
+        if (-not [bool]$c.Grid.Rows[$k].Cells["Use"].Value) { continue }
+        if (-not $row.Cash -and -not $row.Sym) { continue }
+        $take.Add($row)
+    }
+    $withPos = ([bool]$r.HasPositions -and [bool]$c.ChkPos.Checked)
+    if ($take.Count -eq 0 -and -not $withPos) { Set-IbkrStatus (Tr "Nichts ausgewählt.") -Problem; return }
+
+    # always into the import's own depot, never into the others
+    $id = Get-IbkrDepotId
+    if (-not $id) {
+        $name = "IBKR"; $n = 2
+        while (@(Get-DepotList | Where-Object { $_.Name -eq $name }).Count -gt 0) { $name = "IBKR $n"; $n++ }
+        $base = ConvertTo-DepotId $name
+        $id = $base; $n = 2
+        while (@(Get-DepotList | Where-Object { $_.Id -eq $id }).Count -gt 0 -or (Test-Path (Join-Path $script:DepotDir $id))) { $id = "{0}-{1}" -f $base, $n; $n++ }
+        $script:Config.Depots = @(@($script:Config.Depots) | Where-Object { $null -ne $_ }) + @([PSCustomObject]@{ Id = $id; Name = $name })
+        $script:Config.IbkrDepotId = $id
+        Save-Config
+        Write-WidgetLog "IBKR depot created: $name ($id)"
+    }
+    Switch-Depot $id
+    if ([string]$script:Config.ActiveDepot -ne $id) { Set-IbkrStatus (Tr "Das IBKR-Depot konnte nicht geöffnet werden.") -Problem; return }
+    [void](Backup-DataFiles -Reason "vor_ibkr_import")
+
+    $nTx = 0; $nCash = 0
+    $syms = New-Object System.Collections.Generic.HashSet[string]
+    $cashRows = @($take | Where-Object { $_.Cash })
+    if ($cashRows.Count -gt 0) { $script:Cash.Enabled = $true }
+    foreach ($row in $take) {
+        $it = $row.Item
+        if ($row.Cash) {
+            # kept in its own currency; the cash account converts when it shows the balance
+            $script:Cash.Entries.Add([PSCustomObject]@{ Id = [Guid]::NewGuid().ToString("N"); Date = $it.Date; Kind = $it.Kind; Amount = [double]$it.Amount; Currency = [string]$it.Currency; Note = (Get-IbkrNote $it) })
+            $nCash++
+        } else {
+            $sym = ([string]$row.Sym).ToUpper()
+            $script:Transactions.Add([PSCustomObject]@{
+                Id = [Guid]::NewGuid().ToString("N"); Date = $it.Date; Ticker = $sym; Type = $it.Type
+                Shares = [double]$it.Shares; Price = [double]$it.Price; Fee = [double]$it.Fee; Currency = $it.Currency
+                Realized = 0.0; Note = (Get-IbkrNote $it); Broker = "IBKR"
+            })
+            [void]$syms.Add($sym)
+            $nTx++
+        }
+    }
+    if ($nTx -gt 0) { Save-Transactions }
+    if ($nCash -gt 0) { Save-CashData }
+
+    # remember the symbols for the next import
+    $map = Get-IbkrSymbolMap
+    foreach ($row in $c.Plan) { if (-not $row.Cash -and $row.Sym) { $map[(Get-IbkrKey $row.Item)] = [string]$row.Sym } }
+    foreach ($k in @($c.Symbols.Keys)) { if ($c.Symbols[$k]) { $map[$k] = [string]$c.Symbols[$k] } }
+    $script:Config.IbkrSymbols = [PSCustomObject]$map
+    Save-Config
+
+    foreach ($s in $syms) { [void](Invoke-PositionRebuild -Ticker $s -Owner $c.Dlg -Silent) }
+
+    # compare with IBKR before positions are taken over
+    $compare = @(); $notes = @(); $applied = $false
+    if ($r.HasPositions) {
+        $symbolOf = { param($p) $key = Get-IbkrKey $p; if ($map[$key]) { $map[$key] } else { ConvertTo-IbkrSymbol $p.Ident $p.Exchange } }
+        $compare = @(Compare-IbkrPositions -Positions $r.Positions -Transactions $script:Transactions.ToArray() -SymbolOf $symbolOf -Splits (Get-SplitMap))
+    }
+    if ($withPos) {
+        $newest = ""
+        foreach ($t in $script:Transactions) { if ([string]::CompareOrdinal([string]$t.Date, $newest) -gt 0) { $newest = [string]$t.Date } }
+        if ($r.To -and [string]::CompareOrdinal($r.To, $newest) -ge 0) {
+            $target = Get-IbkrTargetPositions -Positions $r.Positions -Symbols $map
+            $keep = @{}
+            foreach ($s in $target.Map.Keys) {
+                $t = $target.Map[$s]
+                $old = if ($script:Portfolio.ContainsKey($s)) { $script:Portfolio[$s] } else { $null }
+                $script:Portfolio[$s] = [PSCustomObject]@{
+                    Ticker = $s; Shares = [double]$t.Shares; AvgPrice = [double]$t.AvgPrice; Currency = [string]$t.Currency
+                    BuyAmount = $(if ($null -ne $old) { [double]$old.BuyAmount } else { 0.0 })
+                    TargetAvg = $(if ($null -ne $old) { [double]$old.TargetAvg } else { 0.0 })
+                }
+                $keep[$s] = $true
+            }
+            # sold or transferred away: only instruments that came from IBKR
+            if ($target.Skipped.Count -eq 0) {
+                $fromIbkr = @($script:Transactions | Where-Object { [string]$_.Note -match 'IBKR #' } | ForEach-Object { ([string]$_.Ticker).ToUpper() } | Sort-Object -Unique)
+                foreach ($s in $fromIbkr) { if (-not $keep.ContainsKey($s) -and $script:Portfolio.ContainsKey($s)) { [void]$script:Portfolio.Remove($s) } }
+            }
+            foreach ($s in $target.Skipped) { $notes += (Tr "Position nicht übernommen -") + " " + $s }
+            Save-JsonState -Path $script:PortfolioPath -Data $script:Portfolio
+            $applied = $true
+        } else {
+            $notes += Tr "Positionen nicht übernommen: der Bericht ist älter als die neueste Buchung."
+        }
+    }
+    Write-WidgetLog ("IBKR import: {0} bookings, {1} cash entries, positions applied: {2}" -f $nTx, $nCash, $applied)
+    $c.Imported += $nTx + $nCash
+
+    $lines = @((Tr "Importiert ins Depot '{0}': {1} Buchungen, {2} Cash-Bewegungen.") -f (Get-DepotName $id), $nTx, $nCash)
+    if ($r.HasPositions) {
+        $bad = @($compare | Where-Object { -not $_.Ok }).Count
+        $lines += (Tr "Abgleich der Buchungen mit IBKR: {0} von {1} Werten stimmen.") -f ($compare.Count - $bad), $compare.Count
+        if ($bad -gt 0) { $lines += Tr "Abweichungen kommen meist von Käufen vor dem Berichtszeitraum, Überträgen oder Kapitalmaßnahmen." }
+        Show-IbkrCompare -Rows $compare -Applied $applied
+    }
+    $lines += $notes | Select-Object -First 3
+    $c.Import.Enabled = $false
+    Set-IbkrStatus ($lines -join "`r`n") -Problem:($notes.Count -gt 0)
+    Refresh-AllMarketData
+    Update-AllUiViews
+}
+
+function Show-IbkrHelpDialog {
+    param($Owner = $null)
+    $steps = @(
+        (Tr "So richtest du den Zugang im IBKR Client Portal ein (Menünamen können leicht abweichen):"),
+        "",
+        (Tr "1. Performance & Reports > Flex Queries öffnen."),
+        (Tr "2. Bei 'Activity Flex Query' auf + klicken und einen Namen vergeben, z. B. TerminalWidget."),
+        (Tr "3. Diese Abschnitte hinzufügen, jeweils alle Felder auswählen:"),
+        (Tr "     - Account Information"),
+        (Tr "     - Trades (Executions)"),
+        (Tr "     - Cash Transactions (Dividenden, Payment in Lieu, Quellensteuer, Ein-/Auszahlungen, Zinsen, Gebühren; Detail)"),
+        (Tr "     - Open Positions (Summary)"),
+        (Tr "4. Format: XML. Zeitraum: Last 365 Calendar Days. Datumsformat: yyyyMMdd."),
+        (Tr "5. Speichern und die Query-ID (eine Zahl) notieren."),
+        (Tr "6. Auf derselben Seite den Flex Web Service einschalten und einen Token erzeugen. Eine längere Gültigkeit wählen (höchstens 1 Jahr), sonst läuft er schnell ab."),
+        (Tr "7. Query-ID und Token hier eintragen und 'Abrufen' klicken."),
+        "",
+        (Tr "Der Token kann nur Berichte abrufen, nicht handeln. Trotzdem wie ein Passwort behandeln: niemandem schicken. Das Widget speichert ihn verschlüsselt (nur dein Windows-Konto) und sendet ihn nur an interactivebrokers.com."),
+        "",
+        (Tr "Älter als 365 Tage: die Query im Client Portal mit eigenem Zeitraum ausführen (je höchstens ein Jahr), als XML speichern und hier mit 'XML-Datei laden' importieren. Doppelte Zeilen werden erkannt."),
+        (Tr "Der Bericht ist nicht live: heutige Trades erscheinen meist erst am nächsten Tag.")
+    )
+    $dlg = New-DialogForm -Title "IBKR einrichten" -W (S 640) -H (S 520)
+    $dlg.KeyPreview = $true
+    $dlg.Add_KeyDown({ param($sender, $e) if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Escape) { $sender.Close() } })
+    $tb = New-Object System.Windows.Forms.TextBox
+    $tb.SetBounds((S 12), (S 12), (S 616), (S 456)); $tb.Multiline = $true; $tb.ReadOnly = $true; $tb.WordWrap = $true
+    $tb.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
+    $tb.BackColor = $script:Pal.Input; $tb.ForeColor = $script:Pal.Text; $tb.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $tb.Text = $steps -join "`r`n"
+    $tb.Select(0, 0); $tb.TabStop = $false
+    $dlg.Controls.Add($tb)
+    $b = New-V8Button $dlg (Tr "Schließen") (S 528) (S 480) (S 100)
+    $b.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $dlg.CancelButton = $b; $dlg.ActiveControl = $b
+    if ($env:TW_SMOKE_TEST) { return $dlg }
+    [void]$dlg.ShowDialog($(if ($null -ne $Owner) { $Owner } else { $form }))
+    $dlg.Dispose()
+}
+
+function Show-IbkrImportDialog {
+    if ($null -ne $script:IbkrCtl) { return }
+    $p = $script:Pal
+    $aT = [System.Windows.Forms.AnchorStyles]::Top; $aB = [System.Windows.Forms.AnchorStyles]::Bottom
+    $aL = [System.Windows.Forms.AnchorStyles]::Left; $aR = [System.Windows.Forms.AnchorStyles]::Right
+    $dlg = New-DialogForm -Title "IBKR-Import (nur lesen)" -W (S 980) -H (S 640) -Key "IbkrImport"
+    $dlg.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::Sizable
+    $dlg.MaximizeBox = $true
+    $dlg.MinimumSize = New-Object System.Drawing.Size((S 940), (S 520))
+
+    [void](New-V8Label $dlg (Tr "Flex-Token") (S 12) (S 15) (S 76))
+    $tTok = New-V8Text $dlg $(if ([string]$script:Config.IbkrTokenEnc) { "********" } else { "" }) (S 90) (S 12) (S 190)
+    $tTok.UseSystemPasswordChar = $true; $tTok.AccessibleName = "Flex-Token"
+    [void](New-V8Label $dlg (Tr "Query-ID") (S 292) (S 15) (S 66))
+    $tQ = New-V8Text $dlg ([string]$script:Config.IbkrQueryId) (S 360) (S 12) (S 96)
+    $tQ.AccessibleName = "Query-ID"
+    $bFetch = New-V8Button $dlg (Tr "Abrufen") (S 468) (S 10) (S 100)
+    $bFile = New-V8Button $dlg (Tr "XML-Datei laden ...") (S 576) (S 10) (S 150)
+    $bHelp = New-V8Button $dlg (Tr "Anleitung") (S 734) (S 10) (S 100)
+    $bForget = New-V8Button $dlg (Tr "Token löschen") (S 842) (S 10) (S 126)
+    $chkMem = New-Object System.Windows.Forms.CheckBox
+    $chkMem.SetBounds((S 90), (S 42), (S 600), (S 22)); $chkMem.Text = Tr "Token verschlüsselt speichern (nur dieses Windows-Konto)"
+    $chkMem.Checked = $true; $chkMem.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+    $dlg.Controls.Add($chkMem)
+
+    $status = New-V8Label $dlg "" (S 12) (S 68) (S 956) (S 76)
+    $status.Anchor = $aT -bor $aL -bor $aR
+    $status.Text = Tr "Nur lesen: das Widget holt einen Bericht und kann bei IBKR nichts ändern oder handeln. Gebucht wird in ein eigenes IBKR-Depot, erst nach 'Importieren'."
+
+    $g = New-V8Grid $dlg (S 12) (S 148) (S 956) (S 412) -Editable
+    $g.Anchor = $aT -bor $aB -bor $aL -bor $aR
+    $g.EditMode = [System.Windows.Forms.DataGridViewEditMode]::EditOnKeystrokeOrF2
+    Add-V8Column $g "Use" "" 26 -Kind "check"
+    foreach ($cd in @(@("Date", "Datum", 74), @("Type", "Art", 72), @("Ident", "IBKR-Symbol", 76), @("Sym", "Symbol", 80), @("Shares", "Stück", 68), @("Price", "Kurs / Betrag", 84), @("Fee", "Kosten", 60), @("Cur", "Whg", 40), @("State", "Status", 190))) {
+        Add-V8Column $g $cd[0] $cd[1] $cd[2]
+        $g.Columns[$cd[0]].ReadOnly = ($cd[0] -ne "Sym")
+    }
+    $g.Columns["Sym"].DefaultCellStyle.ForeColor = $p.Accent
+    foreach ($n in @("Shares", "Price", "Fee")) {
+        $g.Columns[$n].DefaultCellStyle.Alignment = [System.Windows.Forms.DataGridViewContentAlignment]::MiddleRight
+        $g.Columns[$n].HeaderCell.Style.Alignment = [System.Windows.Forms.DataGridViewContentAlignment]::MiddleRight
+    }
+    $cg = New-V8Grid $dlg (S 12) (S 148) (S 956) (S 412)
+    $cg.Anchor = $g.Anchor; $cg.Visible = $false
+    foreach ($cd in @(@("Ticker", "Symbol", 80), @("Ibkr", "Stück laut IBKR", 100), @("Mine", "Stück aus Buchungen", 110), @("Diff", "Stück Differenz", 100), @("Result", "Ergebnis", 320))) { Add-V8Column $cg $cd[0] $cd[1] $cd[2] -ReadOnly }
+    foreach ($n in @("Ibkr", "Mine", "Diff")) {
+        $cg.Columns[$n].DefaultCellStyle.Alignment = [System.Windows.Forms.DataGridViewContentAlignment]::MiddleRight
+        $cg.Columns[$n].HeaderCell.Style.Alignment = [System.Windows.Forms.DataGridViewContentAlignment]::MiddleRight
+    }
+
+    $chkPos = New-Object System.Windows.Forms.CheckBox
+    $chkPos.SetBounds((S 12), (S 570), (S 560), (S 22)); $chkPos.Anchor = $aB -bor $aL
+    $chkPos.Text = Tr "Positionen wie bei IBKR setzen (Stück und Einstand aus dem Bericht)"
+    $chkPos.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat; $chkPos.Enabled = $false
+    $dlg.Controls.Add($chkPos)
+    $chkCash = New-Object System.Windows.Forms.CheckBox
+    $chkCash.SetBounds((S 12), (S 596), (S 700), (S 22)); $chkCash.Anchor = $aB -bor $aL
+    $chkCash.Text = Tr "Cash mitführen: Ein-/Auszahlungen, Zinsen, Gebühren (Saldo stimmt nur mit voller Kontohistorie)"
+    $chkCash.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+    $dlg.Controls.Add($chkCash)
+    $bImp = New-V8Button $dlg (Tr "Importieren") (S 758) (S 590) (S 102)
+    Style-FlatButton -Btn $bImp -BgColor $p.Accent -FgColor $p.HeaderBg -BorderColor $p.Accent
+    $bImp.Enabled = $false; $bImp.Anchor = $aB -bor $aR
+    $bClose = New-V8Button $dlg (Tr "Schließen") (S 868) (S 590) (S 100)
+    $bClose.Anchor = $aB -bor $aR; $bClose.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $dlg.CancelButton = $bClose
+
+    $timer = New-Object System.Windows.Forms.Timer
+    $timer.Interval = 300
+    $timer.Add_Tick({ Step-IbkrFetch })
+    $script:IbkrCtl = @{ Dlg = $dlg; Token = $tTok; Query = $tQ; Remember = $chkMem; Fetch = $bFetch; FileBtn = $bFile; Status = $status; Grid = $g; Compare = $cg; ChkPos = $chkPos; ChkCash = $chkCash; Import = $bImp; Report = $null; Plan = @(); Symbols = @{}; Job = $null; Timer = $timer; Imported = 0 }
+    Enable-PrivacyMask $g
+    Enable-PrivacyMask $cg
+
+    $bFetch.Add_Click({ Start-IbkrFetch })
+    $bHelp.Add_Click({ Show-IbkrHelpDialog -Owner $script:IbkrCtl.Dlg })
+    $bForget.Add_Click({
+        $script:Config.IbkrTokenEnc = ""; Save-Config
+        $script:IbkrCtl.Token.Text = ""
+        Set-IbkrStatus (Tr "Gespeicherter Token gelöscht. Im Client Portal kannst du ihn zusätzlich ungültig machen.")
+    })
+    $bFile.Add_Click({
+        $ofd = New-Object System.Windows.Forms.OpenFileDialog
+        $ofd.Filter = "IBKR Flex XML (*.xml)|*.xml|*.*|*.*"
+        if ($ofd.ShowDialog($script:IbkrCtl.Dlg) -ne [System.Windows.Forms.DialogResult]::OK) { return }
+        try { [void](Set-IbkrReport ([System.IO.File]::ReadAllText($ofd.FileName))) }
+        catch { Write-WidgetLog "IBKR file: $($_.Exception.Message)" "WARN"; Set-IbkrStatus ((Tr "Datei konnte nicht gelesen werden:") + " " + $_.Exception.Message) -Problem }
+    })
+    $chkCash.Add_CheckedChanged({ if ($null -ne $script:IbkrCtl.Report -and $script:IbkrCtl.Import.Enabled) { Update-IbkrPlan } })
+    $g.Add_CellEndEdit({
+        param($sender, $e)
+        if ($e.RowIndex -lt 0 -or $sender.Columns[$e.ColumnIndex].Name -ne "Sym") { return }
+        $ctl = $script:IbkrCtl
+        $row = $ctl.Plan[$e.RowIndex]
+        if ($row.Cash) { return }
+        $v = ([string]$sender.Rows[$e.RowIndex].Cells["Sym"].Value).Trim().ToUpper()
+        $key = Get-IbkrKey $row.Item
+        if ($v) { $ctl.Symbols[$key] = $v }
+        # the same instrument everywhere in the table
+        for ($k = 0; $k -lt $ctl.Plan.Count; $k++) {
+            $other = $ctl.Plan[$k]
+            if ($other.Cash -or (Get-IbkrKey $other.Item) -ne $key -or $other.State -eq "known") { continue }
+            $other.Sym = $v
+            $sender.Rows[$k].Cells["Sym"].Value = $v
+            if ($other.State -eq "nosym" -and $v) {
+                $other.State = "new"; $other.Use = $true
+                $sender.Rows[$k].Cells["Use"].Value = $true
+                $sender.Rows[$k].Cells["State"].Value = Get-IbkrStateText "new"
+                $sender.Rows[$k].DefaultCellStyle.ForeColor = $script:Pal.Text
+            }
+        }
+        Update-IbkrSummary
+    })
+    $bImp.Add_Click({
+        try { Invoke-IbkrImport }
+        catch { Write-WidgetLog "IBKR import failed: $($_.Exception.Message)" "ERROR"; Set-IbkrStatus ((Tr "Import fehlgeschlagen:") + " " + $_.Exception.Message) -Problem }
+    })
+    try {
+        [void]$dlg.ShowDialog($form)
+    } finally {
+        Stop-IbkrFetch
+        $timer.Dispose()
+        $n = [int]$script:IbkrCtl.Imported
+        $script:IbkrCtl = $null
+        $dlg.Dispose()
+        if ($n -gt 0) { Set-TransientStatus ((Tr "IBKR: {0} Einträge importiert") -f $n) 5 }
+    }
+}
+$script:IbkrClient = $null
+[void](Add-BarItem $mbPort "IBKR-Import (nur lesen) ..." { Show-IbkrImportDialog })

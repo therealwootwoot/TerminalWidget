@@ -2955,6 +2955,7 @@ function Get-TerminalFunctions {
         "SPAR"   = @{ Scope = "G";  Desc = "Sparpläne (monatliche Käufe automatisch buchen)" }
         "REBAL"  = @{ Scope = "G";  Desc = "Zielgewichte und Rebalancing-Vorschlag" }
         "RISK"   = @{ Scope = "G";  Desc = "Risiko: Drawdown, Volatilität, Sharpe, Beta, Korrelation" }
+        "IBKR"   = @{ Scope = "G";  Desc = "IBKR-Import: Trades, Dividenden und Positionen per Flex-Bericht holen (nur lesen)" }
         "MONAT"  = @{ Scope = "G";  Desc = "Rendite je Monat und Jahr (zeitgewichtet), Depot, Benchmark oder Abstand" }
         "HEAT"   = @{ Scope = "G";  Desc = "Heatmap des Depots (Größe = Anteil, Farbe = Tag %)" }
         "FULL"   = @{ Scope = "G";  Desc = "Liste als ganze Seite (Terminal): FULL PORT / FULL WATCH / FULL NEWS, FULL = zurück" }
@@ -5665,7 +5666,7 @@ function Get-PortableSettingKeys {
         "PctAxis", "ShowSR", "SignalAlerts", "PeerGroups", "NewsFeeds",
         "NewsSources", "NewsSourcesMigrated", "NewsYahoo", "NewsYahooNotify", "NewsViewHidden", "NewsAliases",
         "NewsInclude", "NewsExclude", "NewsHighlight", "NewsMergeSimilar", "NewsPreview", "NewsImages", "NewsHistoryDays", "ShowNewsMarkers",
-        "ColorRules", "CustomThemes", "OwnTargets", "ColumnSets", "ColumnSetMap", "KeyMap", "Favorites", "KpiTiles", "SavingsCalc", "UserProfiles",
+        "ColorRules", "CustomThemes", "OwnTargets", "ColumnSets", "ColumnSetMap", "KeyMap", "Favorites", "KpiTiles", "SavingsCalc", "IbkrTokenEnc", "IbkrQueryId", "IbkrDepotId", "IbkrSymbols", "UserProfiles",
         "AlertTemplates", "EarningsLeadDays", "ExDivLeadDays", "SummaryAuto", "GoalDepotValue", "GoalDividendYear", "DepotGoals", "GoalAllValue", "GoalAllDividend"
     )
 }
@@ -5783,7 +5784,7 @@ function Get-DiagnosticConfig {
     # config for a bug report: secrets and personal lists removed
     param($Config)
     $c = $Config | ConvertTo-Json -Depth 8 | ConvertFrom-Json
-    foreach ($k in @("PushTokenEnc", "PushTopic", "PushChatId", "PushServer", "TwelveDataKeyEnc", "FinnhubKeyEnc")) {
+    foreach ($k in @("PushTokenEnc", "PushTopic", "PushChatId", "PushServer", "TwelveDataKeyEnc", "FinnhubKeyEnc", "IbkrTokenEnc", "IbkrQueryId")) {
         if ($null -ne $c.PSObject.Properties[$k]) { $c.$k = $(if ([string]$c.$k) { "(entfernt)" } else { "" }) }
     }
     foreach ($k in @("Watchlist", "RecentTickers", "CommandHistory", "Depots", "TargetWeights", "WatchGroups", "OwnTargets", "UserProfiles", "GoalDepotValue", "GoalDividendYear", "DepotGoals", "GoalAllValue", "GoalAllDividend", "AlertTemplates")) {
@@ -6441,10 +6442,367 @@ function Get-ProviderRequestUrl {
     return ""
 }
 
+# ---- IBKR Flex import (v12.2) ------------------------------------------------
+# The Flex Web Service only creates and returns reports; it cannot trade.
+function Get-FlexUrl {
+    # fixed host on purpose: the <url> inside a response is ignored, so the token never goes anywhere else
+    param([ValidateSet("Send", "Get")][string]$Step, [string]$Token, [string]$Reference)
+    $name = if ($Step -eq "Send") { "SendRequest" } else { "GetStatement" }
+    return "https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService/{0}?t={1}&q={2}&v=3" -f $name, [uri]::EscapeDataString($Token.Trim()), [uri]::EscapeDataString($Reference.Trim())
+}
+
+function ConvertTo-FlexDocument {
+    # XML text -> XmlDocument, without DTDs or external references; $null when it is not XML
+    param([string]$Text)
+    if (-not $Text -or -not $Text.Trim()) { return $null }
+    $set = New-Object System.Xml.XmlReaderSettings
+    $set.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+    $set.XmlResolver = $null
+    try {
+        $reader = [System.Xml.XmlReader]::Create((New-Object System.IO.StringReader($Text.Trim().TrimStart([char]0xFEFF))), $set)
+        try { $doc = New-Object System.Xml.XmlDocument; $doc.XmlResolver = $null; $doc.Load($reader) } finally { $reader.Close() }
+        return $doc
+    } catch { return $null }
+}
+
+function Get-FlexErrorText {
+    param([string]$Code, [string]$Message = "")
+    $t = switch ($Code) {
+        "1012" { "Der Token ist abgelaufen. Im Client Portal einen neuen erzeugen (Gültigkeit bis 1 Jahr wählbar)." }
+        "1013" { "IBKR lehnt diese Internet-Adresse ab (IP-Beschränkung des Tokens)." }
+        "1014" { "Die Query-ID ist ungültig." }
+        "1015" { "Der Token ist ungültig." }
+        "1018" { "Zu viele Abrufe. Bitte eine Minute warten." }
+        default { "IBKR meldet: " + $Message }
+    }
+    if ($Code) { return "$t (Code $Code)" }
+    return $t
+}
+
+function Get-FlexStep {
+    # what to do with an answer. Phase "Send" or "Get"; Attempt = number of answers so far in this phase (1..).
+    # -> @{ Action = "Get" | "Retry" | "Done" | "Fail"; Reference; Wait (seconds); Message }
+    param([string]$Text, [string]$Phase, [int]$Attempt = 1, [int]$MaxAttempts = 8)
+    $r = @{ Action = "Fail"; Reference = ""; Wait = 0; Message = "Unerwartete Antwort von IBKR (kein XML)." }
+    $doc = ConvertTo-FlexDocument $Text
+    if ($null -eq $doc) { return $r }
+    $root = $doc.DocumentElement
+    if ($root.Name -eq "FlexQueryResponse") {
+        if ($Phase -eq "Get") { $r.Action = "Done"; $r.Message = "" }
+        return $r
+    }
+    if ($root.Name -ne "FlexStatementResponse") { $r.Message = "Unerwartete Antwort von IBKR."; return $r }
+    $val = { param($n) $node = $root.SelectSingleNode($n); if ($null -ne $node) { $node.InnerText.Trim() } else { "" } }
+    if ((& $val "Status") -eq "Success" -and $Phase -eq "Send") {
+        $ref = & $val "ReferenceCode"
+        if ($ref -match '^\d+$') { return @{ Action = "Get"; Reference = $ref; Wait = 3; Message = "" } }
+        return $r
+    }
+    $code = & $val "ErrorCode"
+    $r.Message = Get-FlexErrorText -Code $code -Message (& $val "ErrorMessage")
+    # "try again shortly" codes
+    if ($code -in @("1001", "1004", "1005", "1006", "1007", "1008", "1009", "1018", "1019", "1021") -and $Attempt -lt $MaxAttempts) {
+        $r.Action = "Retry"
+        $r.Wait = if ($code -eq "1018") { 20 } else { 5 }
+    }
+    return $r
+}
+
+function ConvertFrom-IbkrDate {
+    # yyyyMMdd or yyyy-MM-dd, optionally followed by a time. Day/month formats are ambiguous and refused ("").
+    param([string]$Text)
+    $t = ([string]$Text).Trim()
+    if ($t -match '^(\d{4})-?(\d{2})-?(\d{2})($|[;, T])') {
+        $d = [DateTime]::MinValue
+        $iso = "{0}-{1}-{2}" -f $Matches[1], $Matches[2], $Matches[3]
+        if ([DateTime]::TryParseExact($iso, "yyyy-MM-dd", [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$d)) { return $iso }
+    }
+    return ""
+}
+
+function ConvertTo-IbkrSymbol {
+    # IBKR symbol + listing exchange -> Yahoo symbol; "" when the exchange is unknown (the user fills it in)
+    param([string]$Symbol, [string]$Exchange)
+    $s = ([string]$Symbol).Trim()
+    $x = ([string]$Exchange).Trim().ToUpperInvariant()
+    if (-not $s) { return "" }
+    if ($x -in @("NASDAQ", "NYSE", "ARCA", "AMEX", "BATS", "IEX", "PINK")) { return ($s.ToUpperInvariant() -replace '[ .]', '-') }
+    $suffix = @{
+        "IBIS" = ".DE"; "IBIS2" = ".DE"; "FWB" = ".F"; "FWB2" = ".F"; "SWB" = ".SG"; "SWB2" = ".SG"; "GETTEX" = ".MU"; "GETTEX2" = ".MU"; "VSE" = ".VI"; "EBS" = ".SW"
+        "LSE" = ".L"; "LSEETF" = ".L"; "AEB" = ".AS"; "SBF" = ".PA"; "BVME" = ".MI"; "BVME.ETF" = ".MI"; "BM" = ".MC"; "SFB" = ".ST"; "CPH" = ".CO"; "OSE" = ".OL"; "HEX" = ".HE"
+        "ENEXT.BE" = ".BR"; "BVL" = ".LS"; "TSE" = ".TO"; "VENTURE" = ".V"; "TSEJ" = ".T"; "SEHK" = ".HK"; "ASX" = ".AX"
+    }
+    if (-not $suffix.ContainsKey($x)) { return "" }
+    $s = $s.TrimEnd('.').ToUpperInvariant() -replace '[ .]', '-'
+    if ($x -eq "SEHK" -and $s -match '^\d{1,3}$') { $s = $s.PadLeft(4, '0') }
+    return $s + $suffix[$x]
+}
+
+function Get-IbkrKnownIds {
+    # ids of already imported rows, read from the notes ("IBKR #T123" / "IBKR #C456,C457")
+    param($Transactions, $CashEntries)
+    $set = New-Object System.Collections.Generic.HashSet[string]
+    foreach ($item in @($Transactions) + @($CashEntries)) {
+        if ($null -eq $item) { continue }
+        if ([string]$item.Note -match 'IBKR #([A-Za-z0-9,._:|-]+)') { foreach ($id in $Matches[1].Split(',')) { if ($id) { [void]$set.Add($id) } } }
+    }
+    return , $set
+}
+
+function ConvertFrom-FlexReport {
+    # An Activity Flex Query result (XML) -> bookings, cash movements and open positions.
+    # KnownIds: rows imported earlier are marked Known (a dividend and its tax are grouped among the new rows only).
+    param([string]$Text, $KnownIds = $null)
+    $out = [PSCustomObject]@{ Ok = $false; Error = ""; Accounts = @(); From = ""; To = ""; Trades = @(); Cash = @(); Positions = @(); Skipped = @{}; Warnings = @(); HasTrades = $false; HasCash = $false; HasPositions = $false; Known = 0 }
+    $doc = ConvertTo-FlexDocument $Text
+    if ($null -eq $doc -or $doc.DocumentElement.Name -ne "FlexQueryResponse") { $out.Error = "Das ist kein IBKR-Flex-Bericht im XML-Format."; return $out }
+    $statements = @($doc.SelectNodes("//FlexStatement"))
+    if ($statements.Count -eq 0) { $out.Error = "Der Bericht enthält keinen Kontoauszug."; return $out }
+    if ($null -eq $KnownIds) { $KnownIds = New-Object System.Collections.Generic.HashSet[string] }
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $num = { param($el, $name) $v = 0.0; if ([double]::TryParse(($el.GetAttribute($name) -replace ',', ''), [System.Globalization.NumberStyles]::Float, $inv, [ref]$v)) { $v } else { 0.0 } }
+    $first = { param($el, [string[]]$names) foreach ($n in $names) { $v = $el.GetAttribute($n).Trim(); if ($v) { return $v } }; return "" }
+    $skip = { param([string]$why) $out.Skipped[$why] = [int]$out.Skipped[$why] + 1 }
+    $seen = @{}
+    # a stable id; rows without one get an id built from their content
+    $makeId = {
+        param([string]$prefix, [string]$raw, [string]$content)
+        if ($raw) { return $prefix + ($raw -replace '[^A-Za-z0-9._-]', '') }
+        $base = $prefix + "x" + ($content -replace '[^A-Za-z0-9._:|-]', '')
+        $seen[$base] = [int]$seen[$base] + 1
+        if ($seen[$base] -gt 1) { return "$base-$($seen[$base])" }
+        return $base
+    }
+    $trades = New-Object System.Collections.Generic.List[object]
+    $cash = New-Object System.Collections.Generic.List[object]
+    $positions = New-Object System.Collections.Generic.List[object]
+    $divRows = New-Object System.Collections.Generic.List[object]
+    $cancels = New-Object System.Collections.Generic.List[object]
+    $badDates = 0
+    $knownDiv = @{}
+    foreach ($st in $statements) {
+        $acc = $st.GetAttribute("accountId")
+        if ($acc -and $out.Accounts -notcontains $acc) { $out.Accounts += $acc }
+        $f = ConvertFrom-IbkrDate $st.GetAttribute("fromDate"); $t = ConvertFrom-IbkrDate $st.GetAttribute("toDate")
+        if ($f -and (-not $out.From -or [string]::CompareOrdinal($f, $out.From) -lt 0)) { $out.From = $f }
+        if ($t -and [string]::CompareOrdinal($t, $out.To) -gt 0) { $out.To = $t }
+        if ($null -ne $st.SelectSingleNode("Trades")) { $out.HasTrades = $true }
+        if ($null -ne $st.SelectSingleNode("CashTransactions")) { $out.HasCash = $true }
+        if ($null -ne $st.SelectSingleNode("OpenPositions")) { $out.HasPositions = $true }
+
+        # ---- trades: one level of detail only, otherwise everything counts twice
+        $rows = @($st.SelectNodes("Trades/Trade"))
+        $levels = @($rows | ForEach-Object { $_.GetAttribute("levelOfDetail").ToUpperInvariant() })
+        $use = if ($levels -contains "EXECUTION") { "EXECUTION" } elseif ($levels -contains "ORDER") { "ORDER" } else { "" }
+        foreach ($el in $rows) {
+            if ($el.GetAttribute("levelOfDetail").ToUpperInvariant() -ne $use) { continue }
+            $cat = $el.GetAttribute("assetCategory").ToUpperInvariant()
+            if ($cat -notin @("STK", "FUND")) { & $skip $(if ($cat) { $cat } else { "?" }); continue }
+            $date = ConvertFrom-IbkrDate (& $first $el @("tradeDate", "dateTime"))
+            if (-not $date) { $badDates++; continue }
+            $side = $el.GetAttribute("buySell").ToUpperInvariant()
+            $qty = [math]::Abs((& $num $el "quantity"))
+            $price = & $num $el "tradePrice"
+            $sym = $el.GetAttribute("symbol").Trim()
+            if (-not $sym -or $qty -le 0 -or $price -le 0 -or $side -notmatch '^(BUY|SELL)') { & $skip "unvollständig"; continue }
+            $cur = $el.GetAttribute("currency").ToUpperInvariant()
+            # commission is negative when paid; it may be charged in another currency
+            $com = -1.0 * (& $num $el "ibCommission")
+            $comCur = $el.GetAttribute("ibCommissionCurrency").ToUpperInvariant()
+            $feeNote = ""
+            if ($com -ne 0 -and $comCur -and $comCur -ne $cur) {
+                $rate = & $num $el "fxRateToBase"      # trade currency -> account base currency
+                $baseCur = $st.SelectSingleNode("AccountInformation")
+                $baseCur = if ($null -ne $baseCur) { $baseCur.GetAttribute("currency").ToUpperInvariant() } else { "" }
+                if ($rate -gt 0 -and $baseCur -and $comCur -eq $baseCur) { $com = $com / $rate }
+                else { $feeNote = "Gebühr {0:0.00} {1} nicht umgerechnet - bitte nachtragen" -f $com, $comCur; $com = 0.0 }
+            }
+            $fee = [math]::Max(0.0, $com) + [math]::Abs((& $num $el "taxes"))
+            $raw = & $first $el @("tradeID", "transactionID", "ibExecID", "ibOrderID")
+            $id = & $makeId "T" $raw ("{0}|{1}|{2}|{3}|{4}" -f (& $first $el @("dateTime", "tradeDate")), $sym, $side, $qty.ToString($inv), $price.ToString($inv))
+            $row = [PSCustomObject]@{ Ids = @($id); Date = $date; Ident = $sym; Exchange = (& $first $el @("listingExchange", "exchange")); Isin = $el.GetAttribute("isin"); Type = $(if ($side.StartsWith("BUY")) { "Kauf" } else { "Verkauf" }); Shares = $qty; Price = $price; Fee = $fee; Currency = $cur; Note = $feeNote; Known = $KnownIds.Contains($id); Cancelled = $false }
+            if ($side -match '\(CA') { $cancels.Add($row) } else { $trades.Add($row) }
+        }
+
+        # ---- cash transactions
+        $rows = @($st.SelectNodes("CashTransactions/CashTransaction"))
+        $hasDetail = @($rows | Where-Object { $_.GetAttribute("levelOfDetail").ToUpperInvariant() -eq "DETAIL" }).Count -gt 0
+        foreach ($el in $rows) {
+            if ($hasDetail -and $el.GetAttribute("levelOfDetail").ToUpperInvariant() -ne "DETAIL") { continue }
+            $type = $el.GetAttribute("type").Trim()
+            $date = ConvertFrom-IbkrDate (& $first $el @("settleDate", "dateTime", "reportDate"))
+            if (-not $date) { $badDates++; continue }
+            $amount = & $num $el "amount"
+            $cur = $el.GetAttribute("currency").ToUpperInvariant()
+            $sym = $el.GetAttribute("symbol").Trim()
+            if ($amount -eq 0) { continue }
+            $id = & $makeId "C" (& $first $el @("transactionID")) ("{0}|{1}|{2}|{3}|{4}" -f $date, ($type -replace ' ', ''), $sym, $amount.ToString($inv), $cur)
+            $isDiv = $type -match '^(Dividends|Payment In Lieu Of Dividends)$'
+            $isTax = $type -eq "Withholding Tax"
+            if (($isDiv -or $isTax) -and $sym) {
+                if ($KnownIds.Contains($id)) { $knownDiv["$sym|$date|$cur"] = $true; continue }
+                $divRows.Add([PSCustomObject]@{ Id = $id; Date = $date; Ident = $sym; Exchange = (& $first $el @("listingExchange", "exchange")); Isin = $el.GetAttribute("isin"); Currency = $cur; Gross = $(if ($isDiv) { $amount } else { 0.0 }); Tax = $(if ($isTax) { -$amount } else { 0.0 }) })
+                continue
+            }
+            $kind = if ($type -match 'Deposit') { if ($amount -gt 0) { "Einzahlung" } else { "Auszahlung" } }
+                    elseif ($type -match 'Interest') { "Zinsen" }
+                    elseif ($type -match 'Fee|Commission|Withholding Tax') { "Gebühr" }
+                    else { "" }
+            if (-not $kind) { & $skip $type; continue }
+            $cash.Add([PSCustomObject]@{ Ids = @($id); Date = $date; Kind = $kind; Amount = $amount; Currency = $cur; Text = $el.GetAttribute("description"); Known = $KnownIds.Contains($id) })
+        }
+
+        # ---- open positions (for the comparison after the import)
+        $rows = @($st.SelectNodes("OpenPositions/OpenPosition"))
+        $hasSummary = @($rows | Where-Object { $_.GetAttribute("levelOfDetail").ToUpperInvariant() -eq "SUMMARY" }).Count -gt 0
+        foreach ($el in $rows) {
+            if ($hasSummary -and $el.GetAttribute("levelOfDetail").ToUpperInvariant() -ne "SUMMARY") { continue }
+            if ($el.GetAttribute("assetCategory").ToUpperInvariant() -notin @("STK", "FUND")) { continue }
+            $positions.Add([PSCustomObject]@{ Ident = $el.GetAttribute("symbol").Trim(); Exchange = (& $first $el @("listingExchange", "exchange")); Isin = $el.GetAttribute("isin"); Shares = (& $num $el "position"); CostBasis = (& $num $el "costBasisMoney"); Currency = $el.GetAttribute("currency").ToUpperInvariant() })
+        }
+    }
+
+    # dividend rows can lack the exchange: take it from a trade or position of the same instrument,
+    # so one instrument gets one symbol
+    $known = @($trades.ToArray()) + @($positions.ToArray())
+    foreach ($d in $divRows) {
+        if ($d.Exchange) { continue }
+        $hit = $known | Where-Object { $_.Exchange -and (($d.Isin -and $_.Isin -eq $d.Isin) -or ($_.Ident -eq $d.Ident -and $_.Currency -eq $d.Currency)) } | Select-Object -First 1
+        if ($null -ne $hit) { $d.Exchange = $hit.Exchange }
+    }
+
+    # a cancellation removes the trade it cancels (same instrument, side, quantity and price)
+    foreach ($c in $cancels) {
+        $hit = $trades | Where-Object { -not $_.Cancelled -and $_.Ident -eq $c.Ident -and $_.Type -eq $c.Type -and [math]::Abs($_.Shares - $c.Shares) -lt 1e-9 -and [math]::Abs($_.Price - $c.Price) -lt 1e-9 } | Select-Object -First 1
+        if ($null -ne $hit) { $hit.Cancelled = $true }
+        else { $out.Warnings += "Stornierung ohne passende Order: {0} {1} {2} - bitte in IBKR prüfen." -f $c.Date, $c.Type, $c.Ident }
+    }
+    $out.Trades = @($trades | Where-Object { -not $_.Cancelled })
+
+    # one dividend booking per instrument, day and currency: gross amount, withholding tax as fee
+    $groups = [ordered]@{}
+    foreach ($d in $divRows) {
+        $k = "{0}|{1}|{2}" -f $d.Ident, $d.Date, $d.Currency
+        if (-not $groups.Contains($k)) { $groups[$k] = New-Object System.Collections.Generic.List[object] }
+        $groups[$k].Add($d)
+    }
+    foreach ($k in @($groups.Keys)) {
+        $list = $groups[$k]
+        $gross = 0.0; $tax = 0.0
+        foreach ($d in $list) { $gross += $d.Gross; $tax += $d.Tax }
+        $a = $list[0]
+        $ids = @($list | ForEach-Object { $_.Id })
+        if ($gross -gt 0.0000001) {
+            $out.Trades += [PSCustomObject]@{ Ids = $ids; Date = $a.Date; Ident = $a.Ident; Exchange = $a.Exchange; Isin = $a.Isin; Type = "Dividende"; Shares = 0.0; Price = [math]::Round($gross, 6); Fee = [math]::Round($tax, 6); Currency = $a.Currency; Note = ""; Known = $false; Cancelled = $false }
+        } elseif ([math]::Abs($gross - $tax) -gt 0.0000001) {
+            # a later tax correction or a reversed dividend: only money moves
+            $cash.Add([PSCustomObject]@{ Ids = $ids; Date = $a.Date; Kind = "Gebühr"; Amount = [math]::Round($gross - $tax, 6); Currency = $a.Currency; Text = "Steuer-/Dividendenkorrektur $($a.Ident)"; Known = $false })
+        }
+    }
+    $out.Trades = @($out.Trades | Sort-Object -Property @{ Expression = { $_.Date } }, @{ Expression = { $_.Ids[0] } })
+    $out.Cash = @($cash | Sort-Object -Property @{ Expression = { $_.Date } })
+    $out.Positions = $positions.ToArray()
+    $out.Known = $knownDiv.Count + @($out.Trades | Where-Object { $_.Known }).Count + @($out.Cash | Where-Object { $_.Known }).Count
+    if ($badDates -gt 0) { $out.Warnings += "{0} Zeilen ohne lesbares Datum. In der Flex Query als Datumsformat yyyyMMdd einstellen." -f $badDates }
+    if (-not $out.HasTrades) { $out.Warnings += "Der Bericht hat keinen Abschnitt 'Trades'." }
+    $out.Ok = $true
+    return $out
+}
+
+function Get-IbkrKey {
+    # one key per instrument of a report row, used to remember the chosen widget symbol
+    param($Item)
+    return ("{0}@{1}" -f [string]$Item.Ident, [string]$Item.Exchange).ToUpperInvariant()
+}
+
+function Get-IbkrImportPlan {
+    # preview rows: Item, Cash, Sym, Use, State ("new" | "known" | "dup" | "nosym" | "cashoff")
+    # Existing = bookings of the target depot. Look-alike check only against bookings without an IBKR id,
+    # so two equal partial fills stay two bookings.
+    param($Report, $Existing = @(), $ExistingCash = @(), [hashtable]$Symbols = @{}, [bool]$WithCash = $false)
+    $manual = @(@($Existing) | Where-Object { $null -ne $_ -and [string]$_.Note -notmatch 'IBKR #' })
+    foreach ($t in @($Report.Trades)) {
+        $sym = [string]$Symbols[(Get-IbkrKey $t)]
+        if (-not $sym) { $sym = ConvertTo-IbkrSymbol $t.Ident $t.Exchange }
+        $state = "new"
+        if ($t.Known) { $state = "known" }
+        elseif (-not $sym) { $state = "nosym" }
+        elseif ($manual.Count -gt 0 -and (Test-DuplicateTransaction -Existing $manual -New ([PSCustomObject]@{ Date = $t.Date; Ticker = $sym; Type = $t.Type; Shares = $t.Shares; Price = $t.Price }))) { $state = "dup" }
+        [PSCustomObject]@{ Item = $t; Cash = $false; Sym = $sym; Use = ($state -eq "new"); State = $state }
+    }
+    foreach ($c in @($Report.Cash)) {
+        $state = "new"
+        if ($c.Known) { $state = "known" }
+        elseif (-not $WithCash) { $state = "cashoff" }
+        elseif (@(@($ExistingCash) | Where-Object { $null -ne $_ -and [string]$_.Note -notmatch 'IBKR #' -and [string]$_.Date -eq $c.Date -and [string]$_.Kind -eq $c.Kind -and [math]::Abs([double]$_.Amount - [double]$c.Amount) -lt 0.005 }).Count -gt 0) { $state = "dup" }
+        [PSCustomObject]@{ Item = $c; Cash = $true; Sym = ""; Use = ($state -eq "new"); State = $state }
+    }
+}
+
+function Get-IbkrNote {
+    param($Item)
+    $n = "IBKR #" + (@($Item.Ids) -join ",")
+    if ($Item.Cash -or $Item.Kind) { if ($Item.Text) { $n += " - " + ([string]$Item.Text).Trim() } }
+    elseif ($Item.Note) { $n += " - " + [string]$Item.Note }
+    return $n
+}
+
+function Get-IbkrTargetPositions {
+    # IBKR's open positions as widget positions: symbol -> @{ Shares; AvgPrice; Currency }.
+    # AvgPrice = cost basis / shares. Problems (short, no symbol, two currencies, no cost basis) go to Skipped.
+    param($Positions, [hashtable]$Symbols = @{})
+    $sum = [ordered]@{}
+    $skipped = New-Object System.Collections.Generic.List[string]
+    foreach ($p in @($Positions)) {
+        if ($null -eq $p -or [math]::Abs([double]$p.Shares) -lt 1e-9) { continue }
+        $sym = [string]$Symbols[(Get-IbkrKey $p)]
+        if (-not $sym) { $sym = ConvertTo-IbkrSymbol $p.Ident $p.Exchange }
+        if (-not $sym) { $skipped.Add("$($p.Ident): kein Symbol"); continue }
+        $sym = $sym.ToUpper()
+        if (-not $sum.Contains($sym)) { $sum[$sym] = @{ Shares = 0.0; Cost = 0.0; Currency = [string]$p.Currency; Bad = "" } }
+        $e = $sum[$sym]
+        if ($e.Currency -ne [string]$p.Currency) { $e.Bad = "zwei Währungen" }
+        if ([double]$p.Shares -lt 0) { $e.Bad = "Short-Position" }
+        elseif ([double]$p.CostBasis -le 0) { $e.Bad = "kein Einstandswert im Bericht" }
+        $e.Shares += [double]$p.Shares; $e.Cost += [double]$p.CostBasis
+    }
+    $map = [ordered]@{}
+    foreach ($sym in $sum.Keys) {
+        $e = $sum[$sym]
+        if ($e.Bad) { $skipped.Add("$($sym): $($e.Bad)"); continue }
+        $map[$sym] = @{ Shares = $e.Shares; AvgPrice = $e.Cost / $e.Shares; Currency = $e.Currency }
+    }
+    return [PSCustomObject]@{ Map = $map; Skipped = $skipped.ToArray() }
+}
+
+function Compare-IbkrPositions {
+    # IBKR's open positions against the shares the bookings add up to.
+    # SymbolOf: scriptblock (position) -> widget symbol. -> rows Ticker, Ibkr, Widget, Diff, Ok
+    param($Positions, $Transactions, [scriptblock]$SymbolOf, [hashtable]$Splits = @{})
+    $ibkr = [ordered]@{}
+    foreach ($p in @($Positions)) {
+        if ($null -eq $p) { continue }
+        $sym = ([string](& $SymbolOf $p)).ToUpper()
+        if (-not $sym) { $sym = ([string]$p.Ident).ToUpper() }
+        $ibkr[$sym] = [double]$ibkr[$sym] + [double]$p.Shares
+    }
+    $names = New-Object System.Collections.Generic.List[string]
+    foreach ($k in $ibkr.Keys) { $names.Add($k) }
+    foreach ($t in @($Transactions)) { if ($null -ne $t -and [string]$t.Type -in @("Kauf", "Verkauf")) { $u = ([string]$t.Ticker).ToUpper(); if (-not $names.Contains($u)) { $names.Add($u) } } }
+    foreach ($sym in $names) {
+        $mine = Get-PositionFromTransactions -Transactions @($Transactions) -Ticker $sym -Splits $Splits
+        $have = if ($null -ne $mine) { [double]$mine.Shares } else { 0.0 }
+        $their = [double]$ibkr[$sym]
+        $clamped = ($null -ne $mine -and [bool]$mine.Clamped)
+        if ([math]::Abs($their) -lt 1e-6 -and [math]::Abs($have) -lt 1e-6 -and -not $clamped) { continue }
+        [PSCustomObject]@{ Ticker = $sym; Ibkr = $their; Widget = $have; Diff = $have - $their; Ok = ([math]::Abs($have - $their) -lt 0.0001 -and -not $clamped) }
+    }
+}
+
 function Hide-ApiKeys {
     # log lines never contain keys: apikey=..., token=...
     param([string]$Text)
-    return ([string]$Text -replace '(?i)\b(apikey|token|api_key)=[^&\s"'']+', '$1=***')
+    return ([string]$Text -replace '(?i)\b(apikey|token|api_key)=[^&\s"'']+', '$1=***' -replace '(?i)([?&]t)=[^&\s"'']+', '$1=***')
 }
 
 function Get-ProviderError {
