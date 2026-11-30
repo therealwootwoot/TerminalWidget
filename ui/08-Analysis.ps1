@@ -207,6 +207,7 @@ function Update-AnalysisModel {
     Update-AnalysisDividends
     Update-AnalysisRisk
     Update-AnalysisMonths
+    Update-AnalysisTrades
     Update-AnalysisTarget
     Update-AnalysisHeat
     Update-AnalysisContrib
@@ -852,6 +853,14 @@ function Get-AnalysisReportSections {
         $ac.MonShow.SelectedIndex = 0
         & $fromGrid "Rendite je Monat (zeitgewichtet)" $ac.MonGrid ([string]$ac.MonInfo.Text)
     } finally { $ac.MonShow.SelectedIndex = $keepMode }
+    # the report always lists every year, newest first
+    if ($null -ne $ac.TrGrid) {
+        $keepY = $ac.TrYear.SelectedIndex; $keepS = $ac.TrSort.SelectedIndex
+        try {
+            $ac.TrYear.SelectedIndex = 0; $ac.TrSort.SelectedIndex = 0; Update-AnalysisTrades
+            & $fromGrid "Abgeschlossene Trades" $ac.TrGrid ((Hide-TradeInfo $ac.TrInfo.Text) -replace "\r?\n", "  |  ")
+        } finally { $ac.TrYear.SelectedIndex = $keepY; $ac.TrSort.SelectedIndex = $keepS; Update-AnalysisTrades }
+    }
     & $fromGrid "Risiko" $ac.RiskGrid ([string]$ac.RiskRange.Text)
     & $fromGrid "Beitrag je Position" $ac.CGrid
     Update-AnalysisIncome
@@ -954,6 +963,75 @@ function Update-AnalysisMonths {
         & $paint $g.Rows[$i].Cells["Total"] ([double]$t.Total) 25.0
     }
     $g.ClearSelection()
+}
+
+function Hide-TradeInfo {
+    # the summary above the trades table, safe for the report in privacy mode
+    param([string]$Text)
+    if (-not [bool]$script:Config.PrivacyMode) { return $Text }
+    return (Hide-AmountsInText $Text)
+}
+
+function Update-AnalysisTrades {
+    # v12.4: every sale of all years with statistics (independent of the range buttons)
+    $ac = $script:AnaCtl
+    if ($null -eq $ac -or $null -eq $ac.TrGrid -or $null -eq $ac.Model) { return }
+    $g = $ac.TrGrid
+    $g.Rows.Clear()
+    $base = [string]$ac.Model.Base
+    $fb = @{}
+    foreach ($k in $script:FxFromEur.Keys) { $fb[$k] = [double]$script:FxFromEur[$k] }
+    $all = @(Get-ClosedTrades -Transactions $script:Transactions.ToArray() -Base $base -History (Get-FxHistoryMap) -FallbackFromEur $fb -Splits (Get-SplitMap))
+    $years = @($all | ForEach-Object { ([string]$_.Date).Substring(0, 4) } | Sort-Object -Unique -Descending)
+    $want = if ($ac.TrYear.SelectedIndex -gt 0) { [string]$ac.TrYear.SelectedItem } else { "" }
+    if (($ac.TrYear.Items.Count - 1) -ne $years.Count) {
+        $ac.TrYear.Items.Clear()
+        [void]$ac.TrYear.Items.Add((Tr "Alle Jahre"))
+        foreach ($y in $years) { [void]$ac.TrYear.Items.Add($y) }
+        $ac.TrYear.SelectedIndex = [math]::Max(0, $ac.TrYear.Items.IndexOf($want))
+        $want = if ($ac.TrYear.SelectedIndex -gt 0) { [string]$ac.TrYear.SelectedItem } else { "" }
+    }
+    $rows = @($all | Where-Object { -not $want -or ([string]$_.Date).StartsWith($want) })
+    if ($rows.Count -eq 0) { $ac.TrInfo.Text = Tr "Noch keine Verkäufe gebucht. Hier erscheint jeder Verkauf mit Ergebnis und Haltedauer."; return }
+    $rows = @(switch ([int]$ac.TrSort.SelectedIndex) {
+        1       { $rows | Sort-Object -Property @{ Expression = { [double]$_.Result }; Descending = $true } }
+        2       { $rows | Sort-Object -Property @{ Expression = { [double]$_.Result } } }
+        3       { $rows | Sort-Object -Property @{ Expression = { [int]$_.HeldDays }; Descending = $true } }
+        default { $rows | Sort-Object -Property @{ Expression = { [string]$_.Date }; Descending = $true }, @{ Expression = { [string]$_.Ticker } } }
+    })
+    foreach ($r in $rows) {
+        # today's price against the sale price, both in the trade currency
+        $since = ""
+        $now = [double]::NaN; $nowCur = ""
+        $q = $script:QuoteStore[$r.Ticker]
+        if ($null -ne $q -and [double]$q.Price -gt 0) { $now = [double]$q.Price; $nowCur = Get-NormalizedCurrencyCode ([string]$q.Currency) }
+        else {
+            $h = $script:AnaHist[$r.Ticker]
+            if ($null -ne $h -and $null -ne $h.Hist -and $h.Hist.Closes.Count -gt 0) { $now = [double]$h.Hist.Closes[$h.Hist.Closes.Count - 1]; $nowCur = [string]$h.Hist.Currency }
+        }
+        if (-not [double]::IsNaN($now) -and $nowCur -eq $r.Currency -and [double]$r.SalePrice -gt 0) { $since = "{0:+0.0;-0.0;0.0} %" -f (($now / [double]$r.SalePrice - 1.0) * 100.0) }
+        $mark = if ($r.Approx) { "~" } else { "" }
+        $i = $g.Rows.Add((Format-IsoDateDe $r.Date), $r.Ticker, ("{0:N4}" -f [double]$r.Shares),
+            $(if ($r.FirstBuy) { Format-IsoDateDe $r.FirstBuy } else { "" }), $(if ([int]$r.HeldDays -ge 0) { [string][int]$r.HeldDays } else { "" }),
+            ("{0:N2} {1}" -f ([double]$r.Amount / [double]$r.Shares), $r.Currency), ($mark + ("{0:N2}" -f [double]$r.Proceeds)), ($mark + ("{0:N2}" -f [double]$r.Cost)),
+            ($mark + ("{0:+0.00;-0.00;0.00}" -f [double]$r.Result)), $(if ([double]::IsNaN($r.Pct)) { "" } else { "{0:+0.0;-0.0;0.0} %" -f [double]$r.Pct }), $since)
+        $col = if ([double]$r.Result -ge 0) { $script:colGreen } else { $script:colRed }
+        $g.Rows[$i].Cells["Result"].Style.ForeColor = $col
+        $g.Rows[$i].Cells["Pct"].Style.ForeColor = $col
+    }
+    $g.ClearSelection()
+    $st = Get-TradeStats -Trades $rows
+    $priv = [bool]$script:Config.PrivacyMode
+    $money = { param([double]$v) if ([double]::IsNaN($v)) { "-" } else { Protect-Amount ("{0:+#,0.00;-#,0.00;0.00} {1}" -f $v, $base) $priv } }
+    $days = { param([double]$v) if ([double]::IsNaN($v)) { "-" } else { "{0:N0}" -f $v } }
+    $pf = if ([double]::IsNaN($st.ProfitFactor)) { "-" } else { "{0:N2}" -f $st.ProfitFactor }
+    $one = { param($r) "{0} {1} ({2})" -f $r.Ticker, $(if ([double]::IsNaN($r.Pct)) { "" } else { "{0:+0.0;-0.0;0.0} %" -f [double]$r.Pct }), (Format-IsoDateDe $r.Date) }
+    $lines = @(
+        ((Tr "Verkäufe: {0}   |   Trefferquote {1:N0} % ({2} mit Gewinn, {3} mit Verlust)   |   Summe {4}") -f $st.Count, $st.WinRate, $st.Wins, $st.Losses, (& $money $st.Net)),
+        ((Tr "Ø Gewinn {0}   |   Ø Verlust {1}   |   Profitfaktor {2}   |   Ø Haltedauer: Gewinner {3} Tage, Verlierer {4} Tage") -f (& $money $st.AvgWin), (& $money $st.AvgLoss), $pf, (& $days $st.DaysWin), (& $days $st.DaysLoss)),
+        ((Tr "Bester: {0}   |   Schwächster: {1}") -f (& $one $st.Best), (& $one $st.Worst))
+    )
+    $ac.TrInfo.Text = $lines -join "`r`n"
 }
 
 function Update-AnalysisRisk {

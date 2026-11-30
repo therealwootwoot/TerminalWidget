@@ -55,20 +55,22 @@ function Show-AnalysisDialog {
     }
 
     $pageBtns = [ordered]@{}
-    $pageBtns["Perf"]  = & $mkBtn "Wertentwicklung" (S 12) (S 10) (S 130) $dlg
-    $pageBtns["Ret"]   = & $mkBtn "Rendite" (S 146) (S 10) (S 80) $dlg
-    $pageBtns["Alloc"] = & $mkBtn "Aufteilung" (S 230) (S 10) (S 92) $dlg
-    $pageBtns["Div"]   = & $mkBtn "Dividenden" (S 326) (S 10) (S 94) $dlg
+    $pageBtns["Perf"]  = & $mkBtn "Wertentwicklung" (S 12) (S 10) (S 118) $dlg
+    $pageBtns["Ret"]   = & $mkBtn "Rendite" (S 134) (S 10) (S 70) $dlg
+    $pageBtns["Alloc"] = & $mkBtn "Aufteilung" (S 208) (S 10) (S 84) $dlg
+    $pageBtns["Div"]   = & $mkBtn "Dividenden" (S 296) (S 10) (S 88) $dlg
     # v5.0
-    $pageBtns["Risk"]   = & $mkBtn "Risiko" (S 424) (S 10) (S 70) $dlg
-    $pageBtns["Target"] = & $mkBtn "Zielgewichte" (S 498) (S 10) (S 100) $dlg
-    $pageBtns["Heat"]   = & $mkBtn "Heatmap" (S 602) (S 10) (S 80) $dlg
+    $pageBtns["Risk"]   = & $mkBtn "Risiko" (S 388) (S 10) (S 62) $dlg
+    $pageBtns["Target"] = & $mkBtn "Zielgewichte" (S 454) (S 10) (S 98) $dlg
+    $pageBtns["Heat"]   = & $mkBtn "Heatmap" (S 556) (S 10) (S 78) $dlg
     # v5.1
-    $pageBtns["Contrib"] = & $mkBtn "Beitrag" (S 686) (S 10) (S 76) $dlg
-    $pageBtns["Bench"]   = & $mkBtn "Vergleich" (S 766) (S 10) (S 86) $dlg
+    $pageBtns["Contrib"] = & $mkBtn "Beitrag" (S 638) (S 10) (S 66) $dlg
+    $pageBtns["Bench"]   = & $mkBtn "Vergleich" (S 708) (S 10) (S 78) $dlg
     # v5.5
-    $pageBtns["Income"]  = & $mkBtn "Einkommen" (S 856) (S 10) (S 92) $dlg
-    $pageBtns["Months"]  = & $mkBtn "Monate" (S 952) (S 10) (S 70) $dlg
+    $pageBtns["Income"]  = & $mkBtn "Einkommen" (S 790) (S 10) (S 90) $dlg
+    $pageBtns["Months"]  = & $mkBtn "Monate" (S 884) (S 10) (S 64) $dlg
+    $pageBtns["Trades"]  = & $mkBtn "Trades" (S 952) (S 10) (S 62) $dlg
+    Set-DynTip $pageBtns["Trades"] "Alle Verkäufe ausgewertet: Trefferquote, Haltedauer, Kurs seit dem Verkauf"
     Set-DynTip $pageBtns["Months"] "Rendite je Monat und Jahr, zeitgewichtet: Ein- und Auszahlungen sind herausgerechnet"
     Set-DynTip $pageBtns["Income"] "Erhaltene Dividenden je Monat und Jahr (aus den Buchungen), als Kalender"
     Set-DynTip $pageBtns["Contrib"] "Was jede Position zum Ergebnis beigetragen hat, Dividenden-Prognose und Szenario 'Markt -20 %'"
@@ -109,7 +111,7 @@ function Show-AnalysisDialog {
     $dlg.Controls.Add($lblStatus)
 
     $pages = [ordered]@{}
-    foreach ($k in @("Perf", "Ret", "Alloc", "Div", "Risk", "Target", "Heat", "Contrib", "Bench", "Income", "Months")) {
+    foreach ($k in @("Perf", "Ret", "Alloc", "Div", "Risk", "Target", "Heat", "Contrib", "Bench", "Income", "Months", "Trades")) {
         $pn = New-Object System.Windows.Forms.Panel
         $pn.SetBounds((S 12), (S 64), (S 976), (S 564))
         $pn.Anchor = $aAll
@@ -402,6 +404,36 @@ function Show-AnalysisDialog {
     $lblMonNote.Text = "Zeitgewichtete Rendite aus der Wertentwicklung (Seite 1): Käufe und Verkäufe sind herausgerechnet, Dividenden zählen mit. Der erste und der laufende Monat sind nur teilweise enthalten. Gesamt = die vorhandenen Monate des Jahres verkettet."
     $pm.Controls.Add($lblMonNote)
     $cbMon.Add_SelectedIndexChanged({ Update-AnalysisMonths })
+    # ---- v12.4: Trades ----
+    $pt = $pages["Trades"]
+    $lblTy = New-Object System.Windows.Forms.Label
+    $lblTy.SetBounds(0, (S 4), (S 40), (S 18)); $lblTy.Text = "Jahr:"
+    $pt.Controls.Add($lblTy)
+    $cbTy = New-V8Combo $pt @((Tr "Alle Jahre")) (Tr "Alle Jahre") (S 44) (S 1) (S 110)
+    $cbTy.AccessibleName = Tr "Jahr"
+    $lblTs = New-Object System.Windows.Forms.Label
+    $lblTs.SetBounds((S 168), (S 4), (S 70), (S 18)); $lblTs.Text = "Sortieren:"
+    $pt.Controls.Add($lblTs)
+    $cbTs = New-V8Combo $pt @((Tr "Neueste zuerst"), (Tr "Bestes Ergebnis zuerst"), (Tr "Schlechtestes zuerst"), (Tr "Längste Haltedauer zuerst")) (Tr "Neueste zuerst") (S 240) (S 1) (S 210)
+    $cbTs.AccessibleName = Tr "Sortieren"
+    $lblTrInfo = New-Object System.Windows.Forms.Label
+    $lblTrInfo.SetBounds(0, (S 32), (S 976), (S 54)); $lblTrInfo.Anchor = $aT -bor $aL -bor $aR
+    $pt.Controls.Add($lblTrInfo)
+    $gTr = New-V8Grid $pt 0 (S 90) (S 976) (S 436)
+    $gTr.Anchor = $aAll
+    foreach ($cd in @(@("Date", "Verkauft", 94), @("Ticker", "Symbol", 58), @("Shares", "Stück", 62), @("First", "Erstkauf", 94), @("Days", "Tage", 46), @("Price", "Verkaufskurs", 94), @("Proceeds", "Verkaufswert", 86), @("Cost", "Einstand", 74), @("Result", "G/V", 76), @("Pct", "G/V %", 82), @("Since", "Seit Verkauf %", 96))) {
+        Add-V8Column $gTr $cd[0] $cd[1] $cd[2] -ReadOnly
+        if ($cd[0] -notin @("Date", "Ticker", "First")) {
+            $gTr.Columns[$cd[0]].DefaultCellStyle.Alignment = [System.Windows.Forms.DataGridViewContentAlignment]::MiddleRight
+            $gTr.Columns[$cd[0]].HeaderCell.Style.Alignment = [System.Windows.Forms.DataGridViewContentAlignment]::MiddleRight
+        }
+    }
+    $lblTrNote = New-Object System.Windows.Forms.Label
+    $lblTrNote.SetBounds(0, (S 530), (S 976), (S 34)); $lblTrNote.Anchor = $aB -bor $aL -bor $aR; $lblTrNote.ForeColor = $p.Muted
+    $lblTrNote.Text = "Jede Zeile ist ein Verkauf. G/V wie im Jahresreport (Durchschnittskosten, Kurs am Buchungstag, inkl. Gebühren); die Haltedauer zählt die ältesten Stücke zuerst. Tage: wie lange die verkauften Stücke gehalten wurden. Seit Verkauf: heutiger Kurs gegen deinen Verkaufskurs."
+    $pt.Controls.Add($lblTrNote)
+    $cbTy.Add_SelectionChangeCommitted({ Update-AnalysisTrades })
+    $cbTs.Add_SelectionChangeCommitted({ Update-AnalysisTrades })
     # ---- v5.0: Risiko ----
     $pk = $pages["Risk"]
     $lblRf = New-Object System.Windows.Forms.Label
@@ -705,6 +737,7 @@ function Show-AnalysisDialog {
         if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Escape) { $sender.Close() }
     })
     $script:AnaCtl.MonGrid = $gMon; $script:AnaCtl.MonInfo = $lblMonInfo; $script:AnaCtl.MonShow = $cbMon
+    $script:AnaCtl.TrGrid = $gTr; $script:AnaCtl.TrInfo = $lblTrInfo; $script:AnaCtl.TrYear = $cbTy; $script:AnaCtl.TrSort = $cbTs
     $script:AnaCtl.StartPage = $Page
     # v5.0: wider for the seven page buttons (the controls follow their anchors)
     $dlg.MinimumSize = New-Object System.Drawing.Size((S 1000), (S 520))
@@ -1917,6 +1950,7 @@ function Invoke-TerminalCommand {
             "REBAL"  { Show-AnalysisDialog -Page "Target" }
             "RISK"   { Show-AnalysisDialog -Page "Risk" }
             "HEAT"   { Show-AnalysisDialog -Page "Heat" }
+            "TRADES" { Show-AnalysisDialog -Page "Trades" }
             "MONAT"  { Show-AnalysisDialog -Page "Months" }
             "IBKR"   { Show-IbkrImportDialog }
             "FULL"   {
