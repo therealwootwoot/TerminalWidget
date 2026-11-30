@@ -698,6 +698,10 @@ $uiTimer.Add_Tick({
         if ($form.Visible) { Update-MarketStatusUi; Update-StatusLine }
         Check-MarketOpenNotifications
         if ($script:PushPending.Count -gt 0) { Pump-PushTasks }
+        if ($script:StartupDone -and $form.Visible -and -not $script:WhatsNewChecked -and -not $script:SmokeMode) {
+            $script:WhatsNewChecked = $true
+            Invoke-WhatsNewOnce
+        }
         if ($script:StartupDone -and -not [bool]$script:Config.FirstRunDone -and $form.Visible -and -not $script:TourShown -and -not $script:SmokeMode) {
             $script:TourShown = $true
             Show-WelcomeTour
@@ -1985,6 +1989,14 @@ function Invoke-SmokeTest {
             if (-not $form.Text.EndsWith($script:AppTitle)) { throw "window title: $($form.Text)" }
         } finally { Close-Glance }
     } 3000
+    Invoke-SmokeStep "V15.0 what is new" {
+        & $probeRun { Show-WhatsNew } {
+            $d = [System.Windows.Forms.Application]::OpenForms | Where-Object { $_.Text -eq (Tr "Was ist neu") } | Select-Object -First 1
+            if (-not $d) { return "what's new window did not open" }
+            & $script:SmokeShot "70-whats-new" $d
+            $d.Close(); return ""
+        } 900
+    } 8000
     Invoke-SmokeStep "V12.0 full report" {
         $keepP = $script:Config.PrivacyMode
         try {

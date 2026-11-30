@@ -4001,3 +4001,12 @@ Describe "Comparison, records and views (14.4)" {
         @(Set-SavedView -Views $v -Name " " -Blocks @() -Spans @()).Count | Should -Be 1
     }
 }
+
+Describe "What's new (15.0)" {
+    It "lists everything for an older install and nothing when already seen" {
+        @(Get-WhatsNewItems -Since "" -Current "15.0").Count | Should -Be 7
+        @(Get-WhatsNewItems -Since "15.0" -Current "15.0").Count | Should -Be 0
+        @(Get-WhatsNewItems -Since "14.2" -Current "15.0").Count | Should -Be 2
+        @(Get-WhatsNewItems -Since "x" -Current "y").Count | Should -Be 0
+    }
+}

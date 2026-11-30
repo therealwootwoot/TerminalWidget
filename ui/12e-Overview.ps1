@@ -589,17 +589,17 @@ function Write-DashRecords {
     param($G, [System.Drawing.Rectangle]$R, $D)
     $p = $script:Pal; $deep = $script:Ov.Deep
     Write-OvCard $G $R (Tr "Rekorde")
-    $r = if ($null -ne $deep) { $deep.Records } else { $null }
-    if ($null -eq $r) { Write-OvText $G (Get-DashWaitText) $fontUi $p.Muted $R.X $R.Y $R.Width $R.Height "Center"; return }
+    $rec = if ($null -ne $deep) { $deep.Records } else { $null }
+    if ($null -eq $rec) { Write-OvText $G (Get-DashWaitText) $fontUi $p.Muted $R.X $R.Y $R.Width $R.Height "Center"; return }
     $day = { param($x) "{0}  {1:+0.0;-0.0;0.0}%" -f (Format-IsoDateDe $x.Date), $x.Pct }
     $mon = { param($x) "{0:00}.{1}  {2:+0.0;-0.0;0.0}%" -f $x.Month, $x.Year, $x.Pct }
     $rows = @(
-        , @((Tr "Bester Tag"), (& $day $r.BestDay), $colGreen)
-        , @((Tr "Schwächster Tag"), (& $day $r.WorstDay), $colRed)
+        , @((Tr "Bester Tag"), (& $day $rec.BestDay), $colGreen)
+        , @((Tr "Schwächster Tag"), (& $day $rec.WorstDay), $colRed)
     )
-    if ($null -ne $r.BestMonth) { $rows += , @((Tr "Bester Monat"), (& $mon $r.BestMonth), $colGreen); $rows += , @((Tr "Schwächster Monat"), (& $mon $r.WorstMonth), $colRed) }
-    $rows += , @((Tr "Tage im Plus"), ("{0:N0}%" -f $r.UpShare), $null)
-    $rows += , @((Tr "Aktuelle Serie"), ((Tr $(if ($r.Streak -ge 0) { "{0} Tage im Plus" } else { "{0} Tage im Minus" })) -f [math]::Abs($r.Streak)), $(if ($r.Streak -ge 0) { $colGreen } else { $colRed }))
+    if ($null -ne $rec.BestMonth) { $rows += , @((Tr "Bester Monat"), (& $mon $rec.BestMonth), $colGreen); $rows += , @((Tr "Schwächster Monat"), (& $mon $rec.WorstMonth), $colRed) }
+    $rows += , @((Tr "Tage im Plus"), ("{0:N0}%" -f $rec.UpShare), $null)
+    $rows += , @((Tr "Aktuelle Serie"), ((Tr $(if ($rec.Streak -ge 0) { "{0} Tage im Plus" } else { "{0} Tage im Minus" })) -f [math]::Abs($rec.Streak)), $(if ($rec.Streak -ge 0) { $colGreen } else { $colRed }))
     Write-DashLines $G $R $rows
 }
 

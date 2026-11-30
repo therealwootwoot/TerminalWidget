@@ -162,7 +162,7 @@ function Show-AnalysisDialog {
     $pages = [ordered]@{}
     foreach ($k in @("Perf", "Ret", "Alloc", "Div", "Risk", "Target", "Heat", "Contrib", "Bench", "Income", "Months", "Trades")) {
         $pn = New-Object System.Windows.Forms.Panel
-        $pn.SetBounds((S 164), (S 44), (S 964), (S 604))
+        $pn.SetBounds((S 164), (S 44), (S 976), (S 564))
         $pn.Anchor = $aAll
         $pn.BackColor = $p.BodyBg
         $dlg.Controls.Add($pn)
@@ -2069,6 +2069,7 @@ function Invoke-TerminalCommand {
             "AUDIT"  { Show-BookingCheck }
             "KOPIE"  { Show-MirrorDialog }
             "BLICK"  { Show-Glance }
+            "NEU"    { Show-WhatsNew }
             "STICHTAG" { $script:AnaWantView = 2; Show-AnalysisDialog -Page "Ret"; $script:AnaWantView = -1 }
             "ZEITRAUM" { $script:AnaWantView = 3; Show-AnalysisDialog -Page "Ret"; $script:AnaWantView = -1 }
             "MONAT"  { Show-AnalysisDialog -Page "Months" }

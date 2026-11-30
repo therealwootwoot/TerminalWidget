@@ -8799,3 +8799,25 @@ function Set-SavedView {
     $keep += [PSCustomObject]@{ Name = $n; Blocks = @($Blocks); Spans = @($Spans) }
     return @($keep)
 }
+
+# ---- 15.0: what is new since the version that ran before ----
+function Get-WhatsNewItems {
+    # Since = version seen last ("" = older than 15.0). Open = window the entry can jump to, or "".
+    param([string]$Since = "", [string]$Current = "15.0")
+    $all = @(
+        @("13.4", "Blick in der Taskleiste", "Linksklick auf das Tray-Symbol: Depotwert, größte Bewegungen, Alarme und Termine. Rechtsklick darin passt ihn an.", "Glance"),
+        @("13.6", "Neues Dashboard (F6)", "Ersetzt die alte Übersicht. Blöcke wählen, sortieren und in der Breite ändern über 'Anpassen'.", "Dashboard"),
+        @("13.8", "Kurschart je Position", "Deine Käufe, Verkäufe, Dividenden und der Einstandskurs im Verlauf.", ""),
+        @("14.0", "Analyse mit Seitenleiste", "Die Seiten sind nach Themen gruppiert. Rechtsklick auf die Leiste blendet Seiten aus.", "Analysis"),
+        @("14.2", "Alarme als Karten", "Mit Abstand zum Auslöser. Per Rechtsklick geht es zurück zur Zeilenliste.", ""),
+        @("14.6", "Vergleich, Rekorde, Ansichten", "Index-Vergleich je Zeitraum, beste und schwächste Tage, eigene Dashboard-Ansichten speichern.", "Dashboard"),
+        @("14.8", "Ziele und Alarme im Chart", "Eigener Zielkurs und Kursalarme als Linien im Positionschart.", "")
+    )
+    $cur = $null; $old = $null
+    if (-not [version]::TryParse($Current, [ref]$cur)) { return @() }
+    if (-not [version]::TryParse($Since, [ref]$old)) { $old = [version]"0.0" }
+    return @(foreach ($e in $all) {
+        $v = [version]$e[0]
+        if ($v -gt $old -and $v -le $cur) { [PSCustomObject]@{ Version = $e[0]; Title = $e[1]; Text = $e[2]; Open = $e[3] } }
+    })
+}

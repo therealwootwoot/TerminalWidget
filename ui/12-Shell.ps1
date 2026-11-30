@@ -378,6 +378,7 @@ $mbHelp.ToolTipText = Tr "Hilfe"
 [void](Add-BarItem $mbHelp "Tastenkürzel ..." { Show-ShortcutHelp } "H")
 [void](Add-BarItem $mbHelp "Glossar ..." { Show-GlossaryDialog } "G")
 [void](Add-BarItem $mbHelp "Einführung ..." { Show-WelcomeTour })
+[void](Add-BarItem $mbHelp "Was ist neu (NEU) ..." { Show-WhatsNew })
 Add-BarLine $mbHelp
 [void](Add-BarItem $mbHelp "Systemzustand (HEALTH) ..." { Show-HealthReport })
 [void](Add-BarItem $mbHelp "Diagnose exportieren ..." { [void](Export-Diagnostics) })
