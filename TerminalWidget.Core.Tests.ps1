@@ -4122,9 +4122,11 @@ Describe "Start phase (17.1)" {
         $part = Join-Path (Join-Path $PSScriptRoot "ui") "00-Start.ps1"
         $exe = (Get-Process -Id $PID).Path
         $cmd = '$env:TW_SMOKE_TEST = "1"; $env:TW_SMOKE_DIR = "' + $dir + '"; Add-Type -AssemblyName System.Windows.Forms; . "' + $part + '"; Add-TwType -TypeDefinition "public class TwCacheProbe171 { public static int Answer() { return 42; } }"; [TwCacheProbe171]::Answer()'
-        $first = & $exe -NoProfile -Command $cmd
+        # Windows PowerShell 5.1 drops inner quotes of a plain -Command argument: pass it encoded
+        $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
+        $first = & $exe -NoProfile -EncodedCommand $enc
         @(Get-ChildItem -Path (Join-Path $dir "typecache") -Filter "tw-*.dll" | Where-Object { $_.Name -notlike "*.part.dll" }).Count | Should -Be 1
-        $second = & $exe -NoProfile -Command $cmd
+        $second = & $exe -NoProfile -EncodedCommand $enc
         "$first".Trim() | Should -Be "42"
         "$second".Trim() | Should -Be "42"
         Remove-Item -Path $dir -Recurse -Force -ErrorAction SilentlyContinue
