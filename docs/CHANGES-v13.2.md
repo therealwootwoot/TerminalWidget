@@ -9,7 +9,7 @@ Danach legt das Widget einmal am Tag eine ZIP-Datei mit deinen Daten dort ab. Di
 - **Nicht** enthalten: API-Schlüssel, IBKR-Token, Push-Zugang und Kurs-Zwischenspeicher.
 - Ist der Ordner nicht erreichbar (Stick nicht eingesteckt), versucht es das Widget nach 6 Stunden oder beim nächsten Start wieder.
   **Zustand prüfen (HEALTH)** zeigt, wann die letzte Kopie entstanden ist.
-- Zurückholen mit **Daten importieren**. Auf demselben PC bleiben vorhandene Schlüssel dabei erhalten;
+- Zurückholen mit **Datei → Daten importieren (Zip)** (neu auch im Menü). Auf demselben PC bleiben vorhandene Schlüssel dabei erhalten;
   auf einem neuen PC trägst du sie neu ein.
 
 **Achtung:** Die Datei ist **nicht verschlüsselt**. Wer den Ordner lesen kann, sieht Depot, Buchungen und Notizen,

@@ -337,7 +337,7 @@ function Invoke-MirrorBackup {
         Save-Config
         Write-WidgetLog "Second backup copy failed: $($script:Config.MirrorError)" "WARN"
         return [PSCustomObject]@{ Ok = $false; Message = [string]$script:Config.MirrorError; File = "" }
-    } finally { Remove-Item -Path $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    } finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
 }
 
 function Test-MirrorDue {
@@ -374,7 +374,7 @@ function Show-MirrorDialog {
     $tb = New-V8Text $dlg "" (S 80) (S 122) (S 504)
     $tb.ReadOnly = $true
     $lst = New-V8Label $dlg "" (S 16) (S 156) (S 568) (S 36)
-    $lr = New-V8Label $dlg (Tr "Zurückholen: Datei > Daten importieren (ersetzt alle Daten, vorher Backup).") (S 16) (S 200) (S 568) (S 20) -Muted
+    $lr = New-V8Label $dlg (Tr "Zurückholen: Datei > Daten importieren (Zip) (ersetzt alle Daten, vorher Backup).") (S 16) (S 200) (S 568) (S 20) -Muted
     $bPick = New-V8Button $dlg (Tr "Ordner wählen ...") (S 16) (S 254) (S 150)
     $bNow = New-V8Button $dlg (Tr "Jetzt sichern") (S 174) (S 254) (S 130)
     $bOff = New-V8Button $dlg (Tr "Ausschalten") (S 312) (S 254) (S 120)

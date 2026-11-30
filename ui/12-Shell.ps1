@@ -317,6 +317,7 @@ $mbFile.Add_Paint({
 Add-BarLine $mbFile
 [void](Add-BarItem $mbFile "Broker-CSV importieren ..." { Show-CsvImportDialog })
 [void](Add-BarItem $mbFile "Daten exportieren (Zip) ..." { Export-DataZip })
+[void](Add-BarItem $mbFile "Daten importieren (Zip) ..." { Import-DataZip })
 [void](Add-BarItem $mbFile "Zweitkopie der Sicherung (KOPIE) ..." { Show-MirrorDialog })
 [void](Add-BarItem $mbFile "Backup wiederherstellen ..." { Show-RestoreDialog })
 [void](Add-BarItem $mbFile "Einstellungen exportieren ..." { [void](Export-SettingsFile) })
