@@ -421,7 +421,7 @@ function Show-AnalysisDialog {
     $pt.Controls.Add($lblTrInfo)
     $gTr = New-V8Grid $pt 0 (S 90) (S 976) (S 436)
     $gTr.Anchor = $aAll
-    foreach ($cd in @(@("Date", "Verkauft", 76), @("Ticker", "Symbol", 72), @("Shares", "Stück", 70), @("First", "Erstkauf", 76), @("Days", "Gehalten (Tage)", 76), @("Price", "Verkaufskurs", 92), @("Proceeds", "Verkaufswert", 92), @("Cost", "Einstand", 92), @("Result", "G/V", 84), @("Pct", "G/V %", 62), @("Since", "Kurs seit Verkauf %", 104))) {
+    foreach ($cd in @(@("Date", "Verkauft", 94), @("Ticker", "Symbol", 58), @("Shares", "Stück", 62), @("First", "Erstkauf", 94), @("Days", "Tage", 46), @("Price", "Verkaufskurs", 94), @("Proceeds", "Verkaufswert", 86), @("Cost", "Einstand", 74), @("Result", "G/V", 76), @("Pct", "G/V %", 82), @("Since", "Seit Verkauf %", 96))) {
         Add-V8Column $gTr $cd[0] $cd[1] $cd[2] -ReadOnly
         if ($cd[0] -notin @("Date", "Ticker", "First")) {
             $gTr.Columns[$cd[0]].DefaultCellStyle.Alignment = [System.Windows.Forms.DataGridViewContentAlignment]::MiddleRight
@@ -430,7 +430,7 @@ function Show-AnalysisDialog {
     }
     $lblTrNote = New-Object System.Windows.Forms.Label
     $lblTrNote.SetBounds(0, (S 530), (S 976), (S 34)); $lblTrNote.Anchor = $aB -bor $aL -bor $aR; $lblTrNote.ForeColor = $p.Muted
-    $lblTrNote.Text = "Jede Zeile ist ein Verkauf. G/V wie im Jahresreport (Durchschnittskosten, Kurs am Buchungstag, inkl. Gebühren); die Haltedauer zählt die ältesten Stücke zuerst. Kurs seit Verkauf: heutiger Kurs gegen deinen Verkaufskurs."
+    $lblTrNote.Text = "Jede Zeile ist ein Verkauf. G/V wie im Jahresreport (Durchschnittskosten, Kurs am Buchungstag, inkl. Gebühren); die Haltedauer zählt die ältesten Stücke zuerst. Tage: wie lange die verkauften Stücke gehalten wurden. Seit Verkauf: heutiger Kurs gegen deinen Verkaufskurs."
     $pt.Controls.Add($lblTrNote)
     $cbTy.Add_SelectionChangeCommitted({ Update-AnalysisTrades })
     $cbTs.Add_SelectionChangeCommitted({ Update-AnalysisTrades })

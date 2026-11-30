@@ -9,7 +9,7 @@ Neue Seite in der Portfolio-Analyse (Knopf **Trades** oder Befehl **TRADES**): a
 - Bester und schwächster Verkauf
 
 ## Tabelle
-Je Verkauf: Erstkauf, gehaltene Tage, Verkaufskurs, Verkaufswert, Einstand, G/V in Betrag und Prozent sowie **Kurs seit Verkauf** (wie sich der Kurs nach deinem Verkauf entwickelt hat). Filter nach Jahr, Sortierung nach Datum, Ergebnis oder Haltedauer. Die Tabelle steht auch im **Gesamtbericht (HTML)**.
+Je Verkauf: Erstkauf, gehaltene Tage (Spalte „Tage“), Verkaufskurs, Verkaufswert, Einstand, G/V in Betrag und Prozent sowie **Kurs seit Verkauf** (wie sich der Kurs nach deinem Verkauf entwickelt hat). Filter nach Jahr, Sortierung nach Datum, Ergebnis oder Haltedauer. Die Tabelle steht auch im **Gesamtbericht (HTML)**.
 
 ## So wird gerechnet
 - **G/V** ist identisch mit dem Jahresreport: Durchschnittskosten, Wechselkurs am Buchungstag, Gebühren enthalten.
