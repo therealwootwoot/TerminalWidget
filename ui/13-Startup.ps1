@@ -1723,6 +1723,57 @@ function Invoke-SmokeTest {
             foreach ($tx in $before) { $script:Transactions.Add($tx) }
         }
     } 18000
+    Invoke-SmokeStep "V12.8 booking check" {
+        $before = $script:Transactions.ToArray()
+        $wasPriv = $script:Config.PrivacyMode
+        $wasHidden = $script:Config.CheckHidden
+        try {
+            $mk = { param($d, $s, $t, $n, $px, $c) [PSCustomObject]@{ Id = [Guid]::NewGuid().ToString("N"); Date = $d; Ticker = $s; Type = $t; Shares = [double]$n; Price = [double]$px; Fee = 0.0; Currency = $c; Realized = 0.0; Note = "smoke"; Broker = "" } }
+            $script:Transactions.Clear()
+            foreach ($tx in @((& $mk "2024-09-03" "NVDA" "Kauf" 20 108 "USD"), (& $mk "2025-02-03" "NVDA" "Verkauf" 37 130 "USD"),
+                              (& $mk "2025-04-08" "MSFT" "Kauf" 5 360 "USD"), (& $mk "2025-04-08" "MSFT" "Kauf" 5 360 "USD"),
+                              (& $mk "2025-05-02" "ZZTEST" "Dividende" 0 12.5 "EUR"), (& $mk "2099-01-04" "MSFT" "Kauf" 1 400 "EUR"))) { $script:Transactions.Add($tx) }
+            $script:Config.CheckHidden = @()
+            foreach ($priv in @($false, $true)) {
+                $script:Config.PrivacyMode = $priv
+                & $probeRun { Show-BookingCheck } {
+                    $c = $script:CheckCtl
+                    if ($null -eq $c -or $null -eq $c.Findings) { return "window not open" }
+                    $rows = @($c.Grid.Rows | ForEach-Object { "{0}|{1}|{2}" -f $_.Cells["Level"].Value, $_.Cells["Ticker"].Value, $_.Cells["Problem"].Value })
+                    $over = @($rows | Where-Object { $_ -like "*|NVDA|*laut Buchungen waren nur*" })
+                    if ($over.Count -ne 1) { return "oversell missing: $($rows -join ' / ')" }
+                    if (-not @($rows | Where-Object { $_ -like "*|MSFT|*doppelt*" })) { return "duplicate missing" }
+                    if (-not @($rows | Where-Object { $_ -like "*|MSFT|*Zukunft*" })) { return "future date missing" }
+                    if (-not @($rows | Where-Object { $_ -like "*|ZZTEST|*ohne Bestand*" })) { return "dividend missing" }
+                    $c.Dlg.Refresh()
+                    if ($script:Config.PrivacyMode) {
+                        & $script:SmokeShot "60-booking-check-privacy" $c.Dlg
+                        if ($over[0] -match '37') { return "shares visible: $($over[0])" }
+                        if ($c.Detail.Text -match '37') { return "shares visible in detail" }
+                    } else {
+                        & $script:SmokeShot "59-booking-check" $c.Dlg
+                        if ($over[0] -notmatch '37') { return "shares missing: $($over[0])" }
+                        $script:SmokeNotes.Add("booking check: $($c.Summary.Text) $($c.Splits.Text)")
+                        $n = $c.Grid.Rows.Count
+                        $c.BtnHide.PerformClick()
+                        if ($c.Grid.Rows.Count -ne ($n - 1) -or @($script:Config.CheckHidden).Count -ne 1) { return "hide: $($c.Grid.Rows.Count) of $n" }
+                        $c.ShowHidden.Checked = $true
+                        if ($c.Grid.Rows.Count -ne $n) { return "show hidden: $($c.Grid.Rows.Count) of $n" }
+                        foreach ($r in $c.Grid.Rows) { if ($c.Findings[[int]$r.Tag].Hidden) { $c.Grid.ClearSelection(); $r.Selected = $true; break } }
+                        $c.BtnHide.PerformClick()
+                        if (@($script:Config.CheckHidden).Count -ne 0) { return "unhide" }
+                    }
+                    return ""
+                } 8000
+            }
+        } finally {
+            $script:Config.PrivacyMode = $wasPriv
+            $script:Config.CheckHidden = $wasHidden
+            Save-Config
+            $script:Transactions.Clear()
+            foreach ($tx in $before) { $script:Transactions.Add($tx) }
+        }
+    } 30000
     Invoke-SmokeStep "V12.0 full report" {
         $keepP = $script:Config.PrivacyMode
         try {

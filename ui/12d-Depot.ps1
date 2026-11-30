@@ -1372,3 +1372,142 @@ function Show-IbkrImportDialog {
 }
 $script:IbkrClient = $null
 [void](Add-BarItem $mbPort "IBKR-Import (nur lesen) ..." { Show-IbkrImportDialog })
+
+# ------------------------------------------------------------------------------
+# 12.8: booking check - errors and gaps in the bookings, with the next step
+# ------------------------------------------------------------------------------
+$script:CheckCtl = $null
+
+function Update-BookingCheck {
+    $c = $script:CheckCtl
+    if ($null -eq $c -or $c.Dlg.IsDisposed) { return }
+    $txs = $script:Transactions.ToArray()
+    $syms = @($txs | Where-Object { $_.Type -in @("Kauf", "Verkauf") -and $_.Ticker } | ForEach-Object { ([string]$_.Ticker).ToUpper() } | Sort-Object -Unique)
+    try { if ($syms.Count -gt 0) { Ensure-SplitsLoaded -Tickers $syms } } catch { Write-WidgetLog "Booking check splits: $($_.Exception.Message)" "WARN" }
+    $noSplits = @($syms | Where-Object { -not $script:SplitCache.ContainsKey($_) -or -not [bool]$script:SplitCache[$_].Full })
+    $all = @(Test-Bookings -Transactions $txs -Portfolio $script:Portfolio -Splits (Get-SplitMap))
+    $hidden = @($script:Config.CheckHidden | ForEach-Object { [string]$_ })
+    $showHidden = [bool]$c.ShowHidden.Checked
+    $private = [bool]$script:Config.PrivacyMode
+    $tr = { param($s) Tr $s }
+    $names = @{ error = (Tr "Fehler"); warn = (Tr "Warnung"); info = (Tr "Hinweis") }
+    $g = $c.Grid
+    $g.Rows.Clear()
+    $count = @{ error = 0; warn = 0; info = 0 }
+    $nHidden = 0
+    $c.Findings = New-Object System.Collections.Generic.List[object]
+    foreach ($f in $all) {
+        $key = Get-FindingKey $f
+        $isHidden = $hidden -contains $key
+        if ($isHidden) { $nHidden++; if (-not $showHidden) { continue } } else { $count[$f.Level]++ }
+        $date = if ($f.Date -match '^(\d{4})-(\d\d)-(\d\d)$') { "{0}.{1}.{2}" -f $Matches[3], $Matches[2], $Matches[1] } else { [string]$f.Date }
+        $level = $names[$f.Level]
+        if ($isHidden) { $level = (Tr "ausgeblendet") }
+        $i = $g.Rows.Add($level, $f.Ticker, $date, (Format-FindingText -Finding $f -Private $private -Translate $tr), (Tr $f.Hint))
+        $row = $g.Rows[$i]
+        $row.Tag = $c.Findings.Count
+        $c.Findings.Add([PSCustomObject]@{ Finding = $f; Key = $key; Hidden = $isHidden })
+        if ($isHidden) { $row.DefaultCellStyle.ForeColor = $script:Pal.Muted }
+        elseif ($f.Level -eq "error") { $row.Cells["Level"].Style.ForeColor = $script:colRed }
+        elseif ($f.Level -eq "warn") { $row.Cells["Level"].Style.ForeColor = $script:Pal.Accent }
+    }
+    $nBook = @($txs).Count
+    $sum = (Tr "{0} Fehler, {1} Warnungen, {2} Hinweise  ({3} Buchungen, {4} Positionen)") -f $count.error, $count.warn, $count.info, $nBook, $script:Portfolio.Count
+    if (($count.error + $count.warn + $count.info) -eq 0) { $sum = (Tr "Keine offenen Auffälligkeiten ({0} Buchungen, {1} Positionen).") -f $nBook, $script:Portfolio.Count }
+    if ($nHidden -gt 0) { $sum += "   " + ((Tr "Ausgeblendet: {0}") -f $nHidden) }
+    $c.Summary.Text = $sum
+    $c.Splits.Text = if ($noSplits.Count -gt 0) { (Tr "Aktiensplits nicht geladen für {0}: Befunde zu Stückzahlen können dort falsch sein.") -f ($noSplits -join ", ") } else { "" }
+    $g.ClearSelection()
+    if ($g.Rows.Count -gt 0) { $g.Rows[0].Selected = $true }
+    Update-BookingCheckDetail
+}
+
+function Get-SelectedFinding {
+    $c = $script:CheckCtl
+    if ($null -eq $c -or $c.Grid.SelectedRows.Count -eq 0) { return $null }
+    $ix = $c.Grid.SelectedRows[0].Tag
+    if ($null -eq $ix -or [int]$ix -ge $c.Findings.Count) { return $null }
+    return $c.Findings[[int]$ix]
+}
+
+function Update-BookingCheckDetail {
+    $c = $script:CheckCtl
+    if ($null -eq $c) { return }
+    $s = Get-SelectedFinding
+    $has = $null -ne $s
+    $c.Detail.Text = if ($has) {
+        $r = $c.Grid.SelectedRows[0]
+        "{0} {1}: {2}`r`n{3}: {4}" -f $r.Cells["Ticker"].Value, $r.Cells["Date"].Value, $r.Cells["Problem"].Value, (Tr "Was tun"), $r.Cells["Hint"].Value
+    } else { "" }
+    $c.BtnPos.Enabled = $has -and (Test-HasPosition $s.Finding.Ticker)
+    $c.BtnHist.Enabled = $has
+    $c.BtnRebuild.Enabled = $has -and @($script:Transactions | Where-Object { ([string]$_.Ticker) -eq $s.Finding.Ticker -and $_.Type -in @("Kauf", "Verkauf") }).Count -gt 0
+    $c.BtnHide.Enabled = $has
+    $c.BtnHide.Text = if ($has -and $s.Hidden) { Tr "Wieder einblenden" } else { Tr "Ist in Ordnung" }
+}
+
+function Set-FindingHidden {
+    param([string]$Key, [bool]$Hidden)
+    $list = @($script:Config.CheckHidden | ForEach-Object { [string]$_ } | Where-Object { $_ -and $_ -ne $Key })
+    if ($Hidden) { $list += $Key }
+    $script:Config.CheckHidden = @($list)
+    Save-Config
+}
+
+function Show-BookingCheck {
+    if ($null -ne $script:CheckCtl) { return }
+    $aT = [System.Windows.Forms.AnchorStyles]::Top; $aB = [System.Windows.Forms.AnchorStyles]::Bottom
+    $aL = [System.Windows.Forms.AnchorStyles]::Left; $aR = [System.Windows.Forms.AnchorStyles]::Right
+    $dlg = New-DialogForm -Title "Buchungsprüfung" -W (S 960) -H (S 520) -Key "BookingCheck"
+    $dlg.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::Sizable
+    $dlg.MaximizeBox = $true
+    $dlg.MinimumSize = New-Object System.Drawing.Size((S 880), (S 440))
+    $dlg.KeyPreview = $true
+    $dlg.Add_KeyDown({ param($sender, $e) if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Escape) { $sender.Close() } })
+    $lblSum = New-V8Label $dlg "" (S 12) (S 12) (S 700) (S 20)
+    $lblSum.Font = $fontUiBold
+    $lblSum.Anchor = $aT -bor $aL -bor $aR
+    $chk = New-Object System.Windows.Forms.CheckBox
+    $chk.SetBounds((S 748), (S 10), (S 200), (S 24)); $chk.Text = Tr "Ausgeblendete zeigen"; $chk.ForeColor = $script:Pal.Text
+    $chk.Anchor = $aT -bor $aR
+    $dlg.Controls.Add($chk)
+    $lblSplit = New-V8Label $dlg "" (S 12) (S 36) (S 936) (S 18)
+    $lblSplit.ForeColor = $script:Pal.Accent
+    $lblSplit.Anchor = $aT -bor $aL -bor $aR
+    $grid = New-V8Grid $dlg (S 12) (S 58) (S 936) (S 346)
+    $grid.Anchor = $aT -bor $aB -bor $aL -bor $aR
+    foreach ($cd in @(@("Level", "Stufe", 90), @("Ticker", "Symbol", 76), @("Date", "Datum", 90), @("Problem", "Befund", 380), @("Hint", "Was tun", 300))) { Add-V8Column $grid $cd[0] $cd[1] $cd[2] -ReadOnly }
+    $detail = New-V8Label $dlg "" (S 12) (S 410) (S 936) (S 56) -Muted
+    $detail.Anchor = $aB -bor $aL -bor $aR
+    $bPos = New-V8Button $dlg (Tr "Position öffnen") (S 12) (S 478) (S 140)
+    $bHist = New-V8Button $dlg (Tr "Buchungen anzeigen") (S 160) (S 478) (S 160)
+    $bReb = New-V8Button $dlg (Tr "Position neu berechnen") (S 328) (S 478) (S 180)
+    $bHide = New-V8Button $dlg (Tr "Ist in Ordnung") (S 516) (S 478) (S 150)
+    $bAgain = New-V8Button $dlg (Tr "Neu prüfen") (S 674) (S 478) (S 120)
+    foreach ($b in @($bPos, $bHist, $bReb, $bHide, $bAgain)) { $b.Anchor = $aB -bor $aL }
+    $bClose = New-V8Button $dlg (Tr "Schließen") (S 848) (S 478) (S 100)
+    $bClose.Anchor = $aB -bor $aR
+    $bClose.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $dlg.CancelButton = $bClose
+
+    $script:CheckCtl = @{ Dlg = $dlg; Grid = $grid; Summary = $lblSum; Splits = $lblSplit; Detail = $detail; ShowHidden = $chk
+        BtnPos = $bPos; BtnHist = $bHist; BtnRebuild = $bReb; BtnHide = $bHide; Findings = $null }
+    $grid.Add_SelectionChanged({ Update-BookingCheckDetail })
+    $chk.Add_CheckedChanged({ Update-BookingCheck })
+    $bAgain.Add_Click({ Update-BookingCheck })
+    $bPos.Add_Click({ $s = Get-SelectedFinding; if ($null -ne $s) { Show-PositionDialog -Ticker $s.Finding.Ticker -Owner $script:CheckCtl.Dlg; Update-BookingCheck } })
+    $grid.Add_CellDoubleClick({ param($sender, $e) if ($e.RowIndex -ge 0 -and $script:CheckCtl.BtnPos.Enabled) { $script:CheckCtl.BtnPos.PerformClick() } })
+    $bHist.Add_Click({ $s = Get-SelectedFinding; if ($null -ne $s) { Show-TransactionHistory -Ticker $s.Finding.Ticker; Update-BookingCheck } })
+    $bReb.Add_Click({ $s = Get-SelectedFinding; if ($null -ne $s) { if (Invoke-PositionRebuild -Ticker $s.Finding.Ticker -Owner $script:CheckCtl.Dlg) { Update-AllUiViews; Update-BookingCheck } } })
+    $bHide.Add_Click({ $s = Get-SelectedFinding; if ($null -ne $s) { Set-FindingHidden -Key $s.Key -Hidden (-not $s.Hidden); Update-BookingCheck } })
+    Enable-PrivacyMask $dlg
+    $dlg.Add_Shown({ Update-BookingCheck })
+    try {
+        $owner = if ($null -ne $script:FsForm -and -not $script:FsForm.IsDisposed) { $script:FsForm } else { $form }
+        [void]$dlg.ShowDialog($owner)
+    } finally {
+        $script:CheckCtl = $null
+        $dlg.Dispose()
+    }
+}
+[void](Add-BarItem $mbPort "Buchungsprüfung (AUDIT) ..." { Show-BookingCheck })

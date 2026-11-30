@@ -3054,6 +3054,7 @@ function Get-TerminalFunctions {
         "RISK"   = @{ Scope = "G";  Desc = "Risiko: Drawdown, Volatilität, Sharpe, Beta, Korrelation" }
         "IBKR"   = @{ Scope = "G";  Desc = "IBKR-Import: Trades, Dividenden und Positionen per Flex-Bericht holen (nur lesen)" }
         "FXE"    = @{ Scope = "G";  Desc = "Währungseffekt: welcher Teil des Ergebnisses kommt vom Kurs, welcher vom Wechselkurs" }
+        "AUDIT"  = @{ Scope = "G";  Desc = "Buchungsprüfung: Fehler und Lücken in den Buchungen finden" }
         "TRADES" = @{ Scope = "G";  Desc = "Alle Verkäufe ausgewertet: Trefferquote, Haltedauer, Kurs seit dem Verkauf" }
         "MONAT"  = @{ Scope = "G";  Desc = "Rendite je Monat und Jahr (zeitgewichtet), Depot, Benchmark oder Abstand" }
         "HEAT"   = @{ Scope = "G";  Desc = "Heatmap des Depots (Größe = Anteil, Farbe = Tag %)" }
@@ -5765,7 +5766,7 @@ function Get-PortableSettingKeys {
         "PctAxis", "ShowSR", "SignalAlerts", "PeerGroups", "NewsFeeds",
         "NewsSources", "NewsSourcesMigrated", "NewsYahoo", "NewsYahooNotify", "NewsViewHidden", "NewsAliases",
         "NewsInclude", "NewsExclude", "NewsHighlight", "NewsMergeSimilar", "NewsPreview", "NewsImages", "NewsHistoryDays", "ShowNewsMarkers",
-        "ColorRules", "CustomThemes", "OwnTargets", "ColumnSets", "ColumnSetMap", "KeyMap", "Favorites", "KpiTiles", "SavingsCalc", "IbkrTokenEnc", "IbkrQueryId", "IbkrDepotId", "IbkrSymbols", "UserProfiles",
+        "ColorRules", "CustomThemes", "OwnTargets", "ColumnSets", "ColumnSetMap", "KeyMap", "Favorites", "KpiTiles", "SavingsCalc", "IbkrTokenEnc", "IbkrQueryId", "IbkrDepotId", "IbkrSymbols", "CheckHidden", "UserProfiles",
         "AlertTemplates", "EarningsLeadDays", "ExDivLeadDays", "SummaryAuto", "GoalDepotValue", "GoalDividendYear", "DepotGoals", "GoalAllValue", "GoalAllDividend"
     )
 }
@@ -6896,6 +6897,130 @@ function Compare-IbkrPositions {
         if ([math]::Abs($their) -lt 1e-6 -and [math]::Abs($have) -lt 1e-6 -and -not $clamped) { continue }
         [PSCustomObject]@{ Ticker = $sym; Ibkr = $their; Widget = $have; Diff = $have - $their; Ok = ([math]::Abs($have - $their) -lt 0.0001 -and -not $clamped) }
     }
+}
+
+function Test-Bookings {
+    # data check of one depot: -> findings @{ Level ("error" | "warn" | "info"); Ticker; Date; Text (template); Values; Hint }
+    # Values of type [double] are share counts or money (hidden in privacy mode), strings are harmless.
+    param([array]$Transactions, [hashtable]$Portfolio = @{}, [hashtable]$Splits = @{}, [string]$Today = "")
+    if (-not $Today) { $Today = (Get-Date).ToString("yyyy-MM-dd") }
+    if ($null -eq $Portfolio) { $Portfolio = @{} }
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $out = New-Object System.Collections.Generic.List[object]
+    $add = { param([string]$Level, [string]$Ticker, [string]$Date, [string]$Text, [object[]]$Values, [string]$Hint) $out.Add([PSCustomObject]@{ Level = $Level; Ticker = $Ticker; Date = $Date; Text = $Text; Values = @($Values); Hint = $Hint }) }
+    $isDate = { param([string]$s) $d = [DateTime]::MinValue; [DateTime]::TryParseExact($s, "yyyy-MM-dd", $inv, [System.Globalization.DateTimeStyles]::None, [ref]$d) }
+
+    $groups = @{}
+    $i = 0
+    foreach ($tx in @($Transactions)) {
+        $i++
+        if ($null -eq $tx -or -not $tx.Ticker) { continue }
+        $type = [string]$tx.Type
+        if ($type -notin @("Kauf", "Verkauf", "Dividende")) { continue }
+        $sym = ([string]$tx.Ticker).ToUpper()
+        $date = [string]$tx.Date
+        if (-not (& $isDate $date)) { & $add "error" $sym $date "{0} ohne lesbares Datum" @($type) "Buchung in der Historie korrigieren"; continue }
+        if ([string]::CompareOrdinal($date, $Today) -gt 0) { & $add "error" $sym $date "{0} mit Datum in der Zukunft" @($type) "Datum prüfen" }
+        if ($type -eq "Dividende") {
+            if ([double]$tx.Price -le 0) { & $add "error" $sym $date "Dividende ohne Betrag" @() "Betrag eintragen oder Buchung löschen"; continue }
+            if ([double]$tx.Fee -gt [double]$tx.Price) { & $add "warn" $sym $date "Abzug ({0}) größer als die Dividende ({1})" @([double]$tx.Fee, [double]$tx.Price) "Brutto und Steuer prüfen" }
+        } elseif ([double]$tx.Shares -le 0 -or [double]$tx.Price -le 0) {
+            & $add "error" $sym $date "{0} mit Stück oder Kurs 0" @($type) "Die Buchung wird in Berechnungen übersprungen"
+            continue
+        }
+        if (-not $groups.ContainsKey($sym)) { $groups[$sym] = New-Object System.Collections.Generic.List[object] }
+        $groups[$sym].Add([PSCustomObject]@{ Date = $date; Idx = $i; Tx = $tx })
+    }
+
+    foreach ($sym in @($groups.Keys | Sort-Object)) {
+        $ordered = @($groups[$sym] | Sort-Object -Property @{ Expression = { $_.Date } }, @{ Expression = { $_.Idx } })
+
+        # two bookings that look the same; rows with their own IBKR number are real separate fills
+        $seen = @{}
+        foreach ($o in $ordered) {
+            $tx = $o.Tx
+            $k = "{0}|{1}|{2}|{3}|{4}" -f $tx.Date, $tx.Type, ([double]$tx.Shares).ToString("R", $inv), ([double]$tx.Price).ToString("R", $inv), $tx.Currency
+            $id = if ([string]$tx.Note -match 'IBKR #([A-Za-z0-9,._:|-]+)') { $Matches[1] } else { "" }
+            if ($seen.ContainsKey($k)) {
+                if (-not $id -or -not $seen[$k].Id -or $id -eq $seen[$k].Id) { & $add "warn" $sym $o.Date "{0} doppelt gebucht? Gleicher Tag, gleiche Stück und gleicher Kurs" @([string]$tx.Type) "Wenn es kein Teilverkauf bzw. Teilkauf war: eine Buchung löschen" }
+            } else { $seen[$k] = @{ Id = $id } }
+        }
+
+        $currencies = @($ordered | Where-Object { [string]$_.Tx.Type -ne "Dividende" } | ForEach-Object { Get-NormalizedCurrencyCode ([string]$_.Tx.Currency) } | Sort-Object -Unique)
+        if ($currencies.Count -gt 1) { & $add "warn" $sym "" "Käufe / Verkäufe in mehreren Währungen ({0})" @(($currencies -join ", ")) "Die Positionsberechnung nutzt nur die erste Währung" }
+
+        # holding over time (splits multiply it)
+        $spl = @(Get-SplitEvents -Splits $Splits -Ticker $sym)
+        $k = 0; $sh = 0.0; $soldOut = ""; $hasTrade = $false
+        foreach ($o in $ordered) {
+            $tx = $o.Tx
+            while ($k -lt $spl.Count -and [string]::CompareOrdinal([string]$spl[$k].Date, $o.Date) -le 0) { $sh *= [double]$spl[$k].Ratio; $k++ }
+            switch ([string]$tx.Type) {
+                "Kauf" { $sh += [double]$tx.Shares; $hasTrade = $true; $soldOut = "" }
+                "Verkauf" {
+                    $hasTrade = $true
+                    $q = [double]$tx.Shares
+                    if ($q -gt ($sh + 0.000001)) { & $add "error" $sym $o.Date "Verkauf von {0} Stück, laut Buchungen waren nur {1} im Bestand" @($q, [double]$sh) "Fehlenden Kauf nachtragen (oder Menge prüfen)"; $sh = 0.0 }
+                    else { $sh -= $q }
+                    if ($sh -le 0.000001) { $sh = 0.0; $soldOut = $o.Date }
+                }
+                "Dividende" {
+                    # payment can follow a sale by some weeks
+                    $late = $false
+                    if ($sh -le 0 -and $soldOut) { $late = (([DateTime]::ParseExact($o.Date, "yyyy-MM-dd", $inv) - [DateTime]::ParseExact($soldOut, "yyyy-MM-dd", $inv)).TotalDays -gt 90) }
+                    if ($sh -le 0 -and (-not $soldOut -or $late)) { & $add "info" $sym $o.Date "Dividende ohne Bestand laut Buchungen" @() "Fehlt ein Kauf, oder stimmt das Symbol nicht?" }
+                }
+            }
+        }
+        while ($k -lt $spl.Count -and [string]::CompareOrdinal([string]$spl[$k].Date, $Today) -le 0) { $sh *= [double]$spl[$k].Ratio; $k++ }
+
+        if ($hasTrade) {
+            $pf = $null
+            foreach ($key in $Portfolio.Keys) { if (([string]$key).ToUpper() -eq $sym) { $pf = $Portfolio[$key] } }
+            $have = if ($null -ne $pf) { [double]$pf.Shares } else { 0.0 }
+            if ([math]::Abs($have - $sh) -gt (0.0001 * [math]::Max(1.0, [math]::Abs($have)))) {
+                & $add "warn" $sym "" "Portfolio zeigt {0} Stück, die Buchungen ergeben {1}" @($have, [double]$sh) "Fehlende Buchungen nachtragen oder die Position aus den Buchungen neu berechnen"
+            }
+        }
+    }
+
+    foreach ($sym in @($Portfolio.Keys | Sort-Object)) {
+        $u = ([string]$sym).ToUpper()
+        $trades = @()
+        if ($groups.ContainsKey($u)) { $trades = @($groups[$u] | Where-Object { [string]$_.Tx.Type -ne "Dividende" }) }
+        if ($trades.Count -eq 0 -and [double]$Portfolio[$sym].Shares -gt 0) { & $add "info" $u "" "Position ohne Käufe in den Buchungen" @() "Ohne Kaufbuchung fehlt sie im Verlauf (Kaufdaten nachtragen)" }
+    }
+    foreach ($m in @(Find-PositionCurrencyMismatch -Portfolio $Portfolio -Transactions $Transactions)) {
+        & $add "warn" $m.Ticker "" "Position in {0}, gebucht wurde in {1}" @([string]$m.PositionCurrency, [string]$m.TransactionCurrencies) "Währung der Position prüfen"
+    }
+    $rank = @{ error = 0; warn = 1; info = 2 }
+    return @($out | Sort-Object -Property @{ Expression = { $rank[$_.Level] } }, @{ Expression = { $_.Ticker } }, @{ Expression = { $_.Date } })
+}
+
+function Get-FindingKey {
+    # stable short id of a finding, so "hide" survives a restart; a hash, so the config holds no symbols or amounts
+    param($Finding)
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $vals = @(@($Finding.Values) | ForEach-Object { if ($_ -is [double]) { ([double]$_).ToString("0.######", $inv) } else { [string]$_ } })
+    $s = "{0}|{1}|{2}|{3}|{4}" -f $Finding.Level, $Finding.Ticker, $Finding.Date, $Finding.Text, ($vals -join ";")
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $b = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($s)) } finally { $sha.Dispose() }
+    return (($b[0..7] | ForEach-Object { $_.ToString("x2") }) -join "")
+}
+
+function Format-FindingText {
+    # template + values; numbers are shares or money -> hidden in privacy mode. Translate = scriptblock for template and words
+    param($Finding, [bool]$Private = $false, [scriptblock]$Translate = $null)
+    $inv = [System.Globalization.CultureInfo]::CurrentCulture
+    $tpl = if ($Translate) { [string](& $Translate $Finding.Text) } else { [string]$Finding.Text }
+    $vals = New-Object System.Collections.Generic.List[object]
+    foreach ($v in @($Finding.Values)) {
+        if ($v -is [double]) { $vals.Add((Protect-Amount ([double]$v).ToString("#,##0.####", $inv) $Private)) }
+        elseif ($Translate) { $vals.Add([string](& $Translate ([string]$v))) }
+        else { $vals.Add([string]$v) }
+    }
+    if ($vals.Count -eq 0) { return $tpl }
+    return ($tpl -f $vals.ToArray())
 }
 
 function Hide-ApiKeys {
