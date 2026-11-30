@@ -1801,9 +1801,9 @@ function Invoke-SmokeTest {
                         $script:SmokeNotes.Add("period: $($ac.FxInfo.Text)")
                     }
                     $ac.RetShow.SelectedIndex = 2
-                    $ac.DateB.Value = [DateTime]::new(2025, 3, 31)
+                    $ac.DateDay.Value = [DateTime]::new(2025, 3, 31)
                     if ($ac.AtGrid.Rows.Count -ne 2 -or -not $ac.AtGrid.Visible -or $ac.DateA.Visible) { return "day rows: $($ac.AtGrid.Rows.Count) $($ac.RetNote.Text)" }
-                    $ac.DateB.Value = [DateTime]::new(2025, 12, 31)
+                    $ac.DateDay.Value = [DateTime]::new(2025, 12, 31)
                     if ($ac.AtGrid.Rows.Count -ne 3) { return "day rows at year end: $($ac.AtGrid.Rows.Count) $($ac.RetNote.Text)" }
                     $ac.Dlg.Refresh()
                     if ($script:Config.PrivacyMode) {
@@ -1811,11 +1811,14 @@ function Invoke-SmokeTest {
                     } else {
                         & $script:SmokeShot "61-day" $ac.Dlg
                         $script:SmokeNotes.Add("day: $($ac.FxInfo.Text) / $(@($ac.AtGrid.Rows | ForEach-Object { "$($_.Cells['Ticker'].Value) $($_.Cells['Shares'].Value) x $($_.Cells['Price'].Value)" }) -join '; ')")
-                        $ac.DateB.Value = [DateTime]::new(2020, 1, 2)
+                        $ac.DateDay.Value = [DateTime]::new(2020, 1, 2)
                         if ($ac.AtGrid.Rows.Count -ne 0) { return "rows before the first booking" }
                     }
                     $ac.RetShow.SelectedIndex = 0
-                    if (-not $ac.RetGrid.Visible -or $ac.AtGrid.Visible -or $ac.DateB.Visible) { return "switch back" }
+                    $ac.RetShow.SelectedIndex = 3
+                    if ($ac.PerPreset.SelectedIndex -ne 1 -or $ac.DateB.Value.ToString("yyyy-MM-dd") -ne "2025-12-31") { return "day view changed the period: $($ac.DateB.Value)" }
+                    $ac.RetShow.SelectedIndex = 0
+                    if (-not $ac.RetGrid.Visible -or $ac.AtGrid.Visible -or $ac.DateB.Visible -or $ac.DateDay.Visible) { return "switch back" }
                     return ""
                 } 6000
             }
@@ -1826,6 +1829,47 @@ function Invoke-SmokeTest {
             foreach ($tx in $before) { $script:Transactions.Add($tx) }
         }
     } 18000
+    Invoke-SmokeStep "V13.2 second copy" {
+        $keep = @($script:Config.MirrorDir, $script:Config.MirrorLast, $script:Config.MirrorError, $script:Config.FinnhubKeyEnc, $script:Config.PushTopic)
+        $box = Join-Path ([IO.Path]::GetTempPath()) ("tw_smoke_mirror_" + [Guid]::NewGuid().ToString("N"))
+        try {
+            New-Item -ItemType Directory -Path $box -Force | Out-Null
+            $script:Config.FinnhubKeyEnc = "SMOKESECRET1"; $script:Config.PushTopic = "SMOKESECRET2"
+            $script:Config.MirrorDir = $box; $script:Config.MirrorLast = ""; $script:Config.MirrorError = ""
+            [IO.File]::WriteAllText((Join-Path $box "fremde-datei.zip"), "bleibt")
+            foreach ($i in 1..12) { [IO.File]::WriteAllText((Join-Path $box (Get-MirrorFileName -Computer ([Environment]::MachineName) -When ((Get-Date).AddDays(-$i)))), "alt") }
+            if (-not (Test-MirrorDue)) { throw "copy should be due" }
+            Invoke-DailyBackup
+            if (Test-MirrorDue) { throw "still due: $($script:Config.MirrorError)" }
+            $zips = @(Get-ChildItem -LiteralPath $box -Filter "TerminalWidget_Sicherung_*.zip" | Sort-Object Name -Descending)
+            if ($zips.Count -ne 10) { throw "expected 10 copies, found $($zips.Count)" }
+            if (-not (Test-Path (Join-Path $box "fremde-datei.zip"))) { throw "deleted a foreign file" }
+            $out = Join-Path $box "x"
+            Expand-Archive -Path $zips[0].FullName -DestinationPath $out -Force
+            if (-not (Test-Path (Join-Path $out "config.json"))) { throw "no config.json" }
+            foreach ($file in @(Get-ChildItem -Path $out -Recurse -File)) { if ([IO.File]::ReadAllText($file.FullName) -match 'SMOKESECRET') { throw "access data in $($file.Name)" } }
+            if ($script:Config.FinnhubKeyEnc -ne "SMOKESECRET1") { throw "own settings changed" }
+            $script:SmokeNotes.Add("second copy: $($zips[0].Name), $([int]($zips[0].Length / 1024)) KB, files: $(@(Get-ChildItem -Path $out -Recurse -File | ForEach-Object { $_.Name }) -join ', ')")
+            & $probeRun { Show-MirrorDialog } {
+                $c = $script:MirrorCtl
+                if ($null -eq $c) { return "window not open" }
+                if (-not $c.Now.Enabled) { return "button off" }
+                $c.Dlg.Refresh()
+                & $script:SmokeShot "64-second-copy" $c.Dlg
+                return ""
+            } 1500
+            $script:Config.MirrorDir = Join-Path $box "gibt-es-nicht"; $script:Config.MirrorLast = ""
+            $r = Invoke-MirrorBackup
+            if ($r.Ok -or -not $script:Config.MirrorError) { throw "missing folder not reported" }
+            if (Test-MirrorDue) { throw "no pause after a failed try" }
+        } finally {
+            $script:Config.MirrorDir = $keep[0]; $script:Config.MirrorLast = $keep[1]; $script:Config.MirrorError = $keep[2]
+            $script:Config.FinnhubKeyEnc = $keep[3]; $script:Config.PushTopic = $keep[4]
+            $script:MirrorNextTry = [DateTime]::MinValue
+            Save-Config
+            Remove-Item -Path $box -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    } 9000
     Invoke-SmokeStep "V12.0 full report" {
         $keepP = $script:Config.PrivacyMode
         try {

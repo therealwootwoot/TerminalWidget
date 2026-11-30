@@ -1495,7 +1495,8 @@ Describe "UI smoke test (v4.7)" -Tag "UI" {
         try {
             $exe = (Get-Process -Id $PID).Path
             $p = Start-Process -FilePath $exe -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$ui`"") -PassThru
-            $done = $p.WaitForExit(900000)
+            # hang guard only: the run itself takes about 14-15 minutes since v13
+            $done = $p.WaitForExit(1200000)
             if (-not $done) { try { $p.Kill() } catch { } }
         } finally {
             Remove-Item Env:\TW_SMOKE_TEST -ErrorAction SilentlyContinue
@@ -1512,7 +1513,7 @@ Describe "UI smoke test (v4.7)" -Tag "UI" {
                 Write-Host ("SHOT-END " + $png.Name)
             }
         }
-        $done | Should -BeTrue -Because "the widget must finish the smoke run within 15 minutes"
+        $done | Should -BeTrue -Because "the widget must finish the smoke run within 20 minutes"
         Test-Path $report | Should -BeTrue -Because "the smoke run writes a report"
         $rep = Get-Content $report -Raw | ConvertFrom-Json
         foreach ($st in @($rep.Steps)) { Write-Host ("{0,-28} {1,-5} {2,6} ms {3}" -f $st.Name, $(if ($st.Ok) { "ok" } else { "FAIL" }), $st.Ms, $st.Error) }
@@ -3870,5 +3871,39 @@ Describe "Day and period (13.0)" {
         (Get-PeriodPreset -Index 1 -Today $t) -join " " | Should -Be "2024-12-31 2025-12-31"
         (Get-PeriodPreset -Index 2 -Today $t) -join " " | Should -Be "2025-03-15 2026-03-15"
         (Get-PeriodPreset -Index 3 -Today $t) -join " " | Should -Be "2026-01-31 2026-02-28"
+    }
+}
+
+Describe "Second copy (13.2)" {
+    It "removes access data from the copy but not from the original" {
+        $c = [PSCustomObject]@{ FinnhubKeyEnc = "a"; IbkrTokenEnc = "b"; PushTopic = "c"; IbkrQueryId = "123"; Currency = "EUR" }
+        $r = Remove-ConfigSecrets $c
+        $r.FinnhubKeyEnc | Should -Be ""
+        $r.IbkrTokenEnc | Should -Be ""
+        $r.PushTopic | Should -Be ""
+        $r.IbkrQueryId | Should -Be "123"
+        $c.IbkrTokenEnc | Should -Be "b"
+    }
+    It "keeps this PC's access data when the imported file has none" {
+        $r = Restore-ConfigSecrets -Imported ([PSCustomObject]@{ IbkrTokenEnc = ""; FinnhubKeyEnc = "neu" }) -Current ([PSCustomObject]@{ IbkrTokenEnc = "alt"; FinnhubKeyEnc = "alt2"; PushTopic = "t" })
+        $r.IbkrTokenEnc | Should -Be "alt"
+        $r.FinnhubKeyEnc | Should -Be "neu"
+        $r.PushTopic | Should -Be "t"
+    }
+    It "prunes only old copies of this computer" {
+        $n = @(1..4 | ForEach-Object { Get-MirrorFileName -Computer "PC-A" -When ([DateTime]::new(2026, 1, $_)) })
+        $n += Get-MirrorFileName -Computer "PC-B" -When ([DateTime]::new(2025, 1, 1))
+        $n += "TerminalWidget_Sicherung_PC-A_alt.zip", "urlaub.zip"
+        $del = @(Get-MirrorPruneList -Names $n -Computer "PC-A" -Keep 2)
+        $del.Count | Should -Be 2
+        $del -join " " | Should -Be "TerminalWidget_Sicherung_PC-A_20260102_000000.zip TerminalWidget_Sicherung_PC-A_20260101_000000.zip"
+        @(Get-MirrorPruneList -Names $n -Computer "PC-B" -Keep 2).Count | Should -Be 0
+    }
+    It "reports the state for the health check" {
+        $now = [DateTime]::new(2026, 5, 10, 12, 0, 0)
+        (Get-MirrorHealth -Dir "" -Last "" -ErrorText "" -Now $now).State | Should -Be "INFO"
+        (Get-MirrorHealth -Dir "x" -Last "2026-05-09T10:00:00" -ErrorText "" -Now $now).State | Should -Be "OK"
+        (Get-MirrorHealth -Dir "x" -Last "2026-05-01T10:00:00" -ErrorText "" -Now $now).State | Should -Be "WARN"
+        (Get-MirrorHealth -Dir "x" -Last "2026-05-10T10:00:00" -ErrorText "weg" -Now $now).State | Should -Be "WARN"
     }
 }

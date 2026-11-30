@@ -396,9 +396,8 @@ function Update-AnalysisReturnsView {
     $ac.PerPreset.Visible = ($view -eq 3)
     $ac.DateDash.Visible = ($view -eq 3)
     $ac.DateA.Visible = ($view -eq 3)
-    $ac.DateB.Visible = ($view -ge 2)
-    # one date: right after the view list; two dates: after the preset list
-    $ac.DateB.Left = if ($view -eq 2) { S 282 } else { S 570 }
+    $ac.DateB.Visible = ($view -eq 3)
+    $ac.DateDay.Visible = ($view -eq 2)
     $left = switch ($view) { 2 { S 402 } 3 { S 690 } default { S 284 } }
     $ac.FxInfo.SetBounds($left, $ac.FxInfo.Top, [math]::Max((S 100), $ac.FxInfo.Parent.ClientSize.Width - $left), $ac.FxInfo.Height)
     if ($null -eq $ac.Model) { return }
@@ -446,7 +445,7 @@ function Update-AnalysisAsOf {
     $ac = $script:AnaCtl
     if ($null -eq $ac -or $null -eq $ac.AtGrid -or $null -eq $ac.Model) { return }
     $base = [string]$ac.Model.Base
-    $date = $ac.DateB.Value.ToString("yyyy-MM-dd")
+    $date = $ac.DateDay.Value.ToString("yyyy-MM-dd")
     $r = Get-HoldingsAsOf -Transactions $script:Transactions.ToArray() -Prices (Get-AnalysisPriceMap) -Base $base -History (Get-FxHistoryMap) -FallbackFromEur (Get-AnalysisFallbackFx) -Splits (Get-SplitMap) -Date $date
     $g = $ac.AtGrid
     $g.Rows.Clear()
@@ -466,7 +465,7 @@ function Update-AnalysisAsOf {
         $row.DefaultCellStyle.BackColor = $script:Pal.Input
         Add-SignedColor $row.Cells["Unreal"] $r.Unreal
         Add-SignedColor $row.Cells["Pct"] $tp
-        $ac.FxInfo.Text = (Tr "{0} Positionen am Abend des {1}") -f @($r.Rows).Count, $ac.DateB.Value.ToString("dd.MM.yyyy")
+        $ac.FxInfo.Text = (Tr "{0} Positionen am Abend des {1}") -f @($r.Rows).Count, $ac.DateDay.Value.ToString("dd.MM.yyyy")
     } else {
         $ac.FxInfo.Text = Tr "An diesem Tag gab es laut Buchungen keine bewertbare Position."
     }

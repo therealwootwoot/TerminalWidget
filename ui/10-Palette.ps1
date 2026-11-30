@@ -293,7 +293,122 @@ function Update-DepotCombo {
 }
 
 # ---- backups ----
+$script:MirrorNextTry = [DateTime]::MinValue
+
+function Invoke-MirrorBackup {
+    # v13.2: ZIP of all data (without access data and caches) into the chosen folder. Returns @{ Ok; Message; File }
+    $dir = [string]$script:Config.MirrorDir
+    if (-not $dir) { return [PSCustomObject]@{ Ok = $false; Message = "nicht eingerichtet"; File = "" } }
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ("tw_mirror_" + [Guid]::NewGuid().ToString("N"))
+    try {
+        if (-not (Test-Path -LiteralPath $dir -PathType Container)) { throw "Ordner nicht erreichbar" }
+        $full = [IO.Path]::GetFullPath($dir).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+        $data = [IO.Path]::GetFullPath($script:DataDir).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+        if ($full.StartsWith($data, [System.StringComparison]::OrdinalIgnoreCase)) { throw "Der Ordner liegt im Datenordner selbst" }
+        Save-Config
+        $stage = Join-Path $tmp "data"
+        New-Item -ItemType Directory -Path $stage -Force | Out-Null
+        Copy-DataSet -From $script:DataDir -To $stage
+        foreach ($cache in @("intraday_cache.json", "quote_cache.json")) { Remove-Item -Path (Join-Path $stage $cache) -Force -ErrorAction SilentlyContinue }
+        $clean = Remove-ConfigSecrets $script:Config
+        $clean.MirrorDir = ""; $clean.MirrorLast = ""; $clean.MirrorError = ""
+        # replace the copied config: delete first, then write directly, so a failed write stops here
+        # and the file with the access data can never end up in the ZIP
+        $stageCfg = Join-Path $stage "config.json"
+        if (Test-Path -LiteralPath $stageCfg) { Remove-Item -LiteralPath $stageCfg -Force -ErrorAction Stop }
+        [IO.File]::WriteAllText($stageCfg, (ConvertTo-Json -InputObject $clean -Depth 8), [System.Text.Encoding]::UTF8)
+        $name = Get-MirrorFileName -Computer ([Environment]::MachineName)
+        $zip = Join-Path $tmp $name
+        Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -Force
+        $target = Join-Path $dir $name
+        Copy-Item -LiteralPath $zip -Destination $target -Force
+        $names = @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+        foreach ($old in @(Get-MirrorPruneList -Names $names -Computer ([Environment]::MachineName))) { Remove-Item -LiteralPath (Join-Path $dir $old) -Force -ErrorAction SilentlyContinue }
+        $script:Config.MirrorLast = (Get-Date).ToString("s")
+        $script:Config.MirrorError = ""
+        $script:MirrorNextTry = [DateTime]::MinValue
+        Save-Config
+        Write-WidgetLog "Second backup copy written: $name"
+        return [PSCustomObject]@{ Ok = $true; Message = $name; File = $target }
+    } catch {
+        $script:Config.MirrorError = [string]$_.Exception.Message
+        # a USB stick that is not plugged in: try again later, not every few minutes
+        $script:MirrorNextTry = (Get-Date).AddHours(6)
+        Save-Config
+        Write-WidgetLog "Second backup copy failed: $($script:Config.MirrorError)" "WARN"
+        return [PSCustomObject]@{ Ok = $false; Message = [string]$script:Config.MirrorError; File = "" }
+    } finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
+}
+
+function Test-MirrorDue {
+    if (-not [string]$script:Config.MirrorDir) { return $false }
+    if ((Get-Date) -lt $script:MirrorNextTry) { return $false }
+    return -not ([string]$script:Config.MirrorLast).StartsWith((Get-Date).ToString("yyyy-MM-dd"))
+}
+
+$script:MirrorCtl = $null
+
+function Update-MirrorDialog {
+    $c = $script:MirrorCtl
+    if ($null -eq $c) { return }
+    $dir = [string]$script:Config.MirrorDir
+    $c.Path.Text = if ($dir) { $dir } else { Tr "(aus)" }
+    $h = Get-MirrorHealth -Dir $dir -Last ([string]$script:Config.MirrorLast) -ErrorText ([string]$script:Config.MirrorError)
+    $c.Status.Text = Tr-Status $h.Detail
+    $c.Status.ForeColor = if ($h.State -eq "WARN") { $script:colRed } elseif ($h.State -eq "OK") { $script:colGreen } else { $script:Pal.Muted }
+    $c.Now.Enabled = [bool]$dir
+    $c.Off.Enabled = [bool]$dir
+}
+
+function Show-MirrorDialog {
+    if ($null -ne $script:MirrorCtl) { return }
+    $dlg = New-DialogForm -Title "Zweitkopie der Sicherung" -W (S 600) -H (S 300) -Key "Mirror"
+    $dlg.KeyPreview = $true
+    $dlg.Add_KeyDown({ param($sender, $e) if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Escape) { $sender.Close() } })
+    $info = Tr "Einmal am Tag legt das Widget zusätzlich eine ZIP-Datei mit deinen Daten in diesen Ordner, z. B. OneDrive, ein Netzlaufwerk oder einen USB-Stick. Die letzten 10 Dateien dieses PCs bleiben."
+    [void](New-V8Label $dlg $info (S 16) (S 14) (S 568) (S 54))
+    $warn = Tr "Die Datei ist nicht verschlüsselt: Wer den Ordner lesen kann, sieht Depot und Buchungen. Zugangsschlüssel und Push-Zugang werden nicht mitgesichert."
+    $lw = New-V8Label $dlg $warn (S 16) (S 72) (S 568) (S 40)
+    $lw.ForeColor = $script:Pal.Accent
+    [void](New-V8Label $dlg (Tr "Ordner:") (S 16) (S 126) (S 60))
+    $tb = New-V8Text $dlg "" (S 80) (S 122) (S 504)
+    $tb.ReadOnly = $true
+    $lst = New-V8Label $dlg "" (S 16) (S 156) (S 568) (S 36)
+    $lr = New-V8Label $dlg (Tr "Zurückholen: Datei > Daten importieren (Zip) (ersetzt alle Daten, vorher Backup).") (S 16) (S 200) (S 568) (S 20) -Muted
+    $bPick = New-V8Button $dlg (Tr "Ordner wählen ...") (S 16) (S 254) (S 150)
+    $bNow = New-V8Button $dlg (Tr "Jetzt sichern") (S 174) (S 254) (S 130)
+    $bOff = New-V8Button $dlg (Tr "Ausschalten") (S 312) (S 254) (S 120)
+    $bClose = New-V8Button $dlg (Tr "Schließen") (S 484) (S 254) (S 100)
+    $bClose.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $dlg.CancelButton = $bClose
+    $script:MirrorCtl = @{ Dlg = $dlg; Path = $tb; Status = $lst; Now = $bNow; Off = $bOff }
+    $bPick.Add_Click({
+        $fb = New-Object System.Windows.Forms.FolderBrowserDialog
+        $fb.Description = Tr "Ordner für die Zweitkopie"
+        if ([string]$script:Config.MirrorDir -and (Test-Path -LiteralPath ([string]$script:Config.MirrorDir))) { $fb.SelectedPath = [string]$script:Config.MirrorDir }
+        if ($fb.ShowDialog($script:MirrorCtl.Dlg) -eq [System.Windows.Forms.DialogResult]::OK) {
+            $script:Config.MirrorDir = $fb.SelectedPath
+            $script:Config.MirrorLast = ""; $script:Config.MirrorError = ""
+            [void](Invoke-MirrorBackup)
+            Update-MirrorDialog
+        }
+        $fb.Dispose()
+    })
+    $bNow.Add_Click({ [void](Invoke-MirrorBackup); Update-MirrorDialog })
+    $bOff.Add_Click({ $script:Config.MirrorDir = ""; $script:Config.MirrorLast = ""; $script:Config.MirrorError = ""; Save-Config; Update-MirrorDialog })
+    $dlg.ActiveControl = $bClose
+    Update-MirrorDialog
+    try {
+        $owner = if ($null -ne $script:FsForm -and -not $script:FsForm.IsDisposed) { $script:FsForm } else { $form }
+        [void]$dlg.ShowDialog($owner)
+    } finally {
+        $script:MirrorCtl = $null
+        $dlg.Dispose()
+    }
+}
+
 function Invoke-DailyBackup {
+    if (Test-MirrorDue) { [void](Invoke-MirrorBackup) }
     $today = (Get-Date).ToString("yyyy-MM-dd")
     if ([string]$script:Config.LastAutoBackup -eq $today) { return }
     if (Backup-DataFiles -Reason "taeglich") {
@@ -394,7 +509,18 @@ function Import-DataZip {
         if (-not (Test-Path (Join-Path $tmp "config.json"))) { Show-InfoBox -Text "Das Archiv enthält keine config.json - kein TerminalWidget-Export." -Title "Import"; return }
         if (-not (Confirm-Action -Text "Alle Daten durch den Inhalt des Archivs ersetzen?`r`nDer aktuelle Stand wird vorher gesichert. Danach startet das Widget neu." -Title "Import")) { return }
         [void](Backup-DataFiles -Reason "vor_import")
+        $mine = $script:Config | ConvertTo-Json -Depth 8 | ConvertFrom-Json
         Copy-DataSet -From $tmp -To $script:DataDir
+        $cfgFile = Join-Path $script:DataDir "config.json"
+        $imported = Load-JsonState -Path $cfgFile -DefaultValue $null
+        if ($null -ne $imported) {
+            $imported = Restore-ConfigSecrets -Imported $imported -Current $mine
+            # the second copy folder belongs to this PC, not to the archive
+            foreach ($k in @("MirrorDir", "MirrorLast", "MirrorError")) {
+                if ($null -eq $imported.PSObject.Properties[$k]) { $imported | Add-Member -NotePropertyName $k -NotePropertyValue ([string]$mine.$k) } else { $imported.$k = [string]$mine.$k }
+            }
+            Save-JsonState -Path $cfgFile -Data $imported
+        }
         Write-WidgetLog "Data imported: $($ofd.FileName)"
         Restart-Widget
     } catch {
