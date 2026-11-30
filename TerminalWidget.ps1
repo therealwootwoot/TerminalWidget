@@ -660,7 +660,7 @@ if (-not (Get-Command Get-LayoutNames -ErrorAction SilentlyContinue)) {
     exit 1
 }
 
-$script:AppVersion    = "13.0"
+$script:AppVersion    = "13.2"
 $script:SchemaVersion = 5
 $script:AppTitle      = "Terminal Widget v$($script:AppVersion)"
 
@@ -957,6 +957,9 @@ $defaultConfig = [PSCustomObject]@{
     ActiveDepot           = ""
     MainDepotName         = "Hauptdepot"
     LastAutoBackup        = ""
+    MirrorDir             = ""                # 13.2: second copy of the backup goes here ("" = off)
+    MirrorLast            = ""                # 13.2: time of the last successful copy
+    MirrorError           = ""                # 13.2: why the last try failed
     # v4.6
     MaType                = "SMA"
     LowerPanel            = "RSI"

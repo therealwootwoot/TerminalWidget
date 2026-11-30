@@ -234,6 +234,8 @@ function Show-AnalysisDialog {
         $pr.Controls.Add($d); return $d }
     $dpA = & $mkDate 440 "Von"
     $dpB = & $mkDate 570 "Bis"
+    $dpDay = & $mkDate 282 "Stand an einem Tag"
+    $dpDay.Value = (Get-Date).Date
     $lblDash = New-V8Label $pr (Tr "bis") (S 550) (S 4) (S 20)
     $lblDash.Visible = $false; $cbPre.Visible = $false
     $per = Get-PeriodPreset -Index 0
@@ -256,8 +258,9 @@ function Show-AnalysisDialog {
         }
     }
     $cbPre.Add_SelectionChangeCommitted({ Set-AnalysisPeriodPreset })
-    $dpA.Add_ValueChanged({ if (-not $script:AnaPresetBusy) { if ([int]$script:AnaCtl.RetShow.SelectedIndex -eq 3) { $script:AnaCtl.PerPreset.SelectedIndex = 4 }; Update-AnalysisReturnsView } })
-    $dpB.Add_ValueChanged({ if (-not $script:AnaPresetBusy) { if ([int]$script:AnaCtl.RetShow.SelectedIndex -eq 3) { $script:AnaCtl.PerPreset.SelectedIndex = 4 }; Update-AnalysisReturnsView } })
+    $dpDay.Add_ValueChanged({ Update-AnalysisReturnsView })
+    $dpA.Add_ValueChanged({ if (-not $script:AnaPresetBusy) { $script:AnaCtl.PerPreset.SelectedIndex = 4; Update-AnalysisReturnsView } })
+    $dpB.Add_ValueChanged({ if (-not $script:AnaPresetBusy) { $script:AnaCtl.PerPreset.SelectedIndex = 4; Update-AnalysisReturnsView } })
     $cbRv.Add_SelectedIndexChanged({ Update-AnalysisReturnsView })
     $lblRetNote = New-Object System.Windows.Forms.Label
     $lblRetNote.SetBounds(0, (S 526), (S 976), (S 36)); $lblRetNote.Anchor = $aB -bor $aL -bor $aR
@@ -792,7 +795,7 @@ function Show-AnalysisDialog {
     })
     $script:AnaCtl.MonGrid = $gMon; $script:AnaCtl.MonInfo = $lblMonInfo; $script:AnaCtl.MonShow = $cbMon
     $script:AnaCtl.RetShow = $cbRv; $script:AnaCtl.FxGrid = $gFx; $script:AnaCtl.FxInfo = $lblFxInfo
-    $script:AnaCtl.PerPreset = $cbPre; $script:AnaCtl.DateA = $dpA; $script:AnaCtl.DateB = $dpB; $script:AnaCtl.DateDash = $lblDash; $script:AnaCtl.AtGrid = $gAt; $script:AnaCtl.PerGrid = $gPer
+    $script:AnaCtl.PerPreset = $cbPre; $script:AnaCtl.DateA = $dpA; $script:AnaCtl.DateB = $dpB; $script:AnaCtl.DateDay = $dpDay; $script:AnaCtl.DateDash = $lblDash; $script:AnaCtl.AtGrid = $gAt; $script:AnaCtl.PerGrid = $gPer
     if ($script:AnaWantView -ge 0) { $cbRv.SelectedIndex = $script:AnaWantView }
     if ($script:AnaWantFx) { $cbRv.SelectedIndex = 1; $script:AnaWantFx = $false }
     $script:AnaCtl.TrGrid = $gTr; $script:AnaCtl.TrInfo = $lblTrInfo; $script:AnaCtl.TrYear = $cbTy; $script:AnaCtl.TrSort = $cbTs
@@ -2011,6 +2014,7 @@ function Invoke-TerminalCommand {
             "FXE"    { $script:AnaWantFx = $true; Show-AnalysisDialog -Page "Ret"; $script:AnaWantFx = $false }
             "TRADES" { Show-AnalysisDialog -Page "Trades" }
             "AUDIT"  { Show-BookingCheck }
+            "KOPIE"  { Show-MirrorDialog }
             "STICHTAG" { $script:AnaWantView = 2; Show-AnalysisDialog -Page "Ret"; $script:AnaWantView = -1 }
             "ZEITRAUM" { $script:AnaWantView = 3; Show-AnalysisDialog -Page "Ret"; $script:AnaWantView = -1 }
             "MONAT"  { Show-AnalysisDialog -Page "Months" }

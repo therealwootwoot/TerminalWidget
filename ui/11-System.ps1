@@ -724,6 +724,8 @@ function Show-SettingsDialog {
     Set-DynTip $btnBackup "Kopie von Einstellungen, Portfolio, Alarmen und Transaktionen in $($script:BackupDir)" "BACKUP"
     [void](& $addButton -Text "Wiederherstellen ..." -Width (S 170) -SameRow -Tip "Ein Backup zurückspielen (täglich wird automatisch gesichert)" -Act { $script:SettingsAfter = { Show-RestoreDialog }; $script:SettingsCtl.Dlg.Close() })
     $lay.LastBtn = $null
+    [void](& $addButton -Text "Zweitkopie ..." -Width (S 170) -Tip "Tägliche Sicherung zusätzlich in einen Ordner deiner Wahl (OneDrive, USB-Stick)" -Words "Mirror Cloud OneDrive USB Sicherung KOPIE" -Act { $script:SettingsAfter = { Show-MirrorDialog }; $script:SettingsCtl.Dlg.Close() })
+    $lay.LastBtn = $null
     [void](& $addButton -Text "Daten exportieren ..." -Width (S 170) -Tip "Alle Daten als ZIP sichern (z. B. für einen anderen PC)" -Act { Export-DataZip })
     [void](& $addButton -Text "Daten importieren ..." -Width (S 170) -SameRow -Tip "Einen ZIP-Export einlesen (ersetzt alle Daten, vorher Backup)" -Act { $script:SettingsAfter = { Import-DataZip }; $script:SettingsCtl.Dlg.Close() })
     $lay.LastBtn = $null
@@ -1279,6 +1281,8 @@ function Get-HealthChecks {
         $nB = $bd.Count
         if ($nB -gt 0) { $newest = $bd[0].LastWriteTime }
     }
+    $mh = Get-MirrorHealth -Dir ([string]$script:Config.MirrorDir) -Last ([string]$script:Config.MirrorLast) -ErrorText ([string]$script:Config.MirrorError)
+    & $add "Zweitkopie" $mh.State $mh.Detail
     $bh = Get-BackupHealth -Newest $newest
     & $add "Backups" $bh.State $(if ($null -eq $newest) { "keine Backups" } else { "{0} vorhanden, neuestes vor {1:N1} Tagen" -f $nB, $bh.Days })
     # data source

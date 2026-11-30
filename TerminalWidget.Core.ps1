@@ -3146,6 +3146,7 @@ function Get-TerminalFunctions {
         "FXE"    = @{ Scope = "G";  Desc = "Währungseffekt: welcher Teil des Ergebnisses kommt vom Kurs, welcher vom Wechselkurs" }
         "STICHTAG" = @{ Scope = "G";  Desc = "Depot an einem früheren Tag: Bestand, Wert und Gewinn" }
         "ZEITRAUM" = @{ Scope = "G";  Desc = "Ergebnis zwischen zwei Tagen: Kursentwicklung, Käufe, Verkäufe, Dividenden" }
+        "KOPIE"  = @{ Scope = "G";  Desc = "Zweitkopie: tägliche Sicherung zusätzlich in einen Ordner deiner Wahl" }
         "AUDIT"  = @{ Scope = "G";  Desc = "Buchungsprüfung: Fehler und Lücken in den Buchungen finden" }
         "TRADES" = @{ Scope = "G";  Desc = "Alle Verkäufe ausgewertet: Trefferquote, Haltedauer, Kurs seit dem Verkauf" }
         "MONAT"  = @{ Scope = "G";  Desc = "Rendite je Monat und Jahr (zeitgewichtet), Depot, Benchmark oder Abstand" }
@@ -5946,6 +5947,60 @@ function Get-NoteSnippet {
     return ($t.Substring(0, [math]::Max(1, $Max - 1)).TrimEnd() + [string][char]0x2026)
 }
 
+# ---- v13.2: second copy of the daily backup in a folder of the user's choice ----
+function Get-MirrorSecretKeys {
+    # access data that must not travel into the second copy (cloud folder, USB stick)
+    return @("PushTokenEnc", "PushTopic", "PushChatId", "TwelveDataKeyEnc", "FinnhubKeyEnc", "IbkrTokenEnc")
+}
+
+function Remove-ConfigSecrets {
+    param($Config)
+    $c = $Config | ConvertTo-Json -Depth 8 | ConvertFrom-Json
+    foreach ($k in (Get-MirrorSecretKeys)) { if ($null -ne $c.PSObject.Properties[$k]) { $c.$k = "" } }
+    return $c
+}
+
+function Restore-ConfigSecrets {
+    # import of a copy without access data: keep what this PC already has
+    param($Imported, $Current)
+    if ($null -eq $Imported -or $null -eq $Current) { return $Imported }
+    foreach ($k in (Get-MirrorSecretKeys)) {
+        $have = if ($null -ne $Current.PSObject.Properties[$k]) { [string]$Current.$k } else { "" }
+        if (-not $have) { continue }
+        if ($null -eq $Imported.PSObject.Properties[$k]) { $Imported | Add-Member -NotePropertyName $k -NotePropertyValue $have }
+        elseif (-not [string]$Imported.$k) { $Imported.$k = $have }
+    }
+    return $Imported
+}
+
+function Get-MirrorFileName {
+    param([string]$Computer, [DateTime]$When = (Get-Date))
+    $pc = ([string]$Computer) -replace '[^A-Za-z0-9-]', ''
+    if (-not $pc) { $pc = "PC" }
+    return "TerminalWidget_Sicherung_{0}_{1}.zip" -f $pc, $When.ToString("yyyyMMdd_HHmmss", [System.Globalization.CultureInfo]::InvariantCulture)
+}
+
+function Get-MirrorPruneList {
+    # which old copies to delete: only files with exactly our name for THIS computer, the newest Keep stay
+    param([string[]]$Names, [string]$Computer, [int]$Keep = 10)
+    $stem = (Get-MirrorFileName -Computer $Computer -When ([DateTime]::MinValue)) -replace '\d{8}_\d{6}\.zip$', ''
+    $rx = '^' + [regex]::Escape($stem) + '\d{8}_\d{6}\.zip$'
+    $mine = @(@($Names) | Where-Object { $_ -match $rx } | Sort-Object -Descending)
+    if ($mine.Count -le [math]::Max(1, $Keep)) { return @() }
+    return @($mine | Select-Object -Skip ([math]::Max(1, $Keep)))
+}
+
+function Get-MirrorHealth {
+    param([string]$Dir, [string]$Last, [string]$ErrorText, [DateTime]$Now = (Get-Date))
+    if (-not $Dir) { return [PSCustomObject]@{ State = "INFO"; Detail = "nicht eingerichtet (Befehl KOPIE)" } }
+    $d = [DateTime]::MinValue
+    $has = [DateTime]::TryParseExact([string]$Last, "s", [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$d)
+    $age = if ($has) { "letzte Kopie {0}" -f $d.ToString("dd.MM.yyyy HH:mm") } else { "noch keine Kopie" }
+    if ($ErrorText) { return [PSCustomObject]@{ State = "WARN"; Detail = "letzter Versuch fehlgeschlagen ($ErrorText); $age" } }
+    $st = if ($has -and ($Now - $d).TotalDays -lt 3) { "OK" } else { "WARN" }
+    return [PSCustomObject]@{ State = $st; Detail = $age }
+}
+
 function Get-BackupHealth {
     # newest backup age -> OK (< 2 days) / WARN (< 8 days) / ERR
     param($Newest, [DateTime]$Now = (Get-Date))
@@ -5976,7 +6031,7 @@ function Get-DiagnosticConfig {
     # config for a bug report: secrets and personal lists removed
     param($Config)
     $c = $Config | ConvertTo-Json -Depth 8 | ConvertFrom-Json
-    foreach ($k in @("PushTokenEnc", "PushTopic", "PushChatId", "PushServer", "TwelveDataKeyEnc", "FinnhubKeyEnc", "IbkrTokenEnc", "IbkrQueryId")) {
+    foreach ($k in @("PushTokenEnc", "PushTopic", "PushChatId", "PushServer", "TwelveDataKeyEnc", "FinnhubKeyEnc", "IbkrTokenEnc", "IbkrQueryId", "MirrorDir", "MirrorError")) {
         if ($null -ne $c.PSObject.Properties[$k]) { $c.$k = $(if ([string]$c.$k) { "(entfernt)" } else { "" }) }
     }
     foreach ($k in @("Watchlist", "RecentTickers", "CommandHistory", "Depots", "TargetWeights", "WatchGroups", "OwnTargets", "UserProfiles", "GoalDepotValue", "GoalDividendYear", "DepotGoals", "GoalAllValue", "GoalAllDividend", "AlertTemplates")) {
