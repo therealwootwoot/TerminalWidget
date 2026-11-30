@@ -1565,6 +1565,12 @@ function Invoke-SmokeTest {
                 $c.Dlg.Refresh()
                 if (@($c.Tiles).Count -ne 10) { return "tiles: $(@($c.Tiles).Count)" }
                 if ($c.Bookings.Rows.Count -lt 1 -or $c.Years.Rows.Count -lt 1 -or $c.Brokers.Rows.Count -lt 1) { return "tables: bookings $($c.Bookings.Rows.Count), years $($c.Years.Rows.Count), brokers $($c.Brokers.Rows.Count)" }
+                Set-PositionView "Chart"; $c.MouseX = [int]($c.Chart.Width * 0.55); $c.Chart.Invalidate(); $c.Dlg.Refresh()
+                & $script:SmokeShot "67-position-chart" $c.Dlg
+                $c.MouseX = -1; $script:Config.PosChartRange = "Max"; Set-PositionView "Chart"; $c.Dlg.Refresh()
+                & $script:SmokeShot "68-position-chart-all" $c.Dlg
+                $script:Config.PosChartRange = "1Y"
+                Set-PositionView "Tables"; $c.Dlg.Refresh()
                 & $script:SmokeShot "44-position" $c.Dlg
                 $script:Config.PrivacyMode = $true; Update-PositionView; $c.Dlg.Refresh()
                 foreach ($t in @($c.Tiles | Where-Object { $_.Id -in @("Value", "Cost", "Unreal", "Total", "Real", "Div", "Fees") })) {

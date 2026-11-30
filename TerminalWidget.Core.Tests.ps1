@@ -3959,3 +3959,23 @@ Describe "Dashboard (13.6)" {
         $s.Last12 | Should -Be 17
     }
 }
+
+Describe "Position chart (13.8)" {
+    It "brings bookings to today's shares and keeps the moving average cost" {
+        $b = @([PSCustomObject]@{ Date = "2026-01-05"; Type = "Kauf"; Ticker = "X"; Shares = 1; Price = 100; Fee = 2; Currency = "USD" }
+               [PSCustomObject]@{ Date = "2026-03-05"; Type = "Verkauf"; Ticker = "X"; Shares = 2; Price = 60; Fee = 0; Currency = "USD" })
+        $r = Get-PositionChartData -Bookings $b -Ticker "X" -Currency "USD" -Splits @{ X = @(@{ Date = "2026-02-01"; Ratio = 4.0 }) }
+        $r.Markers[0].Price | Should -Be 25
+        $r.Markers[0].Shares | Should -Be 4
+        $r.Steps[0].Avg | Should -Be 25.5
+        $r.Steps[1].Avg | Should -Be 25.5
+        $r.Steps[1].Shares | Should -Be 2
+    }
+    It "finds days and ranges in a daily series" {
+        $d = [string[]]@("2025-01-02", "2025-12-01", "2026-01-02", "2026-03-02")
+        Get-DateIndex -Dates $d -Date "2026-01-01" | Should -Be 1
+        Get-DateIndex -Dates $d -Date "2024-01-01" | Should -Be -1
+        Get-RangeStartIndex -Dates $d -Months 3 | Should -Be 2
+        Get-RangeStartIndex -Dates $d -Months 0 | Should -Be 0
+    }
+}

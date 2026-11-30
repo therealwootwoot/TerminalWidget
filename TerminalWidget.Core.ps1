@@ -5850,7 +5850,7 @@ function Get-PortableSettingKeys {
         "UiStyle", "RowDensity", "TapeSpeed", "ZebraRows", "UseIcons", "ShowStatusBar", "PortSimOpen", "WatchDetail", "ShowToasts", "PerMonitorDpi", "DayChangePill", "Animations", "FollowHighContrast",
         "ShowTrayNotifications", "NotifyMarketOpen", "NotifyEarnings", "QuietFrom", "QuietTo",
         "Layout", "Opacity", "TerminalShowWatch", "TerminalShowPortfolio", "TerminalChartPct", "CompactShow",
-        "UpDownScheme", "UpColor", "DownColor", "ShowArrows", "PriceFlash", "TrayFollowsDepot", "TrayClickGlance", "LiveTitle", "GlanceSections", "GlanceRows", "DashBlocks", "DashSpans", "DashPeriod", "SnapToEdges",
+        "UpDownScheme", "UpColor", "DownColor", "ShowArrows", "PriceFlash", "TrayFollowsDepot", "TrayClickGlance", "LiveTitle", "GlanceSections", "GlanceRows", "DashBlocks", "DashSpans", "DashPeriod", "PosView", "PosChartRange", "PosChartAvg", "PosChartMarks", "SnapToEdges",
         "GlobalHotkey", "MonoFont", "FontScale", "AlignNumbersRight", "RoundCorners",
         "NewsRefreshMinutes", "NewsMoveThreshold", "NewsKeywords", "NewsKeywordWatch", "NewsMuted",
         "TooltipMode", "TooltipDelayMs", "HoverCards",
@@ -8675,4 +8675,64 @@ function Get-DividendSums {
         }
     }
     return [PSCustomObject]$res
+}
+
+# ---- 13.8: price chart of one position ----
+function Get-PositionChartData {
+    # Bookings of ONE symbol, brought to the price series: in today's share units
+    # (Yahoo closes are split adjusted) and in the currency of the series.
+    # -> @{ Markers = @(@{ Date; Kind B|S|D; Price; Shares; Booking }); Steps = @(@{ Date; Avg; Shares }) }
+    # Avg = moving average cost per share including buy fees; NaN while nothing is held.
+    param([array]$Bookings, [string]$Ticker, [string]$Currency, [hashtable]$Splits = @{}, [hashtable]$History = @{}, [hashtable]$FallbackFromEur = @{})
+    $markers = New-Object System.Collections.Generic.List[object]
+    $steps = New-Object System.Collections.Generic.List[object]
+    $shares = 0.0; $cost = 0.0
+    $order = @{ "Kauf" = 0; "Dividende" = 1; "Verkauf" = 2 }
+    foreach ($t in @($Bookings | Where-Object { $order.ContainsKey([string]$_.Type) } | Sort-Object @{ Expression = { [string]$_.Date } }, @{ Expression = { $order[[string]$_.Type] } })) {
+        $d = [string]$t.Date
+        $type = [string]$t.Type
+        if ($type -eq "Dividende") {
+            $markers.Add([PSCustomObject]@{ Date = $d; Kind = "D"; Price = [double]::NaN; Shares = 0.0; Booking = $t })
+            continue
+        }
+        $f = Get-SplitFactorAfter -Splits $Splits -Ticker $Ticker -Date $d
+        if ($f -le 0) { $f = 1.0 }
+        $n = [double]$t.Shares * $f
+        if ($n -le 0) { continue }
+        $px = (Convert-AmountOnDate -Amount ([double]$t.Price) -From ([string]$t.Currency) -To $Currency -Date $d -History $History -FallbackFromEur $FallbackFromEur).Value / $f
+        if ($type -eq "Kauf") {
+            $fee = (Convert-AmountOnDate -Amount ([double]$t.Fee) -From ([string]$t.Currency) -To $Currency -Date $d -History $History -FallbackFromEur $FallbackFromEur).Value
+            $shares += $n; $cost += $n * $px + $fee
+        } else {
+            $sold = [math]::Min($n, $shares)
+            if ($shares -gt 0) { $cost -= $cost * ($sold / $shares) }
+            $shares -= $sold
+            if ($shares -le 0.000001) { $shares = 0.0; $cost = 0.0 }
+        }
+        $markers.Add([PSCustomObject]@{ Date = $d; Kind = $(if ($type -eq "Kauf") { "B" } else { "S" }); Price = $px; Shares = $n; Booking = $t })
+        $steps.Add([PSCustomObject]@{ Date = $d; Avg = $(if ($shares -gt 0) { $cost / $shares } else { [double]::NaN }); Shares = $shares })
+    }
+    return [PSCustomObject]@{ Markers = $markers.ToArray(); Steps = $steps.ToArray() }
+}
+
+function Get-RangeStartIndex {
+    # first index of a daily series inside the range; Months 0 = everything
+    param([string[]]$Dates, [int]$Months)
+    if ($null -eq $Dates -or $Dates.Count -eq 0) { return 0 }
+    if ($Months -le 0) { return 0 }
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $cut = [DateTime]::ParseExact($Dates[$Dates.Count - 1], "yyyy-MM-dd", $inv).AddMonths(-$Months).ToString("yyyy-MM-dd")
+    for ($i = 0; $i -lt $Dates.Count; $i++) { if ([string]::CompareOrdinal($Dates[$i], $cut) -ge 0) { return [math]::Max(0, [math]::Min($i, $Dates.Count - 2)) } }
+    return 0
+}
+
+function Get-DateIndex {
+    # last index on or before Date; -1 = before the series starts
+    param([string[]]$Dates, [string]$Date)
+    $lo = 0; $hi = $Dates.Count - 1; $res = -1
+    while ($lo -le $hi) {
+        $mid = [int][math]::Floor(($lo + $hi) / 2)
+        if ([string]::CompareOrdinal($Dates[$mid], $Date) -le 0) { $res = $mid; $lo = $mid + 1 } else { $hi = $mid - 1 }
+    }
+    return $res
 }
