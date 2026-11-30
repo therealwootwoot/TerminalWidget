@@ -3777,3 +3777,48 @@ Describe "Currency effect (12.6)" {
         (Get-PortfolioLedger -Transactions $tx -Base "EUR" -History $h)["AAA"].Mixed | Should -BeTrue
     }
 }
+
+Describe "Booking check (12.8)" {
+    BeforeAll {
+        function New-CheckTx { param($d, $t, $n, $px, $s = "AAA", $c = "EUR", $fee = 0, $note = "") [PSCustomObject]@{ Date = $d; Ticker = $s; Type = $t; Shares = $n; Price = $px; Fee = $fee; Currency = $c; Note = $note } }
+    }
+    It "reports a sale larger than the holding, future dates and rows without price" {
+        $tx = @((New-CheckTx "2025-01-02" "Kauf" 10 5), (New-CheckTx "2025-02-02" "Verkauf" 12 6), (New-CheckTx "2027-01-01" "Kauf" 1 1 "BBB"), (New-CheckTx "2025-03-01" "Kauf" 0 5 "CCC"))
+        $r = @(Test-Bookings -Transactions $tx -Today "2026-11-30")
+        $o = @($r | Where-Object { $_.Ticker -eq "AAA" -and $_.Level -eq "error" })
+        $o.Count | Should -Be 1
+        $o[0].Values[0] | Should -Be 12
+        $o[0].Values[1] | Should -Be 10
+        @($r | Where-Object { $_.Ticker -eq "BBB" -and $_.Text -match "Zukunft" }).Count | Should -Be 1
+        @($r | Where-Object { $_.Ticker -eq "CCC" -and $_.Level -eq "error" }).Count | Should -Be 1
+        $r[0].Level | Should -Be "error"
+    }
+    It "is quiet for clean data, including splits and a late dividend" {
+        $splits = @{ "AAA" = @([PSCustomObject]@{ Date = "2025-03-01"; Ratio = 10.0 }) }
+        $tx = @((New-CheckTx "2025-01-02" "Kauf" 2 500), (New-CheckTx "2025-04-02" "Verkauf" 20 60), (New-CheckTx "2025-05-15" "Dividende" 0 3))
+        @(Test-Bookings -Transactions $tx -Splits $splits -Today "2026-11-30").Count | Should -Be 0
+    }
+    It "warns about likely duplicates but not about separate IBKR fills" {
+        $a = @((New-CheckTx "2025-01-02" "Kauf" 5 10), (New-CheckTx "2025-01-02" "Kauf" 5 10))
+        @(Test-Bookings -Transactions $a -Portfolio @{ "AAA" = [PSCustomObject]@{ Shares = 10; Currency = "EUR" } } -Today "2026-11-30" | Where-Object { $_.Text -match "doppelt" }).Count | Should -Be 1
+        $b = @((New-CheckTx "2025-01-02" "Kauf" 5 10 "AAA" "EUR" 0 "IBKR #T1"), (New-CheckTx "2025-01-02" "Kauf" 5 10 "AAA" "EUR" 0 "IBKR #T2"))
+        @(Test-Bookings -Transactions $b -Portfolio @{ "AAA" = [PSCustomObject]@{ Shares = 10; Currency = "EUR" } } -Today "2026-11-30").Count | Should -Be 0
+    }
+    It "compares the portfolio with the bookings and finds positions and dividends without buys" {
+        $tx = @((New-CheckTx "2025-01-02" "Kauf" 10 5), (New-CheckTx "2025-02-02" "Dividende" 0 4 "DDD"))
+        $pf = @{ "AAA" = [PSCustomObject]@{ Shares = 8; Currency = "USD" }; "EEE" = [PSCustomObject]@{ Shares = 2; Currency = "EUR" } }
+        $r = @(Test-Bookings -Transactions $tx -Portfolio $pf -Today "2026-11-30")
+        @($r | Where-Object { $_.Ticker -eq "AAA" -and $_.Text -match "Portfolio zeigt" }).Count | Should -Be 1
+        @($r | Where-Object { $_.Ticker -eq "AAA" -and $_.Text -match "Position in" }).Count | Should -Be 1
+        @($r | Where-Object { $_.Ticker -eq "EEE" -and $_.Level -eq "info" }).Count | Should -Be 1
+        @($r | Where-Object { $_.Ticker -eq "DDD" -and $_.Text -match "ohne Bestand" }).Count | Should -Be 1
+    }
+    It "hides amounts in the text and builds a stable id without readable data" {
+        $f = [PSCustomObject]@{ Level = "error"; Ticker = "AAA"; Date = "2025-02-02"; Text = "Verkauf von {0} Stück, laut Buchungen waren nur {1} im Bestand"; Values = @([double]12, [double]10) }
+        Format-FindingText -Finding $f | Should -Match "von 12 Stück"
+        Format-FindingText -Finding $f -Private $true | Should -Not -Match "\d"
+        $k = Get-FindingKey $f
+        $k | Should -Match "^[0-9a-f]{16}$"
+        Get-FindingKey $f | Should -Be $k
+    }
+}

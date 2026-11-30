@@ -1161,6 +1161,7 @@ function Show-TransactionDialog {
 }
 
 function Show-TransactionHistory {
+    param([string]$Ticker = "")
     $p = $script:Pal
     $dlg = New-DialogForm -Title "Transaktionshistorie" -W (S 760) -H (S 440) -Key "TxHistory"
     $dlg.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::Sizable
@@ -1173,6 +1174,7 @@ function Show-TransactionHistory {
     [void]$cbFilter.Items.Add("Alle Ticker")
     foreach ($tk in @($script:Transactions | ForEach-Object { $_.Ticker } | Sort-Object -Unique)) { [void]$cbFilter.Items.Add($tk) }
     $cbFilter.SelectedIndex = 0
+    if ($Ticker -and $cbFilter.Items.Contains($Ticker)) { $cbFilter.SelectedItem = $Ticker }
     $dlg.Controls.Add($cbFilter)
 
     $lblSum = New-Object System.Windows.Forms.Label
