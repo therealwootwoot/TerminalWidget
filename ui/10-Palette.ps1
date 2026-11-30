@@ -935,7 +935,7 @@ try {
             $loc = $t.Assembly.Location
             if ($loc -and -not $refs.Contains($loc)) { $refs.Add($loc) }
         }
-        Add-Type -ReferencedAssemblies $refs.ToArray() -TypeDefinition @"
+        Add-TwType -ReferencedAssemblies $refs.ToArray() -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public class TwHotkeyWindow : System.Windows.Forms.NativeWindow, IDisposable {

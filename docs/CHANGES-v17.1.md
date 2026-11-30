@@ -1,0 +1,9 @@
+﻿# TerminalWidget 17.1 - schnellerer Start
+
+- **Ladefenster (Splash):** erscheint sofort nach dem Laden von WinForms, vor allem anderen. Klein, randlos, mittig, Name und Version, Fortschrittsbalken, Statuszeile ("Lade Rechenkern ...", "Lade Einstellungen ...", "Lade Depot und gespeicherte Kurse ...", "Baue Charts ...", "Baue Dashboard ..."). Jeder Startschritt schiebt den Balken weiter. Farben nach dem gespeicherten Theme (Dark, OLED, Light, Terminal, Graphite, Contrast), sonst neutral dunkel.
+- **Hauptfenster unsichtbar aufbauen:** das Fenster bleibt durchsichtig, bis alles im Start (Layout, Theme, erste Ansicht) fertig ist, und wird dann in etwa 150 ms auf deine Deckkraft eingeblendet. Danach schließt der Splash.
+- **Gespeicherte Werte zuerst:** wie bisher kommen Kurse aus dem Speicher (quote_cache.json); Kurse, News und Feeds werden im Hintergrund geholt, der Splash wartet nicht auf das Netz.
+- **Selten genutzte Teile bei Bedarf:** Analyse (08), System / Einstellungen / HEALTH (11), Positionschart (12g) und "Was ist neu" (12h) werden erst beim ersten Aufruf geladen; nach dem Einblenden lädt das Widget sie nacheinander im Hintergrund (je eine pro Sekunde). Abschalten zum Vergleich: Umgebungsvariable TW_NO_LAZY=1.
+- **Vorkompilierte Hilfsklassen:** die C#-Klassen (Menüs, Schalter, Hotkey, Fenster-Funktionen) werden einmal in `typecache\tw-<Prüfsumme>.dll` im Datenordner übersetzt und danach nur noch geladen. Ändert sich der Code oder die PowerShell-Version, wird neu übersetzt; bei jedem Problem gilt der alte Weg (Add-Type).
+- **Zeit-Log:** `startup-times.log` im Datenordner, eine Zeile pro Start mit der Zeit bis zum fertigen Fenster und jedem Schritt (WinForms, Typen, Core, Hauptskript, jeder Teil unter ui\, Anzeigen, Abschluss).
+- Start per .bat vom Netzlaufwerk unverändert; die DLLs liegen lokal (bzw. im Datenordner bei portable.txt).

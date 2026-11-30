@@ -176,11 +176,19 @@
 $script:StartWatch = [System.Diagnostics.Stopwatch]::StartNew()
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+# v17.1: start phase (step timing; later also the splash) - kept in ui\00-Start.ps1
+$script:StartPart = Join-Path (Join-Path $(if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }) "ui") "00-Start.ps1"
+if (Test-Path $script:StartPart) { . $script:StartPart; Show-StartSplash }
+if (-not (Get-Command Set-StartStep -ErrorAction SilentlyContinue)) { function Set-StartStep { param([string]$Name, [string]$Text = "") } }
+if (-not (Get-Command Add-TwType -ErrorAction SilentlyContinue)) {
+    function Add-TwType { [CmdletBinding()] param([string]$TypeDefinition, [string[]]$ReferencedAssemblies = @()) if (@($ReferencedAssemblies).Count) { Add-Type -TypeDefinition $TypeDefinition -ReferencedAssemblies $ReferencedAssemblies -ErrorAction Stop } else { Add-Type -TypeDefinition $TypeDefinition -ErrorAction Stop } }
+}
+Set-StartStep "WinForms" "Lade Programmteile ..."
 Add-Type -AssemblyName System.Net.Http
 Add-Type -AssemblyName System.Web
 
 try {
-    Add-Type -TypeDefinition @"
+    Add-TwType -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public class Win32WidgetHelperV26 {
@@ -206,7 +214,7 @@ public class Win32WidgetHelperV26 {
     # V7.0: per-monitor DPI awareness (v2, Windows 10 1703+); older systems keep the system-wide awareness
     $pmOk = $false
     try {
-        Add-Type -TypeDefinition @"
+        Add-TwType -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public class TwDpiV7 {
@@ -225,7 +233,7 @@ public class TwDpiV7 {
 # right-aligned shortcuts, separators from the border colour). If this fails to
 # compile, the menus keep the system look.
 try {
-    Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
+    Add-TwType -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -300,7 +308,7 @@ public class TwMenuRendererV7 : ToolStripProfessionalRenderer {
 
 # V7.0: toggle switch (a real CheckBox, so .Checked / CheckedChanged keep working)
 try {
-    Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
+    Add-TwType -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -358,7 +366,7 @@ public class TwToggleV7 : CheckBox {
 
 # V7.0: drop-down with styled items (rounded hover, check mark on the selected item); the combo box API stays the same
 try {
-    Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
+    Add-TwType -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -450,7 +458,7 @@ public class TwComboV7 : ComboBox {
 
 # V7.1: segmented control (a few short choices side by side) and slider
 try {
-    Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
+    Add-TwType -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -634,6 +642,7 @@ try {
     })
 } catch { }
 
+Set-StartStep "Typen" "Lade Rechenkern ..."
 # Pure logic (indicators, parsing, market hours, holidays) lives in a separate
 # file so it can be unit-tested with Pester without starting the UI (v2.9)
 $script:ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } elseif ($MyInvocation.MyCommand.Path) { Split-Path -Parent $MyInvocation.MyCommand.Path } else { (Get-Location).Path }
@@ -660,7 +669,8 @@ if (-not (Get-Command Get-LayoutNames -ErrorAction SilentlyContinue)) {
     exit 1
 }
 
-$script:AppVersion    = "17.0"
+Set-StartStep "Core" "Lade Einstellungen ..."
+$script:AppVersion    = "17.1"
 $script:SchemaVersion = 5
 $script:AppTitle      = "Terminal Widget v$($script:AppVersion)"
 
@@ -730,6 +740,7 @@ try {
     }
 } catch { }
 if (-not $script:MutexCreated -or $script:OldInstanceRunning) {
+    if (Get-Command Close-StartSplash -ErrorAction SilentlyContinue) { Close-StartSplash }   # v17.1: no splash over the question
     Write-WidgetLog ("Another instance is running (v4: {0}, old version: {1})" -f (-not $script:MutexCreated), $script:OldInstanceRunning) "WARN"
     # The window runs hidden, so show boxes on top of everything
     $mbTop = [System.Windows.Forms.MessageBoxOptions]::DefaultDesktopOnly
@@ -1838,14 +1849,66 @@ function Set-EventEntry {
 # v7.1.1: load time per part goes to the log and to HEALTH. 13-Startup runs the
 # message loop, so its load time is not measured; "window shown after" covers it.
 $script:StartupParts = New-Object System.Collections.Generic.List[string]
+Set-StartStep "Hauptskript" "Lade Depot und gespeicherte Kurse ..."
+function Get-StartPartText {
+    # v17.1: splash text for the part that comes AFTER the given one
+    param([string]$Done)
+    switch ($Done) {
+        "02-Data"        { return "Lade Design ..." }
+        "03-Theme"       { return "Baue Charts ..." }
+        "04-ChartRender" { return "Baue Charts ..." }
+        "05-ChartViews"  { return "Lade News ..." }
+        "05b-News"       { return "Baue Hauptfenster ..." }
+        "06-MainWindow"  { return "Baue Hauptfenster ..." }
+        "12d-Depot"      { return "Baue Dashboard ..." }
+        "12e-Overview"   { return "Baue Kurzblick ..." }
+        "12i-V17"        { return "Fenster wird vorbereitet ..." }
+        default          { return "Baue Menüs und Fenster ..." }
+    }
+}
 Write-WidgetLog ("Startup: main script ready after {0} ms" -f $script:StartWatch.ElapsedMilliseconds)
+# v17.1: rarely used parts are loaded the first time one of their functions is called
+# (stubs with the same names load the part, then call the real function). They only
+# define functions and $script: values, so loading them later changes nothing else.
+# After the window is shown, the rest is loaded in the background one part per second.
+$script:LazyParts = [ordered]@{}
+foreach ($lz in @("08-Analysis", "11-System", "12g-PositionChart", "12h-WhatsNew")) { $script:LazyParts[$lz] = @{ Loaded = $false } }
+function Import-LazyPart {
+    param([string]$Name, [string]$By = "")
+    $lp = $script:LazyParts[$Name]
+    if ($null -eq $lp -or $lp.Loaded) { return }
+    $lp.Loaded = $true
+    $t0 = $script:StartWatch.ElapsedMilliseconds
+    $code = [IO.File]::ReadAllText((Join-Path (Join-Path $script:ScriptDir "ui") "$Name.ps1"), [Text.Encoding]::UTF8)
+    # top-level functions go to the script scope (as with a normal dot-source of the file)
+    $code = [regex]::Replace($code, '(?m)^function\s+(?!script:|global:)', 'function script:')
+    . ([ScriptBlock]::Create($code))
+    Write-WidgetLog ("Startup: part {0} loaded on demand ({1}) in {2} ms" -f $Name, $(if ($By) { $By } else { "background" }), ($script:StartWatch.ElapsedMilliseconds - $t0))
+}
+function Register-LazyPart {
+    param([string]$Name)
+    $text = [IO.File]::ReadAllText((Join-Path (Join-Path $script:ScriptDir "ui") "$Name.ps1"), [Text.Encoding]::UTF8)
+    # the part's own $script: start values (single lines) are set now, so nothing finds them empty
+    foreach ($m in [regex]::Matches($text, '(?m)^\$script:\w+\s*=.*$')) { . ([ScriptBlock]::Create($m.Value)) }
+    foreach ($m in [regex]::Matches($text, '(?m)^function\s+([A-Za-z0-9_-]+)')) {
+        $fn = $m.Groups[1].Value
+        Set-Item -Path ("function:script:" + $fn) -Value ([ScriptBlock]::Create("Import-LazyPart '$Name' '$fn'; & '$fn' @args"))
+    }
+}
+function Import-NextLazyPart {
+    # background warm-up: one part per call; $false when all are loaded
+    foreach ($k in @($script:LazyParts.Keys)) { if (-not $script:LazyParts[$k].Loaded) { Import-LazyPart $k; return $true } }
+    return $false
+}
 foreach ($twPart in @("02-Data", "03-Theme", "04-ChartRender", "05-ChartViews", "05b-News", "06-MainWindow", "07-Events", "08-Analysis", "09-Dialogs", "10-Palette", "11-System", "12-Shell", "12b-Custom", "12c-Alerts", "12d-Depot", "12e-Overview", "12f-Glance", "12g-PositionChart", "12h-WhatsNew", "12i-V17", "13-Startup")) {
     $twPartStart = $script:StartWatch.ElapsedMilliseconds
     if ($twPart -eq "13-Startup") { Write-WidgetLog ("Startup: parts 02-12 loaded after {0} ms" -f $twPartStart) }
-    . (Join-Path (Join-Path $script:ScriptDir "ui") "$twPart.ps1")
+    if ($script:LazyParts.Contains($twPart) -and -not $env:TW_NO_LAZY) { Register-LazyPart $twPart }
+    else { if ($script:LazyParts.Contains($twPart)) { $script:LazyParts[$twPart].Loaded = $true }; . (Join-Path (Join-Path $script:ScriptDir "ui") "$twPart.ps1") }
     if ($twPart -ne "13-Startup") {
         $twPartMs = $script:StartWatch.ElapsedMilliseconds - $twPartStart
         $script:StartupParts.Add(("{0} {1} ms" -f $twPart, $twPartMs))
+        Set-StartStep $twPart (Get-StartPartText $twPart)
         Write-WidgetLog ("Startup part {0}: {1} ms" -f $twPart, $twPartMs)
     }
 }

@@ -746,12 +746,14 @@ Register-ArrowKeysAsInput -Root $form
 
 $form.Add_Shown({
     Flush-ErrorsToLog
+    Set-StartStep "13-Startup+Anzeigen"   # v17.1: start times per step -> startup-times.log
     $script:StartupMs = [int]$script:StartWatch.ElapsedMilliseconds
     Write-WidgetLog ("Widget v{0} window shown after {1} ms" -f $script:AppVersion, $script:StartupMs)
     $txtPortTicker.Text = $script:Config.ActiveTicker
     Apply-ThemeToAllControls
     $wasMax = [bool]$script:Config.WindowMaximized
     Apply-Layout ([string]$script:Config.Layout)
+    if ($null -ne $script:FadeTimer) { $script:FadeTarget = [double]$form.Opacity; $form.Opacity = 0 }   # v17.1: still invisible
     Apply-TooltipMode
     if ($wasMax -and -not [bool]$script:Config.CompactMode) {
         $form.WindowState = [System.Windows.Forms.FormWindowState]::Maximized
@@ -781,12 +783,53 @@ $form.Add_Shown({
     Update-AllUiViews
     $pollTimer.Start()
     $uiTimer.Start()
-    try { Update-OldAutostart } catch { }
+    $script:AfterStartAutostart = $true   # v17.1: Update-OldAutostart runs after the window is visible (warm-up timer)
     if ($script:MigratedFromOld) {
         Set-TransientStatus "Daten aus v3 übernommen (alter Ordner unverändert)" 8
     }
     try { Show-CurrencyMismatchNotice } catch { Write-WidgetLog "Currency check failed: $($_.Exception.Message)" "WARN" }
+    Set-StartStep "Start-Abschluss"
+    if (Get-Command Write-StartTimes -ErrorAction SilentlyContinue) { Write-StartTimes -Dir $script:DataDir -Version $script:AppVersion }
+    Start-MainFadeIn
+    # v17.1: after the window is visible, load the rarely used parts in the background, one per tick
+    $script:WarmTimer = New-Object System.Windows.Forms.Timer
+    $script:WarmTimer.Interval = $(if ($script:SmokeMode) { 200 } else { 1200 })
+    $script:WarmTimer.Add_Tick({
+        try {
+            if ($script:AfterStartAutostart) { $script:AfterStartAutostart = $false; try { Update-OldAutostart } catch { }; return }
+            if (-not (Get-Command Import-NextLazyPart -ErrorAction SilentlyContinue) -or -not (Import-NextLazyPart)) { $script:WarmTimer.Stop() }
+        } catch { $script:WarmTimer.Stop(); Write-WidgetLog "Warm-up: $($_.Exception.Message)" "WARN" }
+    })
+    $script:WarmTimer.Start()
 })
+
+# v17.1: the window is built invisible (Opacity 0 until everything in Shown is done),
+# then fades in to the user's opacity in about 150 ms; the splash closes at the same time
+$script:FadeTarget = 1.0
+function Start-MainFadeIn {
+    if (Get-Command Close-StartSplash -ErrorAction SilentlyContinue) { $closeSplash = $true } else { $closeSplash = $false }
+    if ($script:SmokeMode -or $null -eq $script:FadeTimer) {
+        if ($null -ne $script:FadeTimer -or $form.Opacity -lt 0.01) { $form.Opacity = $script:FadeTarget }
+        if ($closeSplash) { Close-StartSplash }
+        return
+    }
+    $script:FadeTimer.Start()
+}
+if (-not $script:SmokeMode) {
+    $script:FadeTarget = [math]::Max(0.3, [math]::Min(1.0, [double]$script:Config.Opacity / 100.0))
+    if ($script:FadeTarget -le 0) { $script:FadeTarget = 1.0 }
+    $form.Opacity = 0
+    $script:FadeTimer = New-Object System.Windows.Forms.Timer
+    $script:FadeTimer.Interval = 15
+    $script:FadeTimer.Add_Tick({
+        $o = [math]::Min($script:FadeTarget, $form.Opacity + 0.12)
+        if ($o -ge $script:FadeTarget - 0.001) {
+            $script:FadeTimer.Stop()
+            $form.Opacity = $script:FadeTarget
+            if (Get-Command Close-StartSplash -ErrorAction SilentlyContinue) { Close-StartSplash }
+        } else { $form.Opacity = $o }
+    })
+} else { $script:FadeTimer = $null }
 
 $form.Add_FormClosing({
     $script:IsClosing = $true
