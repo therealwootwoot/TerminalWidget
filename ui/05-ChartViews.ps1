@@ -982,9 +982,9 @@ $dgvNews.ShowCellToolTips = $true
 [void]$dgvNews.Columns.Add("Src",   "Quelle")
 [void]$dgvNews.Columns.Add("Title", "Titel")
 $dgvNews.AutoSizeColumnsMode = [System.Windows.Forms.DataGridViewAutoSizeColumnsMode]::None
-$dgvNews.Columns["Age"].Width  = S 104
-$dgvNews.Columns["Syms"].Width = S 150
-$dgvNews.Columns["Src"].Width  = S 120
+$dgvNews.Columns["Age"].Width  = S 92
+$dgvNews.Columns["Syms"].Width = S 130
+$dgvNews.Columns["Src"].Width  = S 160   # v15.1: wider; long names like Investor's Business Daily were cut off
 $dgvNews.Columns["Title"].AutoSizeMode = [System.Windows.Forms.DataGridViewAutoSizeColumnMode]::Fill
 $dgvNews.Columns["Title"].DefaultCellStyle.Font = $fontGridUi
 foreach ($nc in $dgvNews.Columns) { $nc.SortMode = [System.Windows.Forms.DataGridViewColumnSortMode]::NotSortable }

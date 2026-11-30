@@ -4214,7 +4214,12 @@ function Get-MonthlyReturns {
         if ($key -ne $cur) { & $flush $cur $factor $days; $cur = $key; $factor = 1.0; $days = 0 }
         $dI = if ($null -ne $Invested -and $Invested.Count -gt $i) { [double]$Invested[$i] - [double]$Invested[$i - 1] } else { 0.0 }
         $dD = if ($null -ne $Dividends -and $Dividends.Count -gt $i) { [double]$Dividends[$i] - [double]$Dividends[$i - 1] } else { 0.0 }
-        $factor *= ([double]$Value[$i] + $dD - $dI) / $v0
+        # v15.1: a missing flow value (NaN) must not turn the whole month into NaN
+        if ([double]::IsNaN($dI) -or [double]::IsInfinity($dI)) { $dI = 0.0 }
+        if ([double]::IsNaN($dD) -or [double]::IsInfinity($dD)) { $dD = 0.0 }
+        $step = ([double]$Value[$i] + $dD - $dI) / $v0
+        if ([double]::IsNaN($step) -or [double]::IsInfinity($step) -or $step -le 0) { continue }
+        $factor *= $step
         $days++
     }
     & $flush $cur $factor $days
@@ -8820,4 +8825,43 @@ function Get-WhatsNewItems {
         $v = [version]$e[0]
         if ($v -gt $old -and $v -le $cur) { [PSCustomObject]@{ Version = $e[0]; Title = $e[1]; Text = $e[2]; Open = $e[3] } }
     })
+}
+
+# ------------------------------------------------------------------------------
+# v15.1+: pure helpers for the versions after the 15.0 test
+# ------------------------------------------------------------------------------
+function Get-BookedShareCount {
+    # share count of one ticker from its bookings (splits applied); NaN without a booking
+    param([array]$Transactions, [string]$Ticker, [hashtable]$Splits = @{})
+    $L = (Get-PortfolioLedger -Transactions $Transactions -Splits $Splits)[$Ticker.ToUpper()]
+    if ($null -eq $L) { return [double]::NaN }
+    return [double]$L.Shares
+}
+
+function Test-ShortHistory {
+    # v15.1: yearly values (p.a., volatility, Sharpe, VaR) from fewer days than this are hidden
+    param([string]$From, [string]$To, [int]$MinDays = 90)
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $a = [DateTime]::MinValue; $b = [DateTime]::MinValue
+    if (-not [DateTime]::TryParseExact($From, "yyyy-MM-dd", $inv, [System.Globalization.DateTimeStyles]::None, [ref]$a)) { return $true }
+    if (-not [DateTime]::TryParseExact($To, "yyyy-MM-dd", $inv, [System.Globalization.DateTimeStyles]::None, [ref]$b)) { return $true }
+    return (($b - $a).TotalDays -lt $MinDays)
+}
+
+function Find-SimilarBooking {
+    # v15.1: an existing booking of the same ticker and type with (almost) the same shares and price
+    # within +-31 days -> the first match or $null (protects against entering a buy twice)
+    param([array]$Transactions, [string]$Type, [string]$Ticker, [double]$Shares, [double]$Price, [string]$Date, [int]$Days = 31)
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $d0 = [DateTime]::MinValue
+    if (-not [DateTime]::TryParseExact($Date, "yyyy-MM-dd", $inv, [System.Globalization.DateTimeStyles]::None, [ref]$d0)) { return $null }
+    foreach ($tx in @($Transactions)) {
+        if ($null -eq $tx -or ([string]$tx.Ticker).ToUpper() -ne $Ticker.ToUpper() -or [string]$tx.Type -ne $Type) { continue }
+        if ([math]::Abs([double]$tx.Shares - $Shares) -gt (0.0001 * [math]::Max(1.0, $Shares))) { continue }
+        if ($Price -gt 0 -and [double]$tx.Price -gt 0 -and [math]::Abs([double]$tx.Price / $Price - 1.0) -gt 0.03) { continue }
+        $d1 = [DateTime]::MinValue
+        if (-not [DateTime]::TryParseExact([string]$tx.Date, "yyyy-MM-dd", $inv, [System.Globalization.DateTimeStyles]::None, [ref]$d1)) { continue }
+        if ([math]::Abs(($d1 - $d0).TotalDays) -le $Days) { return $tx }
+    }
+    return $null
 }

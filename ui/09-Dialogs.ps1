@@ -556,7 +556,7 @@ function Show-AnalysisDialog {
     $lblRiskRange.SetBounds((S 300), (S 4), (S 660), (S 18)); $lblRiskRange.ForeColor = $p.Muted; $lblRiskRange.Anchor = $aT -bor $aL -bor $aR
     $pk.Controls.Add($lblRiskRange)
     $gRisk = New-Object System.Windows.Forms.DataGridView
-    $gRisk.SetBounds(0, (S 28), (S 476), (S 300)); $gRisk.Anchor = $aT -bor $aL
+    $gRisk.SetBounds(0, (S 28), (S 640), (S 340)); $gRisk.Anchor = $aT -bor $aL   # v15.1: wider and taller, nothing cut off
     Style-DataGrid -Grid $gRisk
     foreach ($cn in @("Kennzahl", "Depot", "Benchmark")) { [void]$gRisk.Columns.Add($cn, $cn) }
     $gRisk.AutoSizeColumnsMode = [System.Windows.Forms.DataGridViewAutoSizeColumnsMode]::Fill
@@ -564,19 +564,19 @@ function Show-AnalysisDialog {
     foreach ($cn in @("Depot", "Benchmark")) { $gRisk.Columns[$cn].DefaultCellStyle.Alignment = [System.Windows.Forms.DataGridViewContentAlignment]::MiddleRight }
     $pk.Controls.Add($gRisk)
     $lblRiskNote = New-Object System.Windows.Forms.Label
-    $lblRiskNote.SetBounds((S 490), (S 28), (S 486), (S 300)); $lblRiskNote.Anchor = $aT -bor $aL -bor $aR; $lblRiskNote.ForeColor = $p.Muted
+    $lblRiskNote.SetBounds((S 654), (S 28), (S 322), (S 340)); $lblRiskNote.Anchor = $aT -bor $aL -bor $aR; $lblRiskNote.ForeColor = $p.Muted
     $lblRiskNote.Text = "Berechnet aus der Wertentwicklung (Seite 1) mit herausgerechneten Ein- und Auszahlungen (zeitgewichtet). Volatilität = Schwankung der Tagesrenditen aufs Jahr hochgerechnet. Max. Drawdown = größter Verlust vom Hoch bis zum Tief. Beta = wie stark das Depot mit der Benchmark mitgeht (1 = gleich stark). Zeitraum wie auf Seite 1 gewählt (6M / 1J / 3J / Max)."
     $pk.Controls.Add($lblRiskNote)
     $lblCorr = New-Object System.Windows.Forms.Label
-    $lblCorr.SetBounds(0, (S 336), (S 976), (S 18)); $lblCorr.Font = $fontUiBold; $lblCorr.ForeColor = $p.Accent
+    $lblCorr.SetBounds(0, (S 376), (S 976), (S 18)); $lblCorr.Font = $fontUiBold; $lblCorr.ForeColor = $p.Accent
     $lblCorr.Text = "Korrelation der Positionen (Tagesrenditen, letzte 12 Monate): 1 = laufen gleich, 0 = unabhängig, -1 = gegenläufig"
     $pk.Controls.Add($lblCorr)
     $gCorr = New-Object System.Windows.Forms.DataGridView
-    $gCorr.SetBounds(0, (S 358), (S 976), (S 206)); $gCorr.Anchor = $aT -bor $aB -bor $aL -bor $aR
+    $gCorr.SetBounds(0, (S 398), (S 976), (S 166)); $gCorr.Anchor = $aT -bor $aB -bor $aL -bor $aR
     Style-DataGrid -Grid $gCorr
     $gCorr.RowHeadersVisible = $true
     $gCorr.RowHeadersWidth = S 90
-    $gCorr.AutoSizeColumnsMode = [System.Windows.Forms.DataGridViewAutoSizeColumnsMode]::Fill
+    $gCorr.AutoSizeColumnsMode = [System.Windows.Forms.DataGridViewAutoSizeColumnsMode]::None
     $pk.Controls.Add($gCorr)
     $nRf.Add_ValueChanged({ param($sender, $e) $script:Config.RiskFreePct = [double]$sender.Value; Save-JsonState -Path $script:ConfigPath -Data $script:Config; Update-AnalysisRisk })
     $script:AnaCtl.RiskGrid = $gRisk; $script:AnaCtl.CorrGrid = $gCorr; $script:AnaCtl.RiskRange = $lblRiskRange

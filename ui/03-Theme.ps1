@@ -651,7 +651,9 @@ function Draw-MiniSparkline {
     param(
         [System.Drawing.Graphics]$g,
         [System.Drawing.Rectangle]$Rect,
-        [double[]]$Values
+        [double[]]$Values,
+        # v15.1: neutral line (accent colour) where a red / green 5-day line next to a day change confuses
+        [switch]$Neutral
     )
     if (-not $Values -or $Values.Count -lt 2) { return }
     $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
@@ -678,6 +680,11 @@ function Draw-MiniSparkline {
         $pts[$i] = New-Object System.Drawing.PointF([float]$x, [float]$y)
     }
 
+    if ($Neutral) {
+        $np = New-Object System.Drawing.Pen((Get-MixColor -A $script:Pal.Accent -B $script:Pal.Card -T 0.25), [single]1.5)
+        $g.DrawLines($np, $pts); $np.Dispose()
+        return
+    }
     $isUp = ($Values[$n - 1] -ge $Values[0])
     $pen = if ($isUp) { $script:GdiCache["sparkUp"] } else { $script:GdiCache["sparkDown"] }
     $g.DrawLines($pen, $pts)
@@ -964,6 +971,7 @@ function Render-ChartAndRsi {
         if (-not (Test-DailyCacheFresh -Entry $srE -Day (Get-TodayKey))) { Request-DailyBars -Symbols @($srSym) }
         if ($null -ne $srE) {
             $srFx = Convert-CurrencyValue -Amount 1.0 -FromCurrency ([string]$srE.Currency) -ToCurrency ([string]$script:ChartCur)
+            $srUsed = New-Object System.Collections.Generic.List[float]
             foreach ($lv in @(@("Unterstützung", $srE.Support, $colGreen), @("Widerstand", $srE.Resistance, $colRed))) {
                 if ($null -eq $lv[1] -or [double]$lv[1] -le 0) { continue }
                 $pv = [double]$lv[1] * $srFx
@@ -975,8 +983,16 @@ function Render-ChartAndRsi {
                 $srPen.Dispose()
                 $srTxt = "{0} {1:N2}" -f (Tr $lv[0]), $pv
                 $srSz = $g.MeasureString($srTxt, $fontAxis)
+                # v15.1: label at the left edge on a small backing (it sat on the candles and next to the price tag),
+                # below the line when the other label is already there
+                $ly = [float]($sy0 - $srSz.Height - 1)
+                foreach ($u in $srUsed) { if ([math]::Abs($u - $ly) -lt $srSz.Height) { $ly = [float]($sy0 + 2) } }
+                $srUsed.Add($ly)
+                $lx = [float]($priceRect.Left + (S 6))
+                $bk = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(210, $(if ($fresh -and $null -ne $c["cardBrush"]) { $c["cardBrush"].Color } else { $c["bgBrush"].Color })))
+                $g.FillRectangle($bk, $lx - 2, $ly, $srSz.Width + 4, $srSz.Height); $bk.Dispose()
                 $srBr = New-Object System.Drawing.SolidBrush($lv[2])
-                $g.DrawString($srTxt, $fontAxis, $srBr, [float]($priceRect.Right - $srSz.Width - (S 4)), [float]($sy0 - $srSz.Height - 1))
+                $g.DrawString($srTxt, $fontAxis, $srBr, $lx, $ly)
                 $srBr.Dispose()
             }
             # v5.7: 50/200-day crossings (daily data) as triangles at the bottom
@@ -996,7 +1012,14 @@ function Render-ChartAndRsi {
                     $yb = [float]($priceRect.Bottom - (S 2))
                     $tri = if ($gold) { [System.Drawing.PointF[]]@((New-Object System.Drawing.PointF($mx, ($yb - (S 9)))), (New-Object System.Drawing.PointF(($mx - (S 5)), $yb)), (New-Object System.Drawing.PointF(($mx + (S 5)), $yb))) } else { [System.Drawing.PointF[]]@((New-Object System.Drawing.PointF($mx, $yb)), (New-Object System.Drawing.PointF(($mx - (S 5)), ($yb - (S 9)))), (New-Object System.Drawing.PointF(($mx + (S 5)), ($yb - (S 9))))) }
                     $g.FillPolygon($tb, $tri)
-                    $g.DrawString($(if ($gold) { "50/200 " + [string][char]0x2191 } else { "50/200 " + [string][char]0x2193 }), $fontAxis, $tb, [float]($mx + (S 6)), [float]($yb - (S 13)))
+                    $mt = $(if ($gold) { "50/200 " + [string][char]0x2191 } else { "50/200 " + [string][char]0x2193 })
+                    $msz = $g.MeasureString($mt, $fontAxis)
+                    # v15.1: stays inside the chart and gets a backing so the volume bars do not run through it
+                    $mlx = [float]([math]::Min($mx + (S 6), $priceRect.Right - $msz.Width - 2))
+                    if ($mlx -lt ($mx + (S 6))) { $mlx = [float]($mx - (S 6) - $msz.Width) }
+                    $mbk = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(210, $(if ($fresh -and $null -ne $c["cardBrush"]) { $c["cardBrush"].Color } else { $c["bgBrush"].Color })))
+                    $g.FillRectangle($mbk, $mlx - 1, [float]($yb - (S 13)), $msz.Width + 2, $msz.Height); $mbk.Dispose()
+                    $g.DrawString($mt, $fontAxis, $tb, $mlx, [float]($yb - (S 13)))
                     $tb.Dispose()
                 }
             }
@@ -1445,7 +1468,10 @@ function Render-ChartAndRsi {
     }
 
     # X-Axis Timestamps
-    $idxList = @(0, [int]([math]::Floor(($n - 1) / 2)), ($n - 1))
+    # v15.1: as many date labels as fit (about one per 120 px, 3 to 10) instead of always three
+    $nLbl = [math]::Max(3, [math]::Min(10, [int][math]::Floor($priceRect.Width / (S 120))))
+    $nLbl = [math]::Min($nLbl, [math]::Max(1, $n))
+    $idxList = @(for ($li = 0; $li -lt $nLbl; $li++) { [int][math]::Round(($n - 1) * $li / [math]::Max(1, $nLbl - 1)) }) | Select-Object -Unique
     foreach ($idx in $idxList) {
         $dt = [DateTimeOffset]::FromUnixTimeMilliseconds($series[$idx].Ts).ToLocalTime()
         $fmt = if ($script:Config.Timeframe -in @("1d", "5d")) { "dd.MM HH:mm" } else { "dd.MM.yy" }

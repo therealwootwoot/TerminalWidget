@@ -1099,6 +1099,7 @@ $btnPortSave.Add_Click({
         $bf = Get-BookingUnitsFactor -Ticker $sym -Date $buyDate
         Add-TransactionRecord -Type "Kauf" -Ticker $sym -Shares ($sh / $bf) -Price ($avg * $bf) -Fee 0 -Currency $posCurr -Date $buyDate -Note "Portfolio-Editor"
     }
+    Test-ShareMismatchAfterBooking -Ticker $sym
     Refresh-AllMarketData
     Update-AllUiViews
 })

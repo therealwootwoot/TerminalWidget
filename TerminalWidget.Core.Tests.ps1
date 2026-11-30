@@ -4010,3 +4010,32 @@ Describe "What's new (15.0)" {
         @(Get-WhatsNewItems -Since "x" -Current "y").Count | Should -Be 0
     }
 }
+
+Describe "Test fixes (15.1)" {
+    BeforeAll {
+        $script:Tx151 = @(
+            [pscustomobject]@{ Ticker = "ABBN.SW"; Type = "Kauf"; Date = "2026-11-01"; Shares = 40; Price = 59.4; Fee = 0; Currency = "CHF" },
+            [pscustomobject]@{ Ticker = "ABBN.SW"; Type = "Kauf"; Date = "2026-11-16"; Shares = 40; Price = 59.4; Fee = 0; Currency = "CHF" }
+        )
+    }
+    It "counts booked shares so a double buy can be shown" {
+        Get-BookedShareCount -Transactions $script:Tx151 -Ticker "abbn.sw" | Should -Be 80
+        [double]::IsNaN((Get-BookedShareCount -Transactions $script:Tx151 -Ticker "SOFI")) | Should -Be $true
+    }
+    It "finds a similar booking within a month, not a different one" {
+        (Find-SimilarBooking -Transactions $script:Tx151 -Type "Kauf" -Ticker "ABBN.SW" -Shares 40 -Price 59.5 -Date "2026-11-20").Date | Should -Be "2026-11-01"
+        Find-SimilarBooking -Transactions $script:Tx151 -Type "Kauf" -Ticker "ABBN.SW" -Shares 41 -Price 59.4 -Date "2026-11-20" | Should -BeNullOrEmpty
+        Find-SimilarBooking -Transactions $script:Tx151 -Type "Verkauf" -Ticker "ABBN.SW" -Shares 40 -Price 59.4 -Date "2026-11-20" | Should -BeNullOrEmpty
+        Find-SimilarBooking -Transactions $script:Tx151 -Type "Kauf" -Ticker "ABBN.SW" -Shares 40 -Price 59.4 -Date "2027-03-01" | Should -BeNullOrEmpty
+    }
+    It "treats under three months as too short for yearly values" {
+        Test-ShortHistory -From "2026-11-16" -To "2026-11-30" | Should -Be $true
+        Test-ShortHistory -From "2026-01-01" -To "2026-11-30" | Should -Be $false
+        Test-ShortHistory -From "x" -To "2026-11-30" | Should -Be $true
+    }
+    It "keeps a month when one flow value is missing" {
+        $m = @(Get-MonthlyReturns -Dates @("2026-10-30", "2026-11-02", "2026-11-03") -Value 100, 101, 102 -Invested 100, ([double]::NaN), 100)
+        $m.Count | Should -Be 1
+        [double]::IsNaN($m[0].Pct) | Should -Be $false
+    }
+}

@@ -95,7 +95,7 @@ function Write-Glance {
                 Write-OvPill $G $d.DayPct $x ($y + (S 60)) (S 78) (S 22)
                 Write-OvText $G ((Protect-Amount -Text ("{0:+#,##0.00;-#,##0.00;0.00} {1}" -f $d.Day, $d.Base) -On $priv) + "  " + (Tr "heute")) $fontUi $(if ($d.Day -ge 0) { $colGreen } else { $colRed }) ($x + (S 88)) ($y + (S 60)) ($iw - (S 88)) (S 22)
                 $v = @($d.Trend)
-                if ($v.Count -ge 2) { Draw-MiniSparkline -g $G -Rect (New-Object System.Drawing.Rectangle($x, ($y + (S 88)), $iw, (S 26))) -Values ([double[]]$v) }
+                if ($v.Count -ge 2) { Draw-MiniSparkline -g $G -Rect (New-Object System.Drawing.Rectangle($x, ($y + (S 88)), $iw, (S 26))) -Values ([double[]]$v) -Neutral }
                 if ($d.Missing -gt 0) { Write-OvText $G ((Tr "{0} ohne Kurs: zum Einstand gerechnet") -f $d.Missing) $fontUi $p.Warn $x ($y + (S 96)) $iw (S 18) }
             }
         } else {

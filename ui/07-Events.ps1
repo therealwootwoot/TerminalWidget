@@ -1134,9 +1134,15 @@ function Show-TransactionDialog {
         if ([string]::IsNullOrWhiteSpace($t.Sym.Text)) { $t.Info.ForeColor = $colRed; $t.Info.Text = "Bitte einen Ticker eingeben."; return }
         $sym = $t.Sym.Text.Trim().ToUpper()
         if (-not $script:Portfolio.ContainsKey($sym)) { $sym = Resolve-BestSymbol -RawInput $sym }
+        # v15.1: a buy / sell that looks like one already booked needs a yes
+        $twin = Find-SimilarBooking -Transactions $script:Transactions.ToArray() -Type ([string]$t.Type.SelectedItem) -Ticker $sym -Shares (Parse-DecimalInput $t.Sh.Text) -Price (Parse-DecimalInput $t.Px.Text) -Date ($t.Date.Value.ToString("yyyy-MM-dd"))
+        if ($null -ne $twin -and [string]$t.Type.SelectedItem -ne "Dividende") {
+            if (-not (Confirm-Action -Text ((Tr "Es gibt schon eine ähnliche Buchung: {0} {1} {2:N4} Stück am {3}.`r`n`r`nTrotzdem buchen?") -f [string]$twin.Type, $sym, [double]$twin.Shares, [string]$twin.Date) -Title (Tr "Doppelte Buchung?"))) { return }
+        }
         $err = Invoke-Transaction -Type ([string]$t.Type.SelectedItem) -Ticker $sym -Shares (Parse-DecimalInput $t.Sh.Text) -Price (Parse-DecimalInput $t.Px.Text) `
             -Fee (Parse-DecimalInput $t.Fee.Text) -Currency ([string]$t.Cur.SelectedItem) -Date ($t.Date.Value.ToString("yyyy-MM-dd")) -Note $t.Note.Text.Trim() -Broker $t.Broker.Text
         if ($err) { $t.Info.ForeColor = $colRed; $t.Info.Text = $err; return }
+        Test-ShareMismatchAfterBooking -Ticker $sym
         $t.Dlg.DialogResult = [System.Windows.Forms.DialogResult]::OK
         $t.Dlg.Close()
     })

@@ -115,6 +115,16 @@ function Write-OvHero {
     Write-OvCard $G $R
     $x = $R.X + (S 20)
     Write-OvText $G ("{0}  ·  {1}" -f (Tr "Depotwert"), (Get-DepotName ([string]$script:Config.ActiveDepot))) $fontUi $p.Muted $x ($R.Y + (S 14)) (S 300) (S 18)
+    # v15.1: findings of the booking check are shown at the top (a double buy doubled all period results in 15.0)
+    $issues = Get-DashIssueCount
+    if ($issues -gt 0) {
+        $hx = $x + [System.Windows.Forms.TextRenderer]::MeasureText(("{0}  ·  {1}" -f (Tr "Depotwert"), (Get-DepotName ([string]$script:Config.ActiveDepot))), $fontUi).Width + (S 14)
+        $ht = "⚠ " + ((Tr "{0} Befund(e) in der Buchungsprüfung - Zahlen können falsch sein") -f $issues)
+        $hw = [System.Windows.Forms.TextRenderer]::MeasureText($ht, $fontUi).Width + (S 6)
+        Write-OvHover $G $hx ($R.Y + (S 12)) $hw (S 22)
+        Write-OvText $G $ht $fontUi $p.Warn $hx ($R.Y + (S 14)) $hw (S 18)
+        Add-OvHit $hx ($R.Y + (S 12)) $hw (S 22) "Audit" ""
+    }
     if ($D.Positions.Count -eq 0) {
         Write-OvText $G (Tr "Noch keine Positionen") $script:Ov.FontBig $p.Text $x ($R.Y + (S 40)) ($R.Width - (S 40)) (S 46)
         Write-OvText $G (Tr "Im Tab Portfolio eine Position anlegen oder eine CSV-Datei importieren.") $fontUi $p.Muted $x ($R.Y + (S 92)) ($R.Width - (S 40)) (S 18)
@@ -143,8 +153,11 @@ function Write-OvHero {
     $cx = $x + $left + (S 16); $cw = $R.Right - $cx - (S 16)
     if ($cw -lt (S 160)) { return }
     $cy = $R.Y + (S 36); $ch = $R.Height - (S 50)
-    Write-OvText $G (Tr "5 Tage (heutige Stückzahlen)") $fontUi $p.Muted $cx ($R.Y + (S 14)) $cw (S 18) "Right"
     $v = @($D.Trend)
+    # v15.1: say what the colour means - the line is red / green by its own 5-day change, not by today
+    $lbl = Tr "5 Tage (heutige Stückzahlen)"
+    if ($v.Count -ge 2 -and [double]$v[0] -gt 0) { $lbl = "{0}  {1:+0.00;-0.00;0.00}%" -f $lbl, (([double]$v[$v.Count - 1] / [double]$v[0] - 1.0) * 100.0) }
+    Write-OvText $G $lbl $fontUi $p.Muted $cx ($R.Y + (S 14)) $cw (S 18) "Right"
     if ($v.Count -lt 2) { Write-OvText $G (Tr "Verlauf erscheint, sobald alle Kurse geladen sind") $fontUi $p.Muted $cx $cy $cw $ch "Center"; return }
     $min = ($v | Measure-Object -Minimum).Minimum; $max = ($v | Measure-Object -Maximum).Maximum
     $span = if (($max - $min) -gt 0) { $max - $min } else { 1.0 }
@@ -180,7 +193,7 @@ function Write-OvPositions {
         Add-OvHit $x $y $w $rowH "Ticker" $it.Sym
         Write-OvText $G $it.Sym $fontUiBold $p.Text ($x + (S 8)) $y (S 84) $rowH
         $cx = $x + (S 96)
-        if ($wide -and $null -ne $it.Spark) { Draw-MiniSparkline -g $G -Rect (New-Object System.Drawing.Rectangle($cx, ($y + (S 4)), (S 90), ($rowH - (S 8)))) -Values $it.Spark; $cx += S 100 }
+        if ($wide -and $null -ne $it.Spark) { Draw-MiniSparkline -g $G -Rect (New-Object System.Drawing.Rectangle($cx, ($y + (S 4)), (S 90), ($rowH - (S 8)))) -Values $it.Spark -Neutral; $cx += S 100 }
         $pillW = S 80
         $valW = $x + $w - $pillW - (S 20) - $cx
         Write-OvText $G (Protect-Amount -Text ("{0:N2} {1}" -f $it.Value, $D.Base) -On $priv) $fontUi $p.Text $cx ($y + (S 2)) $valW (S 18) "Right"
@@ -240,7 +253,7 @@ function Write-OvWatch {
         Write-OvHover $G $x $y $w $rowH
         Add-OvHit $x $y $w $rowH "Ticker" $it.Sym
         Write-OvText $G $it.Sym $fontUiBold $p.Text ($x + (S 8)) $y (S 84) $rowH
-        if ($w -ge (S 330) -and $null -ne $it.Spark) { Draw-MiniSparkline -g $G -Rect (New-Object System.Drawing.Rectangle(($x + (S 96)), ($y + (S 3)), (S 70), ($rowH - (S 6)))) -Values $it.Spark }
+        if ($w -ge (S 330) -and $null -ne $it.Spark) { Draw-MiniSparkline -g $G -Rect (New-Object System.Drawing.Rectangle(($x + (S 96)), ($y + (S 3)), (S 70), ($rowH - (S 6)))) -Values $it.Spark -Neutral }
         $nameEnd = if ($w -ge (S 330)) { S 172 } else { S 96 }
         if ($w - (S 92) - $nameEnd -ge (S 70)) { Write-OvText $G ("{0:N2} {1}" -f $it.Price, $it.Currency) $fontUi $p.Muted ($x + $nameEnd) $y ($w - (S 96) - $nameEnd) $rowH "Right" }
         Write-OvPill $G $it.DayPct ($x + $w - (S 86)) ($y + (S 4)) (S 80) (S 20)
@@ -449,7 +462,7 @@ function Write-DashMonths {
     param($G, [System.Drawing.Rectangle]$R, $D)
     $p = $script:Pal; $deep = $script:Ov.Deep
     Write-OvCard $G $R (Tr "Rendite je Monat") (Tr "zeitgewichtet")
-    $months = if ($null -ne $deep) { @($deep.Months) } else { @() }
+    $months = if ($null -ne $deep) { @($deep.Months | Where-Object { $null -ne $_ -and -not [double]::IsNaN([double]$_.Pct) -and -not [double]::IsInfinity([double]$_.Pct) }) } else { @() }
     if ($months.Count -eq 0) { Write-OvText $G (Get-DashWaitText) $fontUi $p.Muted $R.X $R.Y $R.Width $R.Height "Center"; return }
     $maxAbs = 1.0; foreach ($m in $months) { $maxAbs = [math]::Max($maxAbs, [math]::Abs($m.Pct)) }
     $hasNeg = @($months | Where-Object { $_.Pct -lt 0 }).Count -gt 0
@@ -463,19 +476,22 @@ function Write-DashMonths {
         $scale = ($bottom - $top) / [math]::Max(0.5, $maxV - $minV)
     }
     $zero = [int]($bottom - ($bottom - $top) * $negShare)
-    $slot = ($R.Width - (S 28)) / 12.0
-    $x0 = $R.X + (S 14) + (12 - $months.Count) * $slot
+    # v15.1: few months start at the left with wider bars instead of one thin bar at the far right
+    $slots = [math]::Max(6, [math]::Min(12, $months.Count))
+    $slot = ($R.Width - (S 28)) / [double]$slots
+    $x0 = $R.X + (S 14)
     $pen = New-Object System.Drawing.Pen($p.Border, 1); $G.DrawLine($pen, ($R.X + (S 14)), $zero, ($R.Right - (S 14)), $zero); $pen.Dispose()
     for ($i = 0; $i -lt $months.Count; $i++) {
         $m = $months[$i]
-        $bx = [int]($x0 + $i * $slot); $bw = [math]::Max(3, [int]($slot - (S 8)))
+        $sx = [int]($x0 + $i * $slot); $bw = [math]::Max(3, [math]::Min((S 44), [int]($slot - (S 8))))
+        $bx = $sx + [int](($slot - $bw) / 2) - (S 4)
         $h = [math]::Max(1, [int]([math]::Abs($m.Pct) * $scale))
         $y = if ($m.Pct -ge 0) { $zero - $h } else { $zero + 1 }
         $col = if ($m.Pct -ge 0) { $colGreen } else { $colRed }
         $b = New-Object System.Drawing.SolidBrush($col); $G.FillRectangle($b, ($bx + (S 4)), $y, $bw, $h); $b.Dispose()
         $ly = if ($m.Pct -ge 0) { $y - (S 16) } else { $y + $h }
-        if ($slot -ge (S 34)) { Write-OvText $G ("{0:+0.0;-0.0;0.0}" -f $m.Pct) $fontUi $col $bx $ly ([int]$slot) (S 16) "Center" }
-        Write-OvText $G ((New-Object DateTime($m.Year, $m.Month, 1)).ToString("MMM")) $fontUi $p.Muted $bx ($R.Bottom - (S 24)) ([int]$slot) (S 18) "Center"
+        if ($slot -ge (S 34)) { Write-OvText $G ("{0:+0.0;-0.0;0.0}" -f $m.Pct) $fontUi $col $sx $ly ([int]$slot) (S 16) "Center" }
+        Write-OvText $G ((New-Object DateTime($m.Year, $m.Month, 1)).ToString("MMM")) $fontUi $p.Muted $sx ($R.Bottom - (S 24)) ([int]$slot) (S 18) "Center"
     }
 }
 
@@ -642,6 +658,8 @@ function Write-Overview {
         if ($null -eq $r0) { continue }
         $rect = New-Object System.Drawing.Rectangle($r0.X, $r0.Y, $r0.W, $r0.H)
         $ov.Cards[$id] = $rect
+        # v15.1: one broken block must not stop the others; it shows a short note instead
+        try {
         switch ($id) {
             "Value"      { Write-OvHero $G $rect $d }
             "Periods"    { Write-DashPeriods $G $rect $d }
@@ -657,6 +675,10 @@ function Write-Overview {
             "Records"    { Write-DashRecords $G $rect $d }
             "Health"     { Write-DashHealth $G $rect $d }
             "News"       { Write-OvNews $G $rect $d }
+        }
+        } catch {
+            Write-WidgetLog "Dashboard block ${id}: $($_.Exception.Message)" "WARN"
+            try { Write-OvCard $G $rect (Tr (Get-DashBlockInfo $id).Name); Write-OvText $G (Tr "Block konnte nicht gezeichnet werden (Details im Log)") $fontUi $script:Pal.Warn $rect.X $rect.Y $rect.Width $rect.Height "Center" } catch { }
         }
     }
 }
@@ -676,9 +698,15 @@ function Update-DashSize {
     if ($null -eq $ov -or $null -eq $ov.Scroll) { return }
     $h = $ov.Scroll.ClientSize.Height
     $w = $ov.Scroll.ClientSize.Width
+    if ($ov.Scroll.VerticalScroll.Visible) { $w += [System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth }
     $need = (Get-DashViewLayout -W $w -H $h).TotalH
-    if ($need -gt $h) { $w = $ov.Scroll.Width - [System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth }
+    # v15.1: never wider than the visible area - a canvas a few pixels too wide made a horizontal
+    # scroll offset that cut off the left edge of the cards
+    if ($need -gt $h) { $w -= [System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth }
+    $w = [math]::Max((S 200), $w)
+    $ov.Canvas.Location = New-Object System.Drawing.Point(0, $ov.Canvas.Location.Y)
     $ov.Canvas.Size = New-Object System.Drawing.Size($w, [math]::Max($h, $need))
+    $ov.Scroll.HorizontalScroll.Value = 0
     $ov.Canvas.Invalidate()
 }
 
@@ -773,6 +801,7 @@ function Show-OverviewDialog {
     $scroll = New-Object System.Windows.Forms.Panel
     $scroll.Dock = [System.Windows.Forms.DockStyle]::Fill
     $scroll.AutoScroll = $true
+    $scroll.HorizontalScroll.Enabled = $false
     $cv = New-Object System.Windows.Forms.Panel
     Enable-DoubleBuffering -Control $cv
     $scroll.Controls.Add($cv)
