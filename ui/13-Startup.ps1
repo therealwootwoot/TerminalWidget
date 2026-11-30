@@ -746,6 +746,7 @@ Register-ArrowKeysAsInput -Root $form
 
 $form.Add_Shown({
     Flush-ErrorsToLog
+    Set-StartStep "13-Startup+Anzeigen"   # v17.1: start times per step -> startup-times.log
     $script:StartupMs = [int]$script:StartWatch.ElapsedMilliseconds
     Write-WidgetLog ("Widget v{0} window shown after {1} ms" -f $script:AppVersion, $script:StartupMs)
     $txtPortTicker.Text = $script:Config.ActiveTicker
@@ -786,6 +787,8 @@ $form.Add_Shown({
         Set-TransientStatus "Daten aus v3 übernommen (alter Ordner unverändert)" 8
     }
     try { Show-CurrencyMismatchNotice } catch { Write-WidgetLog "Currency check failed: $($_.Exception.Message)" "WARN" }
+    Set-StartStep "Start-Abschluss"
+    if (Get-Command Write-StartTimes -ErrorAction SilentlyContinue) { Write-StartTimes -Dir $script:DataDir -Version $script:AppVersion }
 })
 
 $form.Add_FormClosing({

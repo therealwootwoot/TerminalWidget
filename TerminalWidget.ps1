@@ -176,6 +176,11 @@
 $script:StartWatch = [System.Diagnostics.Stopwatch]::StartNew()
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+# v17.1: start phase (step timing; later also the splash) - kept in ui\00-Start.ps1
+$script:StartPart = Join-Path (Join-Path $(if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }) "ui") "00-Start.ps1"
+if (Test-Path $script:StartPart) { . $script:StartPart }
+if (-not (Get-Command Set-StartStep -ErrorAction SilentlyContinue)) { function Set-StartStep { param([string]$Name, [string]$Text = "") } }
+Set-StartStep "WinForms" "Lade Programmteile ..."
 Add-Type -AssemblyName System.Net.Http
 Add-Type -AssemblyName System.Web
 
@@ -634,6 +639,7 @@ try {
     })
 } catch { }
 
+Set-StartStep "Typen" "Lade Rechenkern ..."
 # Pure logic (indicators, parsing, market hours, holidays) lives in a separate
 # file so it can be unit-tested with Pester without starting the UI (v2.9)
 $script:ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } elseif ($MyInvocation.MyCommand.Path) { Split-Path -Parent $MyInvocation.MyCommand.Path } else { (Get-Location).Path }
@@ -660,6 +666,7 @@ if (-not (Get-Command Get-LayoutNames -ErrorAction SilentlyContinue)) {
     exit 1
 }
 
+Set-StartStep "Core" "Lade Einstellungen ..."
 $script:AppVersion    = "17.0"
 $script:SchemaVersion = 5
 $script:AppTitle      = "Terminal Widget v$($script:AppVersion)"
@@ -1838,6 +1845,7 @@ function Set-EventEntry {
 # v7.1.1: load time per part goes to the log and to HEALTH. 13-Startup runs the
 # message loop, so its load time is not measured; "window shown after" covers it.
 $script:StartupParts = New-Object System.Collections.Generic.List[string]
+Set-StartStep "Hauptskript" "Lade Depot ..."
 Write-WidgetLog ("Startup: main script ready after {0} ms" -f $script:StartWatch.ElapsedMilliseconds)
 foreach ($twPart in @("02-Data", "03-Theme", "04-ChartRender", "05-ChartViews", "05b-News", "06-MainWindow", "07-Events", "08-Analysis", "09-Dialogs", "10-Palette", "11-System", "12-Shell", "12b-Custom", "12c-Alerts", "12d-Depot", "12e-Overview", "12f-Glance", "12g-PositionChart", "12h-WhatsNew", "12i-V17", "13-Startup")) {
     $twPartStart = $script:StartWatch.ElapsedMilliseconds
@@ -1846,6 +1854,7 @@ foreach ($twPart in @("02-Data", "03-Theme", "04-ChartRender", "05-ChartViews", 
     if ($twPart -ne "13-Startup") {
         $twPartMs = $script:StartWatch.ElapsedMilliseconds - $twPartStart
         $script:StartupParts.Add(("{0} {1} ms" -f $twPart, $twPartMs))
+        Set-StartStep $twPart ("Baue Oberfläche ({0}) ..." -f $twPart)
         Write-WidgetLog ("Startup part {0}: {1} ms" -f $twPart, $twPartMs)
     }
 }
