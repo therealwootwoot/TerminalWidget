@@ -1774,6 +1774,58 @@ function Invoke-SmokeTest {
             foreach ($tx in $before) { $script:Transactions.Add($tx) }
         }
     } 30000
+    Invoke-SmokeStep "V13.0 day and period" {
+        $before = $script:Transactions.ToArray()
+        $wasPriv = $script:Config.PrivacyMode
+        try {
+            $mk = { param($d, $s, $t, $n, $px) [PSCustomObject]@{ Id = [Guid]::NewGuid().ToString("N"); Date = $d; Ticker = $s; Type = $t; Shares = [double]$n; Price = [double]$px; Fee = 1.0; Currency = "USD"; Realized = 0.0; Note = "smoke"; Broker = "" } }
+            $script:Transactions.Clear()
+            foreach ($tx in @((& $mk "2024-09-03" "NVDA" "Kauf" 20 108), (& $mk "2025-04-08" "MSFT" "Kauf" 5 360), (& $mk "2025-06-02" "NVDA" "Verkauf" 5 137), (& $mk "2025-09-11" "MSFT" "Dividende" 0 4.15))) { $script:Transactions.Add($tx) }
+            foreach ($priv in @($false, $true)) {
+                $script:Config.PrivacyMode = $priv
+                $script:AnaWantView = 3
+                & $probeRun { Show-AnalysisDialog -Page "Ret" } {
+                    $ac = $script:AnaCtl
+                    if ($null -eq $ac -or $null -eq $ac.PerGrid) { return "window not open" }
+                    if ($null -eq $ac.Model) { return "analysis still loading" }
+                    if (-not $ac.PerGrid.Visible -or $ac.RetGrid.Visible -or -not $ac.DateA.Visible) { return "period view not shown" }
+                    $ac.PerPreset.SelectedIndex = 1; Set-AnalysisPeriodPreset
+                    if ($ac.PerPreset.SelectedIndex -ne 1) { return "preset jumped to $($ac.PerPreset.SelectedIndex)" }
+                    if ($ac.PerGrid.Rows.Count -ne 3) { return "period rows: $($ac.PerGrid.Rows.Count) $($ac.RetNote.Text)" }
+                    $ac.Dlg.Refresh()
+                    if ($script:Config.PrivacyMode) {
+                        & $script:SmokeShot "63-period-privacy" $ac.Dlg
+                        foreach ($r in $ac.PerGrid.Rows) { foreach ($n in @("SharesStart", "SharesEnd", "Start", "Buys", "Sells", "Divs", "End", "Result")) { if ([string]$r.Cells[$n].FormattedValue -match '\d') { return "amount visible in period $n" } } }
+                    } else {
+                        & $script:SmokeShot "62-period" $ac.Dlg
+                        $script:SmokeNotes.Add("period: $($ac.FxInfo.Text)")
+                    }
+                    $ac.RetShow.SelectedIndex = 2
+                    $ac.DateB.Value = [DateTime]::new(2025, 3, 31)
+                    if ($ac.AtGrid.Rows.Count -ne 2 -or -not $ac.AtGrid.Visible -or $ac.DateA.Visible) { return "day rows: $($ac.AtGrid.Rows.Count) $($ac.RetNote.Text)" }
+                    $ac.DateB.Value = [DateTime]::new(2025, 12, 31)
+                    if ($ac.AtGrid.Rows.Count -ne 3) { return "day rows at year end: $($ac.AtGrid.Rows.Count) $($ac.RetNote.Text)" }
+                    $ac.Dlg.Refresh()
+                    if ($script:Config.PrivacyMode) {
+                        foreach ($r in $ac.AtGrid.Rows) { foreach ($n in @("Shares", "Value", "Cost", "Unreal")) { if ([string]$r.Cells[$n].FormattedValue -match '\d') { return "amount visible on day $n" } } }
+                    } else {
+                        & $script:SmokeShot "61-day" $ac.Dlg
+                        $script:SmokeNotes.Add("day: $($ac.FxInfo.Text) / $(@($ac.AtGrid.Rows | ForEach-Object { "$($_.Cells['Ticker'].Value) $($_.Cells['Shares'].Value) x $($_.Cells['Price'].Value)" }) -join '; ')")
+                        $ac.DateB.Value = [DateTime]::new(2020, 1, 2)
+                        if ($ac.AtGrid.Rows.Count -ne 0) { return "rows before the first booking" }
+                    }
+                    $ac.RetShow.SelectedIndex = 0
+                    if (-not $ac.RetGrid.Visible -or $ac.AtGrid.Visible -or $ac.DateB.Visible) { return "switch back" }
+                    return ""
+                } 6000
+            }
+        } finally {
+            $script:AnaWantView = -1
+            $script:Config.PrivacyMode = $wasPriv
+            $script:Transactions.Clear()
+            foreach ($tx in $before) { $script:Transactions.Add($tx) }
+        }
+    } 18000
     Invoke-SmokeStep "V12.0 full report" {
         $keepP = $script:Config.PrivacyMode
         try {

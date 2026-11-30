@@ -3822,3 +3822,53 @@ Describe "Booking check (12.8)" {
         Get-FindingKey $f | Should -Be $k
     }
 }
+
+Describe "Day and period (13.0)" {
+    BeforeAll {
+        $script:p130 = @{ "AAA" = @{ Dates = @("2024-12-30", "2025-06-30", "2025-12-31"); Closes = @(10.0, 12.0, 15.0); Currency = "EUR" } }
+        $script:t130 = @(
+            [PSCustomObject]@{ Date = "2024-06-03"; Ticker = "AAA"; Type = "Kauf"; Shares = 10; Price = 8; Fee = 0; Currency = "EUR" }
+            [PSCustomObject]@{ Date = "2025-03-03"; Ticker = "AAA"; Type = "Kauf"; Shares = 10; Price = 11; Fee = 1; Currency = "EUR" }
+            [PSCustomObject]@{ Date = "2025-07-01"; Ticker = "AAA"; Type = "Verkauf"; Shares = 5; Price = 13; Fee = 1; Currency = "EUR" }
+            [PSCustomObject]@{ Date = "2025-08-01"; Ticker = "AAA"; Type = "Dividende"; Shares = 0; Price = 6; Fee = 1; Currency = "EUR" }
+        )
+    }
+    It "values the holding of a past day with the close of the last trading day before it" {
+        $r = Get-HoldingsAsOf -Transactions $script:t130 -Prices $script:p130 -Date "2024-12-31"
+        @($r.Rows).Count | Should -Be 1
+        $r.Rows[0].Shares | Should -Be 10
+        $r.Rows[0].PriceDate | Should -Be "2024-12-30"
+        $r.Value | Should -Be 100
+        $r.Unreal | Should -Be 20
+    }
+    It "leaves out a symbol without a recent close and knows nothing before the first buy" {
+        $r = Get-HoldingsAsOf -Transactions $script:t130 -Prices $script:p130 -Date "2025-03-31"
+        $r.Missing -join "," | Should -Be "AAA"
+        $r.Value | Should -Be 0
+        @((Get-HoldingsAsOf -Transactions $script:t130 -Prices $script:p130 -Date "2024-01-01").Rows).Count | Should -Be 0
+    }
+    It "shows shares and price in the units of that day when a split came later" {
+        $splits = @{ "AAA" = @([PSCustomObject]@{ Date = "2025-09-01"; Ratio = 10.0 }) }
+        $r = Get-HoldingsAsOf -Transactions $script:t130 -Prices $script:p130 -Splits $splits -Date "2024-12-31"
+        $r.Rows[0].Shares | Should -Be 10
+        $r.Rows[0].Price | Should -Be 100
+        $r.Value | Should -Be 1000
+    }
+    It "adds up the result of a period from values, buys, sales and dividends" {
+        $r = Get-PeriodResult -Transactions $script:t130 -Prices $script:p130 -From "2024-12-31" -To "2025-12-31"
+        $r.Start | Should -Be 100
+        $r.Buys | Should -Be 111
+        $r.Sells | Should -Be 64
+        $r.Divs | Should -Be 5
+        $r.End | Should -Be 225
+        $r.Result | Should -Be 83
+        @($r.Rows).Count | Should -Be 1
+    }
+    It "gives the usual period presets" {
+        $t = [DateTime]::new(2026, 3, 15)
+        (Get-PeriodPreset -Index 0 -Today $t) -join " " | Should -Be "2025-12-31 2026-03-15"
+        (Get-PeriodPreset -Index 1 -Today $t) -join " " | Should -Be "2024-12-31 2025-12-31"
+        (Get-PeriodPreset -Index 2 -Today $t) -join " " | Should -Be "2025-03-15 2026-03-15"
+        (Get-PeriodPreset -Index 3 -Today $t) -join " " | Should -Be "2026-01-31 2026-02-28"
+    }
+}

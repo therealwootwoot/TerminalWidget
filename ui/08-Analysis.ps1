@@ -382,19 +382,133 @@ function Update-AnalysisReturns {
 }
 
 $script:AnaWantFx = $false
+$script:AnaWantView = -1
+$script:AnaPresetBusy = $false
 function Update-AnalysisReturnsView {
-    # v12.6: the returns page shows either the result per position or the currency effect
+    # the returns page: 0 result per position, 1 currency effect (v12.6), 2 holdings on a day, 3 period (v13.0)
     $ac = $script:AnaCtl
-    if ($null -eq $ac -or $null -eq $ac.FxGrid) { return }
-    $fx = ([int]$ac.RetShow.SelectedIndex -eq 1)
-    $ac.FxGrid.Visible = $fx
-    $ac.RetGrid.Visible = -not $fx
+    if ($null -eq $ac -or $null -eq $ac.FxGrid -or $null -eq $ac.PerGrid) { return }
+    $view = [int]$ac.RetShow.SelectedIndex
+    $ac.RetGrid.Visible = ($view -le 0)
+    $ac.FxGrid.Visible = ($view -eq 1)
+    $ac.AtGrid.Visible = ($view -eq 2)
+    $ac.PerGrid.Visible = ($view -eq 3)
+    $ac.PerPreset.Visible = ($view -eq 3)
+    $ac.DateDash.Visible = ($view -eq 3)
+    $ac.DateA.Visible = ($view -eq 3)
+    $ac.DateB.Visible = ($view -ge 2)
+    # one date: right after the view list; two dates: after the preset list
+    $ac.DateB.Left = if ($view -eq 2) { S 282 } else { S 570 }
+    $left = switch ($view) { 2 { S 402 } 3 { S 690 } default { S 284 } }
+    $ac.FxInfo.SetBounds($left, $ac.FxInfo.Top, [math]::Max((S 100), $ac.FxInfo.Parent.ClientSize.Width - $left), $ac.FxInfo.Height)
     if ($null -eq $ac.Model) { return }
-    if ($fx) { Update-AnalysisFxEffect }
-    else {
-        $ac.FxInfo.Text = ""
-        Set-ReturnsNote
+    switch ($view) {
+        1 { Update-AnalysisFxEffect }
+        2 { Update-AnalysisAsOf }
+        3 { Update-AnalysisPeriod }
+        default { $ac.FxInfo.Text = ""; Set-ReturnsNote }
     }
+}
+
+function Set-AnalysisPeriodPreset {
+    $ac = $script:AnaCtl
+    if ($null -eq $ac) { return }
+    $i = [int]$ac.PerPreset.SelectedIndex
+    if ($i -lt 0 -or $i -gt 3) { return }
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $p = Get-PeriodPreset -Index $i
+    $script:AnaPresetBusy = $true
+    try {
+        $ac.DateA.Value = [DateTime]::ParseExact($p[0], "yyyy-MM-dd", $inv)
+        $ac.DateB.Value = [DateTime]::ParseExact($p[1], "yyyy-MM-dd", $inv)
+    } finally { $script:AnaPresetBusy = $false }
+    Update-AnalysisReturnsView
+}
+
+function Get-AnalysisPriceMap {
+    $m = @{}
+    foreach ($s in @($script:AnaHist.Keys)) { $m[$s] = $script:AnaHist[$s].Hist }
+    return $m
+}
+
+function Get-AnalysisFallbackFx {
+    $fb = @{}
+    foreach ($k in $script:FxFromEur.Keys) { $fb[$k] = [double]$script:FxFromEur[$k] }
+    return $fb
+}
+
+function Add-SignedColor {
+    param($Cell, [double]$V)
+    if (-not [double]::IsNaN($V) -and [math]::Abs($V) -gt 0.004) { $Cell.Style.ForeColor = $(if ($V -ge 0) { $script:colGreen } else { $script:colRed }) }
+}
+
+function Update-AnalysisAsOf {
+    $ac = $script:AnaCtl
+    if ($null -eq $ac -or $null -eq $ac.AtGrid -or $null -eq $ac.Model) { return }
+    $base = [string]$ac.Model.Base
+    $date = $ac.DateB.Value.ToString("yyyy-MM-dd")
+    $r = Get-HoldingsAsOf -Transactions $script:Transactions.ToArray() -Prices (Get-AnalysisPriceMap) -Base $base -History (Get-FxHistoryMap) -FallbackFromEur (Get-AnalysisFallbackFx) -Splits (Get-SplitMap) -Date $date
+    $g = $ac.AtGrid
+    $g.Rows.Clear()
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $pct = { param([double]$v) if ([double]::IsNaN($v)) { "-" } else { "{0:+0.0;-0.0;0.0} %" -f $v } }
+    foreach ($x in $r.Rows) {
+        $pd = [DateTime]::ParseExact($x.PriceDate, "yyyy-MM-dd", $inv).ToString("dd.MM.yyyy")
+        $i = $g.Rows.Add($x.Ticker, ("{0:#,##0.####}" -f $x.Shares), ("{0:N2}" -f $x.Price), $x.Currency, $pd, ("{0:N2}" -f $x.Value), ("{0:N2}" -f $x.Cost), (Format-Signed $x.Unreal), (& $pct $x.Pct), ("{0:N1} %" -f $x.Weight))
+        Add-SignedColor $g.Rows[$i].Cells["Unreal"] $x.Unreal
+        Add-SignedColor $g.Rows[$i].Cells["Pct"] $x.Pct
+    }
+    if (@($r.Rows).Count -gt 0) {
+        $tp = if ($r.Cost -gt 0) { $r.Unreal / $r.Cost * 100.0 } else { [double]::NaN }
+        $i = $g.Rows.Add((Tr "Summe"), "", "", "", "", ("{0:N2}" -f $r.Value), ("{0:N2}" -f $r.Cost), (Format-Signed $r.Unreal), (& $pct $tp), "")
+        $row = $g.Rows[$i]
+        $row.DefaultCellStyle.Font = $fontBadge
+        $row.DefaultCellStyle.BackColor = $script:Pal.Input
+        Add-SignedColor $row.Cells["Unreal"] $r.Unreal
+        Add-SignedColor $row.Cells["Pct"] $tp
+        $ac.FxInfo.Text = (Tr "{0} Positionen am Abend des {1}") -f @($r.Rows).Count, $ac.DateB.Value.ToString("dd.MM.yyyy")
+    } else {
+        $ac.FxInfo.Text = Tr "An diesem Tag gab es laut Buchungen keine bewertbare Position."
+    }
+    $g.ClearSelection()
+    $note = (Tr "Beträge in {0} mit Schlusskursen und Wechselkursen dieses Tages (heute: letzter geladener Kurs). Stück und Kurs in den Einheiten von damals (vor späteren Splits). Nur Bestände aus Buchungen.") -f $base
+    if ($r.Approx) { $note = (Tr "Teilweise mit heutigem Wechselkurs gerechnet.") + " " + $note }
+    if (@($r.Missing).Count -gt 0) { $note = (Tr "Ohne Kurs, nicht in der Summe:") + " " + (@($r.Missing) -join ", ") + ". " + $note }
+    $ac.RetNote.Text = $note
+}
+
+function Update-AnalysisPeriod {
+    $ac = $script:AnaCtl
+    if ($null -eq $ac -or $null -eq $ac.PerGrid -or $null -eq $ac.Model) { return }
+    $base = [string]$ac.Model.Base
+    $g = $ac.PerGrid
+    $g.Rows.Clear()
+    $from = $ac.DateA.Value.ToString("yyyy-MM-dd")
+    $to = $ac.DateB.Value.ToString("yyyy-MM-dd")
+    if ([string]::CompareOrdinal($from, $to) -ge 0) { $ac.FxInfo.Text = Tr "Das Startdatum muss vor dem Enddatum liegen."; return }
+    $r = Get-PeriodResult -Transactions $script:Transactions.ToArray() -Prices (Get-AnalysisPriceMap) -Base $base -History (Get-FxHistoryMap) -FallbackFromEur (Get-AnalysisFallbackFx) -Splits (Get-SplitMap) -From $from -To $to
+    $pct = { param([double]$v) if ([double]::IsNaN($v)) { "-" } else { "{0:+0.0;-0.0;0.0} %" -f $v } }
+    foreach ($x in $r.Rows) {
+        $i = $g.Rows.Add($x.Ticker, ("{0:#,##0.####}" -f $x.SharesStart), ("{0:#,##0.####}" -f $x.SharesEnd), ("{0:N2}" -f $x.Start), ("{0:N2}" -f $x.Buys), ("{0:N2}" -f $x.Sells), ("{0:N2}" -f $x.Divs), ("{0:N2}" -f $x.End), (Format-Signed $x.Result), (& $pct $x.Pct))
+        Add-SignedColor $g.Rows[$i].Cells["Result"] $x.Result
+        Add-SignedColor $g.Rows[$i].Cells["Pct"] $x.Pct
+    }
+    if (@($r.Rows).Count -gt 0) {
+        $i = $g.Rows.Add((Tr "Summe"), "", "", ("{0:N2}" -f $r.Start), ("{0:N2}" -f $r.Buys), ("{0:N2}" -f $r.Sells), ("{0:N2}" -f $r.Divs), ("{0:N2}" -f $r.End), (Format-Signed $r.Result), (& $pct $r.Pct))
+        $row = $g.Rows[$i]
+        $row.DefaultCellStyle.Font = $fontBadge
+        $row.DefaultCellStyle.BackColor = $script:Pal.Input
+        Add-SignedColor $row.Cells["Result"] $r.Result
+        Add-SignedColor $row.Cells["Pct"] $r.Pct
+        $ac.FxInfo.Text = (Tr "Ergebnis im Zeitraum: {0}") -f (& $pct $r.Pct)
+    } else {
+        $ac.FxInfo.Text = Tr "In diesem Zeitraum gibt es keine bewertbare Position."
+    }
+    $g.ClearSelection()
+    $note = (Tr "Beträge in {0}. Ergebnis = Wert Ende - Wert Anfang - Käufe + Verkäufe + Dividenden; es zählt jeweils der Stand am Tagesende. G/V % bezieht sich auf Wert Anfang plus Käufe (keine zeitgewichtete Rendite, dafür: Seite Monate).") -f $base
+    if ($r.Approx) { $note = (Tr "Teilweise mit heutigem Wechselkurs gerechnet.") + " " + $note }
+    if (@($r.Missing).Count -gt 0) { $note = (Tr "Ohne Kurs, nicht in der Summe:") + " " + (@($r.Missing) -join ", ") + ". " + $note }
+    $ac.RetNote.Text = $note
 }
 
 function Set-ReturnsNote {

@@ -209,7 +209,7 @@ function Show-AnalysisDialog {
     $lblRv = New-Object System.Windows.Forms.Label
     $lblRv.SetBounds(0, (S 4), (S 66), (S 18)); $lblRv.Text = "Anzeigen:"
     $pr.Controls.Add($lblRv)
-    $cbRv = New-V8Combo $pr @((Tr "Ergebnis je Position"), (Tr "Währungseffekt")) (Tr "Ergebnis je Position") (S 70) (S 1) (S 200)
+    $cbRv = New-V8Combo $pr @((Tr "Ergebnis je Position"), (Tr "Währungseffekt"), (Tr "Stand an einem Tag"), (Tr "Zeitraum")) (Tr "Ergebnis je Position") (S 70) (S 1) (S 200)
     $cbRv.AccessibleName = Tr "Anzeigen"
     $lblFxInfo = New-Object System.Windows.Forms.Label
     $lblFxInfo.SetBounds((S 284), (S 4), (S 690), (S 18)); $lblFxInfo.Anchor = $aT -bor $aL -bor $aR; $lblFxInfo.AutoEllipsis = $true
@@ -224,6 +224,40 @@ function Show-AnalysisDialog {
             $gFx.Columns[$cd[0]].HeaderCell.Style.Alignment = [System.Windows.Forms.DataGridViewContentAlignment]::MiddleRight
         }
     }
+    # v13.0: holdings on a past day, and the result between two days
+    $cbPre = New-V8Combo $pr @((Tr "Dieses Jahr"), (Tr "Letztes Jahr"), (Tr "Letzte 12 Monate"), (Tr "Letzter Monat"), (Tr "Eigener Zeitraum")) (Tr "Dieses Jahr") (S 282) (S 1) (S 150)
+    $cbPre.AccessibleName = Tr "Zeitraum"
+    $mkDate = { param([int]$x, [string]$name)
+        $d = New-Object System.Windows.Forms.DateTimePicker
+        $d.SetBounds((S $x), (S 1), (S 108), (S 24)); $d.Format = [System.Windows.Forms.DateTimePickerFormat]::Custom; $d.CustomFormat = "dd.MM.yyyy"
+        $d.MaxDate = (Get-Date).Date; $d.AccessibleName = Tr $name; $d.Visible = $false
+        $pr.Controls.Add($d); return $d }
+    $dpA = & $mkDate 440 "Von"
+    $dpB = & $mkDate 570 "Bis"
+    $lblDash = New-V8Label $pr (Tr "bis") (S 550) (S 4) (S 20)
+    $lblDash.Visible = $false; $cbPre.Visible = $false
+    $per = Get-PeriodPreset -Index 0
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $dpA.Value = [DateTime]::ParseExact($per[0], "yyyy-MM-dd", $inv)
+    $dpB.Value = [DateTime]::ParseExact($per[1], "yyyy-MM-dd", $inv)
+    $gAt = New-V8Grid $pr 0 (S 30) (S 976) (S 490)
+    $gPer = New-V8Grid $pr 0 (S 30) (S 976) (S 490)
+    $defs = @(
+        @{ G = $gAt; Cols = @(@("Ticker", "Symbol", 80), @("Shares", "Stück", 90), @("Price", "Kurs", 90), @("Cur", "Whg", 56), @("PriceDate", "Kurs vom", 96), @("Value", "Wert", 110), @("Cost", "Einstand", 110), @("Unreal", "Gewinn / Verlust", 124), @("Pct", "G/V %", 80), @("Weight", "Anteil", 76)) },
+        @{ G = $gPer; Cols = @(@("Ticker", "Symbol", 74), @("SharesStart", "Stück Anfang", 96), @("SharesEnd", "Stück Ende", 92), @("Start", "Wert Anfang", 100), @("Buys", "Käufe", 88), @("Sells", "Verkäufe", 88), @("Divs", "Dividenden", 90), @("End", "Wert Ende", 100), @("Result", "Gewinn / Verlust", 122), @("Pct", "G/V %", 72)) })
+    foreach ($df in $defs) {
+        $df.G.Anchor = $aAll; $df.G.Visible = $false
+        foreach ($cd in $df.Cols) {
+            Add-V8Column $df.G $cd[0] $cd[1] $cd[2] -ReadOnly
+            if ($cd[0] -notin @("Ticker", "Cur")) {
+                $df.G.Columns[$cd[0]].DefaultCellStyle.Alignment = [System.Windows.Forms.DataGridViewContentAlignment]::MiddleRight
+                $df.G.Columns[$cd[0]].HeaderCell.Style.Alignment = [System.Windows.Forms.DataGridViewContentAlignment]::MiddleRight
+            }
+        }
+    }
+    $cbPre.Add_SelectionChangeCommitted({ Set-AnalysisPeriodPreset })
+    $dpA.Add_ValueChanged({ if (-not $script:AnaPresetBusy) { if ([int]$script:AnaCtl.RetShow.SelectedIndex -eq 3) { $script:AnaCtl.PerPreset.SelectedIndex = 4 }; Update-AnalysisReturnsView } })
+    $dpB.Add_ValueChanged({ if (-not $script:AnaPresetBusy) { if ([int]$script:AnaCtl.RetShow.SelectedIndex -eq 3) { $script:AnaCtl.PerPreset.SelectedIndex = 4 }; Update-AnalysisReturnsView } })
     $cbRv.Add_SelectedIndexChanged({ Update-AnalysisReturnsView })
     $lblRetNote = New-Object System.Windows.Forms.Label
     $lblRetNote.SetBounds(0, (S 526), (S 976), (S 36)); $lblRetNote.Anchor = $aB -bor $aL -bor $aR
@@ -758,6 +792,8 @@ function Show-AnalysisDialog {
     })
     $script:AnaCtl.MonGrid = $gMon; $script:AnaCtl.MonInfo = $lblMonInfo; $script:AnaCtl.MonShow = $cbMon
     $script:AnaCtl.RetShow = $cbRv; $script:AnaCtl.FxGrid = $gFx; $script:AnaCtl.FxInfo = $lblFxInfo
+    $script:AnaCtl.PerPreset = $cbPre; $script:AnaCtl.DateA = $dpA; $script:AnaCtl.DateB = $dpB; $script:AnaCtl.DateDash = $lblDash; $script:AnaCtl.AtGrid = $gAt; $script:AnaCtl.PerGrid = $gPer
+    if ($script:AnaWantView -ge 0) { $cbRv.SelectedIndex = $script:AnaWantView }
     if ($script:AnaWantFx) { $cbRv.SelectedIndex = 1; $script:AnaWantFx = $false }
     $script:AnaCtl.TrGrid = $gTr; $script:AnaCtl.TrInfo = $lblTrInfo; $script:AnaCtl.TrYear = $cbTy; $script:AnaCtl.TrSort = $cbTs
     $script:AnaCtl.StartPage = $Page
@@ -1975,6 +2011,8 @@ function Invoke-TerminalCommand {
             "FXE"    { $script:AnaWantFx = $true; Show-AnalysisDialog -Page "Ret"; $script:AnaWantFx = $false }
             "TRADES" { Show-AnalysisDialog -Page "Trades" }
             "AUDIT"  { Show-BookingCheck }
+            "STICHTAG" { $script:AnaWantView = 2; Show-AnalysisDialog -Page "Ret"; $script:AnaWantView = -1 }
+            "ZEITRAUM" { $script:AnaWantView = 3; Show-AnalysisDialog -Page "Ret"; $script:AnaWantView = -1 }
             "MONAT"  { Show-AnalysisDialog -Page "Months" }
             "IBKR"   { Show-IbkrImportDialog }
             "FULL"   {

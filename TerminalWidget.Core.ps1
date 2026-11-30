@@ -1899,6 +1899,96 @@ function Get-PortfolioLedger {
     return $out
 }
 
+function Get-HoldingsAsOf {
+    # v13.0: what was held at the end of Date, valued with that day's closes and exchange rates.
+    # Prices: symbol -> daily history (Yahoo closes, adjusted for all later splits).
+    # -> @{ Date; Rows; Missing (symbols without a usable close); Value; Cost; Unreal; Approx; Ledger }
+    param([array]$Transactions, [hashtable]$Prices = @{}, [string]$Base = "EUR", [hashtable]$History = @{},
+          [hashtable]$FallbackFromEur = @{}, [hashtable]$Splits = @{}, [string]$Date, [int]$MaxAgeDays = 10)
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $ledger = Get-PortfolioLedger -Transactions $Transactions -Base $Base -History $History -FallbackFromEur $FallbackFromEur -Splits $Splits -AsOf $Date
+    $oldest = [DateTime]::ParseExact($Date, "yyyy-MM-dd", $inv).AddDays(-$MaxAgeDays).ToString("yyyy-MM-dd")
+    $rows = New-Object System.Collections.Generic.List[object]
+    $missing = New-Object System.Collections.Generic.List[string]
+    $value = 0.0; $cost = 0.0; $approx = $false
+    foreach ($sym in @($ledger.Keys | Sort-Object)) {
+        $L = $ledger[$sym]
+        if ($L.Shares -le 0.000001) { continue }
+        $h = if ($null -ne $Prices -and $Prices.ContainsKey($sym)) { $Prices[$sym] } else { $null }
+        $priceDate = ""
+        if ($null -ne $h -and $null -ne $h.Dates -and $h.Dates.Count -gt 0) {
+            for ($i = $h.Dates.Count - 1; $i -ge 0; $i--) { if ([string]::CompareOrdinal([string]$h.Dates[$i], $Date) -le 0) { $priceDate = [string]$h.Dates[$i]; break } }
+        }
+        if (-not $priceDate -or [string]::CompareOrdinal($priceDate, $oldest) -lt 0) { $missing.Add($sym); continue }
+        $close = Get-HistoryValueOnDate -Dates $h.Dates -Values $h.Closes -Date $Date
+        # back to the share units of that day
+        $then = $close * (Get-SplitFactorAfter -Splits $Splits -Ticker $sym -Date $Date)
+        $cv = Convert-AmountOnDate -Amount ($L.Shares * $then) -From ([string]$h.Currency) -To $Base -Date $Date -History $History -FallbackFromEur $FallbackFromEur
+        if ($cv.Approx -or $L.Approx) { $approx = $true }
+        $rows.Add([PSCustomObject]@{ Ticker = $sym; Shares = $L.Shares; Price = $then; Currency = [string]$h.Currency; PriceDate = $priceDate
+            Value = $cv.Value; Cost = $L.Cost; Unreal = $cv.Value - $L.Cost
+            Pct = $(if ($L.Cost -gt 0) { ($cv.Value - $L.Cost) / $L.Cost * 100.0 } else { [double]::NaN }); Weight = 0.0 })
+        $value += $cv.Value; $cost += $L.Cost
+    }
+    foreach ($r in $rows) { if ($value -gt 0) { $r.Weight = $r.Value / $value * 100.0 } }
+    return [PSCustomObject]@{ Date = $Date; Rows = @($rows | Sort-Object -Property @{ Expression = { $_.Value }; Descending = $true }, Ticker)
+        Missing = $missing.ToArray(); Value = $value; Cost = $cost; Unreal = $value - $cost; Approx = $approx; Ledger = $ledger }
+}
+
+function Get-PeriodResult {
+    # v13.0: result between the end of From and the end of To, per symbol:
+    #   result = value at the end - value at the start - buys + sales + dividends
+    # A symbol without a close on one of the two days is left out completely (listed in Missing).
+    param([array]$Transactions, [hashtable]$Prices = @{}, [string]$Base = "EUR", [hashtable]$History = @{},
+          [hashtable]$FallbackFromEur = @{}, [hashtable]$Splits = @{}, [string]$From, [string]$To)
+    $a = Get-HoldingsAsOf -Transactions $Transactions -Prices $Prices -Base $Base -History $History -FallbackFromEur $FallbackFromEur -Splits $Splits -Date $From
+    $b = Get-HoldingsAsOf -Transactions $Transactions -Prices $Prices -Base $Base -History $History -FallbackFromEur $FallbackFromEur -Splits $Splits -Date $To
+    $skip = @(@($a.Missing) + @($b.Missing) | Sort-Object -Unique)
+    $rows = New-Object System.Collections.Generic.List[object]
+    $tot = @{ Start = 0.0; Buys = 0.0; Sells = 0.0; Divs = 0.0; End = 0.0 }
+    foreach ($sym in @($b.Ledger.Keys | Sort-Object)) {
+        if ($skip -contains $sym) { continue }
+        $L = $b.Ledger[$sym]
+        $buys = 0.0; $sells = 0.0; $divs = 0.0
+        for ($i = 0; $i -lt $L.CfDates.Count; $i++) {
+            if ([string]::CompareOrdinal([string]$L.CfDates[$i], $From) -le 0) { continue }
+            switch ([string]$L.CfKinds[$i]) {
+                "B" { $buys -= $L.CfAmounts[$i] }
+                "S" { $sells += $L.CfAmounts[$i] }
+                "D" { $divs += $L.CfAmounts[$i] }
+            }
+        }
+        $ra = @($a.Rows | Where-Object { $_.Ticker -eq $sym })
+        $rb = @($b.Rows | Where-Object { $_.Ticker -eq $sym })
+        $va = if ($ra.Count) { [double]$ra[0].Value } else { 0.0 }
+        $vb = if ($rb.Count) { [double]$rb[0].Value } else { 0.0 }
+        if ($ra.Count -eq 0 -and $rb.Count -eq 0 -and $buys -eq 0 -and $sells -eq 0 -and $divs -eq 0) { continue }
+        $res = $vb - $va - $buys + $sells + $divs
+        $rows.Add([PSCustomObject]@{ Ticker = $sym; SharesStart = $(if ($ra.Count) { [double]$ra[0].Shares } else { 0.0 }); SharesEnd = $(if ($rb.Count) { [double]$rb[0].Shares } else { 0.0 })
+            Start = $va; Buys = $buys; Sells = $sells; Divs = $divs; End = $vb; Result = $res
+            Pct = $(if (($va + $buys) -gt 0) { $res / ($va + $buys) * 100.0 } else { [double]::NaN }) })
+        $tot.Start += $va; $tot.Buys += $buys; $tot.Sells += $sells; $tot.Divs += $divs; $tot.End += $vb
+    }
+    $res = $tot.End - $tot.Start - $tot.Buys + $tot.Sells + $tot.Divs
+    return [PSCustomObject]@{ From = $From; To = $To; Rows = @($rows | Sort-Object -Property @{ Expression = { $_.Result }; Descending = $true }, Ticker)
+        Missing = $skip; Start = $tot.Start; Buys = $tot.Buys; Sells = $tot.Sells; Divs = $tot.Divs; End = $tot.End; Result = $res
+        Pct = $(if (($tot.Start + $tot.Buys) -gt 0) { $res / ($tot.Start + $tot.Buys) * 100.0 } else { [double]::NaN }); Approx = ($a.Approx -or $b.Approx) }
+}
+
+function Get-PeriodPreset {
+    # 0 this year, 1 last year, 2 last 12 months, 3 last month -> @(from, to); "from" counts from the end of that day
+    param([int]$Index, [DateTime]$Today = (Get-Date))
+    $t = $Today.Date
+    $first = New-Object DateTime($t.Year, $t.Month, 1)
+    $pair = switch ($Index) {
+        1 { @((New-Object DateTime(($t.Year - 2), 12, 31)), (New-Object DateTime(($t.Year - 1), 12, 31))) }
+        2 { @($t.AddYears(-1), $t) }
+        3 { @($first.AddMonths(-1).AddDays(-1), $first.AddDays(-1)) }
+        default { @((New-Object DateTime(($t.Year - 1), 12, 31)), $t) }
+    }
+    return @($pair[0].ToString("yyyy-MM-dd"), $pair[1].ToString("yyyy-MM-dd"))
+}
+
 function Get-UncoveredPositions {
     # Positions whose share count is not (fully) explained by bookings: they
     # cannot be part of the rebuilt history
@@ -3054,6 +3144,8 @@ function Get-TerminalFunctions {
         "RISK"   = @{ Scope = "G";  Desc = "Risiko: Drawdown, Volatilität, Sharpe, Beta, Korrelation" }
         "IBKR"   = @{ Scope = "G";  Desc = "IBKR-Import: Trades, Dividenden und Positionen per Flex-Bericht holen (nur lesen)" }
         "FXE"    = @{ Scope = "G";  Desc = "Währungseffekt: welcher Teil des Ergebnisses kommt vom Kurs, welcher vom Wechselkurs" }
+        "STICHTAG" = @{ Scope = "G";  Desc = "Depot an einem früheren Tag: Bestand, Wert und Gewinn" }
+        "ZEITRAUM" = @{ Scope = "G";  Desc = "Ergebnis zwischen zwei Tagen: Kursentwicklung, Käufe, Verkäufe, Dividenden" }
         "AUDIT"  = @{ Scope = "G";  Desc = "Buchungsprüfung: Fehler und Lücken in den Buchungen finden" }
         "TRADES" = @{ Scope = "G";  Desc = "Alle Verkäufe ausgewertet: Trefferquote, Haltedauer, Kurs seit dem Verkauf" }
         "MONAT"  = @{ Scope = "G";  Desc = "Rendite je Monat und Jahr (zeitgewichtet), Depot, Benchmark oder Abstand" }
@@ -6942,7 +7034,7 @@ function Test-Bookings {
             $k = "{0}|{1}|{2}|{3}|{4}" -f $tx.Date, $tx.Type, ([double]$tx.Shares).ToString("R", $inv), ([double]$tx.Price).ToString("R", $inv), $tx.Currency
             $id = if ([string]$tx.Note -match 'IBKR #([A-Za-z0-9,._:|-]+)') { $Matches[1] } else { "" }
             if ($seen.ContainsKey($k)) {
-                if (-not $id -or -not $seen[$k].Id -or $id -eq $seen[$k].Id) { & $add "warn" $sym $o.Date "{0} doppelt gebucht? Gleicher Tag, gleiche Stück und gleicher Kurs" @([string]$tx.Type) "Wenn es kein Teilverkauf bzw. Teilkauf war: eine Buchung löschen" }
+                if (-not $id -or -not $seen[$k].Id -or $id -eq $seen[$k].Id) { & $add "warn" $sym $o.Date "{0} doppelt gebucht? Gleicher Tag, gleiche Stückzahl und gleicher Kurs" @([string]$tx.Type) "Wenn es kein Teilverkauf bzw. Teilkauf war: eine Buchung löschen" }
             } else { $seen[$k] = @{ Id = $id } }
         }
 
