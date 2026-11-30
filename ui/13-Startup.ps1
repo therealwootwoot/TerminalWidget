@@ -1001,6 +1001,7 @@ function Invoke-SmokeTest {
     # v5.0 Stage A
     Invoke-SmokeStep "Cash account" {
         $script:Cash.Enabled = $true
+        $script:Cash.FromTrades = $true   # v15.4: off by default; the savings plan step below checks the debit
         $script:Cash.Currency = "EUR"
         $script:Cash.BaselineIds = @($script:Transactions | ForEach-Object { [string]$_.Id })
         Add-CashEntry -Kind "Start" -Amount 1000
@@ -1026,6 +1027,10 @@ function Invoke-SmokeTest {
         if ($pl.LastBooked -and $ci.Balance -ge 1500) { throw "the plan's buys did not reduce the cash ($($ci.Balance))" }
         [void]$script:SavingsPlans.Remove($pl)
         Save-SavingsPlans
+        # v15.4: without the option, trades do not change the balance
+        $script:Cash.FromTrades = $false
+        $ci2 = Get-CashInfo -Currency "EUR"
+        if ([math]::Abs($ci2.Balance - 1500) -gt 0.01) { throw "cash without trades should be 1500, is $($ci2.Balance)" }
     }
     # v5.0 Stage B
     Invoke-SmokeStep "Chart types + trades" {
