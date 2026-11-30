@@ -660,7 +660,7 @@ if (-not (Get-Command Get-LayoutNames -ErrorAction SilentlyContinue)) {
     exit 1
 }
 
-$script:AppVersion    = "12.0"
+$script:AppVersion    = "12.2"
 $script:SchemaVersion = 5
 $script:AppTitle      = "Terminal Widget v$($script:AppVersion)"
 
@@ -920,6 +920,10 @@ $defaultConfig = [PSCustomObject]@{
     ShowNewsMarkers       = $false            # v7.7: news of the ticker as marks in the chart
     TwelveDataKeyEnc      = ""                # V6: API keys (Windows DPAPI, this user only)
     FinnhubKeyEnc         = ""
+    IbkrTokenEnc          = ""                # 12.2: IBKR Flex token (Windows DPAPI, this user only)
+    IbkrQueryId           = ""                # 12.2: id of the Activity Flex Query
+    IbkrDepotId           = ""                # 12.2: the depot the import writes to
+    IbkrSymbols           = [PSCustomObject]@{} # 12.2: "SYMBOL@EXCHANGE" -> widget symbol
     ProviderCaps          = [PSCustomObject]@{} # V6: "Provider|Kind" -> works with this key (from the test)
     ProviderUsage         = [PSCustomObject]@{ Day = ""; TwelveData = 0; Finnhub = 0 }
     ChartType             = "Line"

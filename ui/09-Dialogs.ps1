@@ -1918,6 +1918,7 @@ function Invoke-TerminalCommand {
             "RISK"   { Show-AnalysisDialog -Page "Risk" }
             "HEAT"   { Show-AnalysisDialog -Page "Heat" }
             "MONAT"  { Show-AnalysisDialog -Page "Months" }
+            "IBKR"   { Show-IbkrImportDialog }
             "FULL"   {
                 $fp = switch ($arg0) { "PORT" { "Portfolio" } "PORTFOLIO" { "Portfolio" } "WATCH" { "Watchlist" } "WL" { "Watchlist" } "NEWS" { "News" } default { "" } }
                 if ($arg0 -and -not $fp) { return "FULL PORT / FULL WATCH / FULL NEWS, FULL = zurück" }

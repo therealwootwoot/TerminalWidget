@@ -1679,6 +1679,111 @@ function Invoke-SmokeTest {
             }
         } finally { $script:Config.PrivacyMode = $keepP }
     } 20000
+    Invoke-SmokeStep "V12.2 IBKR import" {
+        # sample report only: nothing is sent to IBKR
+        $fx = @'
+<FlexQueryResponse queryName="TW" type="AF"><FlexStatements count="1">
+<FlexStatement accountId="U0000001" fromDate="20260101" toDate="20261127">
+<AccountInformation accountId="U0000001" currency="EUR"/>
+<Trades>
+<Trade assetCategory="STK" symbol="MSFT" listingExchange="NASDAQ" currency="USD" fxRateToBase="0.9" tradeDate="20260302" dateTime="20260302;101500" buySell="BUY" quantity="10" tradePrice="400" ibCommission="-0.9" ibCommissionCurrency="EUR" taxes="0" tradeID="1001" levelOfDetail="EXECUTION"/>
+<Trade assetCategory="STK" symbol="MSFT" listingExchange="NASDAQ" currency="USD" tradeDate="20260302" buySell="BUY" quantity="10" tradePrice="400" levelOfDetail="ORDER"/>
+<Trade assetCategory="STK" symbol="MSFT" listingExchange="NASDAQ" currency="USD" tradeDate="20260601" buySell="SELL" quantity="-4" tradePrice="450" ibCommission="-1" ibCommissionCurrency="USD" tradeID="1002" levelOfDetail="EXECUTION"/>
+<Trade assetCategory="STK" symbol="SAP" listingExchange="IBIS" currency="EUR" tradeDate="20260401" buySell="BUY" quantity="2" tradePrice="200" ibCommission="-1.25" ibCommissionCurrency="EUR" tradeID="1003" levelOfDetail="EXECUTION"/>
+<Trade assetCategory="STK" symbol="SAP" listingExchange="IBIS" currency="EUR" tradeDate="20260401" buySell="BUY (Ca.)" quantity="2" tradePrice="200" tradeID="1004" levelOfDetail="EXECUTION"/>
+<Trade assetCategory="STK" symbol="XYZ" listingExchange="UNKNOWN" currency="EUR" tradeDate="20260302" buySell="BUY" quantity="1" tradePrice="5" tradeID="1006" levelOfDetail="EXECUTION"/>
+<Trade assetCategory="OPT" symbol="MSFT  261218C00500000" currency="USD" tradeDate="20260401" buySell="BUY" quantity="1" tradePrice="5" tradeID="1005" levelOfDetail="EXECUTION"/>
+</Trades>
+<CashTransactions>
+<CashTransaction type="Dividends" symbol="MSFT" currency="USD" settleDate="20260610" amount="5.46" transactionID="2001" levelOfDetail="DETAIL"/>
+<CashTransaction type="Withholding Tax" symbol="MSFT" currency="USD" settleDate="20260610" amount="-0.82" transactionID="2002" levelOfDetail="DETAIL"/>
+<CashTransaction type="Dividends" symbol="MSFT" currency="USD" settleDate="20260610" amount="5.46" levelOfDetail="SUMMARY"/>
+<CashTransaction type="Deposits/Withdrawals" currency="EUR" settleDate="20260201" amount="5000" transactionID="2003" levelOfDetail="DETAIL"/>
+<CashTransaction type="Broker Interest Received" currency="EUR" settleDate="20260705" amount="1.1" transactionID="2004" levelOfDetail="DETAIL"/>
+</CashTransactions>
+<OpenPositions><OpenPosition assetCategory="STK" symbol="MSFT" listingExchange="NASDAQ" position="8" costBasisMoney="3200.8" currency="USD" levelOfDetail="SUMMARY"/></OpenPositions>
+</FlexStatement></FlexStatements></FlexQueryResponse>
+'@
+        $keep = @{}
+        foreach ($k in @("Depots", "ActiveDepot", "IbkrDepotId", "IbkrSymbols", "IbkrTokenEnc", "IbkrQueryId", "PrivacyMode")) { $keep[$k] = $script:Config.$k }
+        try {
+            $script:Config.IbkrDepotId = ""; $script:Config.IbkrSymbols = [PSCustomObject]@{}; $script:Config.IbkrTokenEnc = ""; $script:Config.PrivacyMode = $false
+            & $probeRun { Show-IbkrImportDialog } {
+                $c = $script:IbkrCtl
+                if ($null -eq $c) { return "window not open" }
+                $c.Token.Text = "x"; $c.Query.Text = "123456"
+                Start-IbkrFetch
+                if ($null -ne $c.Job) { return "short token accepted" }
+                # the answers of the web service, handed in as finished requests
+                $answer = {
+                    param($body)
+                    $m = New-Object System.Net.Http.HttpResponseMessage
+                    $m.Content = New-Object System.Net.Http.StringContent($body)
+                    $src = New-Object 'System.Threading.Tasks.TaskCompletionSource[System.Net.Http.HttpResponseMessage]'
+                    $src.SetResult($m)
+                    return $src.Task
+                }
+                $c.Job = @{ Phase = "Send"; Attempt = 0; Token = "SECRET123456"; Query = "123456"; Ref = ""; Task = (& $answer "<FlexStatementResponse><Status>Success</Status><ReferenceCode>77</ReferenceCode></FlexStatementResponse>"); Cts = $null; NextAt = (Get-Date) }
+                Step-IbkrFetch
+                if ($null -eq $c.Job -or $c.Job.Phase -ne "Get" -or $c.Job.Ref -ne "77") { return "send answer: $($c.Status.Text)" }
+                $c.Job.Task = & $answer $fx
+                Step-IbkrFetch
+                if ($null -ne $c.Job -or $null -eq $c.Report) { return "report answer: $($c.Status.Text)" }
+                $src = New-Object 'System.Threading.Tasks.TaskCompletionSource[System.Net.Http.HttpResponseMessage]'
+                $src.SetException((New-Object System.Exception("failed for t=SECRET123456")))
+                $c.Job = @{ Phase = "Send"; Attempt = 0; Token = "SECRET123456"; Query = "123456"; Ref = ""; Task = $src.Task; Cts = $null; NextAt = (Get-Date) }
+                Step-IbkrFetch
+                if ($null -ne $c.Job -or $c.Status.Text -match "SECRET") { return "failed request: $($c.Status.Text)" }
+
+                if (-not (Set-IbkrReport $fx)) { return "report: $($c.Status.Text)" }
+                if ($c.Grid.Rows.Count -ne 6) { return "preview rows: $($c.Grid.Rows.Count)" }
+                if (@($c.Plan | Where-Object { $_.Use }).Count -ne 3) { return "selected without cash: $(@($c.Plan | Where-Object { $_.Use }).Count)" }
+                $c.ChkCash.Checked = $true
+                if (@($c.Plan | Where-Object { $_.Use }).Count -ne 5) { return "selected with cash: $(@($c.Plan | Where-Object { $_.Use }).Count)" }
+                $c.Dlg.Refresh()
+                & $script:SmokeShot "50-ibkr-preview" $c.Dlg
+                $mainBefore = [string]$keep.ActiveDepot
+                Invoke-IbkrImport
+                if (-not $c.Compare.Visible) { return "import: $($c.Status.Text)" }
+                $id = [string]$script:Config.IbkrDepotId
+                if (-not $id -or $id -eq $mainBefore -or [string]$script:Config.ActiveDepot -ne $id) { return "own depot: '$id'" }
+                if ($script:Transactions.Count -ne 3) { return "bookings: $($script:Transactions.Count)" }
+                if ($script:Cash.Entries.Count -ne 2) { return "cash entries: $($script:Cash.Entries.Count)" }
+                if (-not $script:Portfolio.ContainsKey("MSFT") -or [math]::Abs($script:Portfolio["MSFT"].Shares - 8) -gt 0.0001) { return "position not as at IBKR" }
+                if ($c.Compare.Rows.Count -ne 1) { return "compare rows: $($c.Compare.Rows.Count)" }
+                $c.Dlg.Refresh()
+                & $script:SmokeShot "51-ibkr-compare" $c.Dlg
+                # reload from disk: the ids survive, nothing is booked twice
+                Read-TransactionsData; Read-CashData
+                if (-not (Set-IbkrReport $fx)) { return "second load" }
+                if (@($c.Plan | Where-Object { $_.Use }).Count -ne 0) { return "second import would book again: $(@($c.Plan | Where-Object { $_.Use }).Count)" }
+                return ""
+            } 3000
+            $script:Config.PrivacyMode = $true
+            $script:Config.IbkrTokenEnc = Protect-Secret "SECRET123456"
+            & $probeRun { Show-IbkrImportDialog } {
+                $c = $script:IbkrCtl
+                if ($null -eq $c) { return "window not open" }
+                if ($c.Token.Text -ne "********") { return "stored token shown" }
+                if ((Unprotect-Secret ([string]$script:Config.IbkrTokenEnc)) -ne "SECRET123456") { return "token round trip" }
+                if (-not (Set-IbkrReport $fx)) { return "privacy load" }
+                $c.Dlg.Refresh()
+                & $script:SmokeShot "52-ibkr-privacy" $c.Dlg
+                foreach ($r in $c.Grid.Rows) { foreach ($n in @("Shares", "Price", "Fee")) { if ([string]$r.Cells[$n].FormattedValue -match '\d') { return "amount visible in $n" } } }
+                return ""
+            } 2500
+            $script:Config.PrivacyMode = $false
+            $help = Show-IbkrHelpDialog
+            try { $help.Show(); $help.Refresh(); & $script:SmokeShot "53-ibkr-guide" $help } finally { $help.Close(); $help.Dispose() }
+        } finally {
+            $made = [string]$script:Config.IbkrDepotId
+            Switch-Depot ([string]$keep.ActiveDepot)
+            if ($made) { Remove-Item -Path (Join-Path $script:DepotDir $made) -Recurse -Force -ErrorAction SilentlyContinue }
+            foreach ($k in @($keep.Keys)) { $script:Config.$k = $keep[$k] }
+            Update-DepotCombo
+            Save-Config
+        }
+    } 9000
     Invoke-SmokeStep "Design settings" { & $probeRun { Show-SettingsDialog } { & $script:SmokeShot "08-fresh-settings" ([System.Windows.Forms.Form]::ActiveForm); "" } 1200 } 2500
     Invoke-SmokeStep "V7.7 news sources + reading" -CloseAfterMs 2500 -Action {
         Apply-Layout "Standard"; Set-ActiveTab -TabName "News"; & $pump

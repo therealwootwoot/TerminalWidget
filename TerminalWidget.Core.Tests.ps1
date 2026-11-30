@@ -3576,3 +3576,130 @@ Describe "Full report (v12.0)" {
         $html | Should -Match 'class="n">-3\.00 EUR'
     }
 }
+
+Describe "IBKR Flex import (12.2)" {
+    BeforeAll {
+        $script:flexXml = @'
+<FlexQueryResponse queryName="TW" type="AF"><FlexStatements count="1">
+<FlexStatement accountId="U0000001" fromDate="20260101" toDate="20261127">
+<AccountInformation accountId="U0000001" currency="EUR"/>
+<Trades>
+<Trade assetCategory="STK" symbol="MSFT" listingExchange="NASDAQ" currency="USD" fxRateToBase="0.9" tradeDate="20260302" dateTime="20260302;101500" buySell="BUY" quantity="10" tradePrice="400" ibCommission="-0.9" ibCommissionCurrency="EUR" taxes="0" tradeID="1001" levelOfDetail="EXECUTION"/>
+<Trade assetCategory="STK" symbol="MSFT" listingExchange="NASDAQ" currency="USD" tradeDate="20260302" buySell="BUY" quantity="10" tradePrice="400" levelOfDetail="ORDER"/>
+<Trade assetCategory="STK" symbol="MSFT" listingExchange="NASDAQ" currency="USD" tradeDate="20260601" buySell="SELL" quantity="-4" tradePrice="450" ibCommission="-1" ibCommissionCurrency="USD" tradeID="1002" levelOfDetail="EXECUTION"/>
+<Trade assetCategory="STK" symbol="SAP" listingExchange="IBIS" currency="EUR" tradeDate="20260401" buySell="BUY" quantity="2" tradePrice="200" ibCommission="-1.25" ibCommissionCurrency="EUR" tradeID="1003" levelOfDetail="EXECUTION"/>
+<Trade assetCategory="STK" symbol="SAP" listingExchange="IBIS" currency="EUR" tradeDate="20260401" buySell="BUY (Ca.)" quantity="2" tradePrice="200" tradeID="1004" levelOfDetail="EXECUTION"/>
+<Trade assetCategory="OPT" symbol="MSFT  261218C00500000" currency="USD" tradeDate="20260401" buySell="BUY" quantity="1" tradePrice="5" tradeID="1005" levelOfDetail="EXECUTION"/>
+</Trades>
+<CashTransactions>
+<CashTransaction type="Dividends" symbol="MSFT" currency="USD" settleDate="20260610" amount="5.46" transactionID="2001" levelOfDetail="DETAIL"/>
+<CashTransaction type="Withholding Tax" symbol="MSFT" currency="USD" settleDate="20260610" amount="-0.82" transactionID="2002" levelOfDetail="DETAIL"/>
+<CashTransaction type="Dividends" symbol="MSFT" currency="USD" settleDate="20260610" amount="5.46" levelOfDetail="SUMMARY"/>
+<CashTransaction type="Deposits/Withdrawals" currency="EUR" settleDate="20260201" amount="5000" transactionID="2003" levelOfDetail="DETAIL"/>
+<CashTransaction type="Broker Interest Received" currency="EUR" settleDate="20260705" amount="1.1" transactionID="2004" levelOfDetail="DETAIL"/>
+</CashTransactions>
+<OpenPositions><OpenPosition assetCategory="STK" symbol="MSFT" listingExchange="NASDAQ" position="6" costBasisMoney="2400.6" currency="USD" levelOfDetail="SUMMARY"/></OpenPositions>
+</FlexStatement></FlexStatements></FlexQueryResponse>
+'@
+        $script:flex = ConvertFrom-FlexReport -Text $script:flexXml
+    }
+    It "builds URLs on the fixed IBKR host and masks the token in logs" {
+        $u = Get-FlexUrl -Step Send -Token " 123456789012 " -Reference "42"
+        $u | Should -Be "https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService/SendRequest?t=123456789012&q=42&v=3"
+        Hide-ApiKeys $u | Should -Not -Match "123456789012"
+        Get-FlexUrl -Step Get -Token "1" -Reference "7" | Should -Match "/GetStatement\?t=1&q=7&v=3$"
+    }
+    It "reads the answers of the web service" {
+        $s = Get-FlexStep -Text "<FlexStatementResponse><Status>Success</Status><ReferenceCode>123</ReferenceCode><url>https://example.org/x</url></FlexStatementResponse>" -Phase Send
+        $s.Action | Should -Be "Get"
+        $s.Reference | Should -Be "123"
+        (Get-FlexStep -Text "<FlexStatementResponse><Status>Warn</Status><ErrorCode>1019</ErrorCode></FlexStatementResponse>" -Phase Get).Action | Should -Be "Retry"
+        (Get-FlexStep -Text "<FlexStatementResponse><Status>Warn</Status><ErrorCode>1019</ErrorCode></FlexStatementResponse>" -Phase Get -Attempt 8).Action | Should -Be "Fail"
+        (Get-FlexStep -Text "<FlexStatementResponse><Status>Fail</Status><ErrorCode>1018</ErrorCode></FlexStatementResponse>" -Phase Send).Wait | Should -Be 20
+        $f = Get-FlexStep -Text "<FlexStatementResponse><Status>Fail</Status><ErrorCode>1012</ErrorCode><ErrorMessage>Token has expired.</ErrorMessage></FlexStatementResponse>" -Phase Send
+        $f.Action | Should -Be "Fail"
+        $f.Message | Should -Match "abgelaufen"
+        (Get-FlexStep -Text $script:flexXml -Phase Get).Action | Should -Be "Done"
+        (Get-FlexStep -Text "<html>maintenance" -Phase Get).Action | Should -Be "Fail"
+    }
+    It "refuses documents with a DTD" {
+        ConvertTo-FlexDocument '<!DOCTYPE x [<!ENTITY a "b">]><x>&a;</x>' | Should -BeNullOrEmpty
+        (ConvertFrom-FlexReport -Text "<other/>").Ok | Should -BeFalse
+    }
+    It "accepts only unambiguous dates" {
+        ConvertFrom-IbkrDate "20260302;101500" | Should -Be "2026-03-02"
+        ConvertFrom-IbkrDate "2026-03-02, 10:15:00" | Should -Be "2026-03-02"
+        ConvertFrom-IbkrDate "03/02/2026" | Should -Be ""
+        ConvertFrom-IbkrDate "20261340" | Should -Be ""
+    }
+    It "maps listing exchanges to Yahoo symbols" {
+        ConvertTo-IbkrSymbol "BRK B" "NYSE" | Should -Be "BRK-B"
+        ConvertTo-IbkrSymbol "SAP" "IBIS" | Should -Be "SAP.DE"
+        ConvertTo-IbkrSymbol "BP." "LSE" | Should -Be "BP.L"
+        ConvertTo-IbkrSymbol "5" "SEHK" | Should -Be "0005.HK"
+        ConvertTo-IbkrSymbol "X" "UNKNOWN" | Should -Be ""
+    }
+    It "counts one level of detail, converts the commission, applies cancellations and skips options" {
+        $script:flex.Ok | Should -BeTrue
+        @($script:flex.Trades).Count | Should -Be 3
+        $buy = $script:flex.Trades[0]
+        $buy.Type | Should -Be "Kauf"
+        $buy.Shares | Should -Be 10
+        [math]::Round($buy.Fee, 4) | Should -Be 1.0
+        $script:flex.Trades[1].Type | Should -Be "Verkauf"
+        $script:flex.Trades[1].Shares | Should -Be 4
+        @($script:flex.Trades | Where-Object { $_.Ident -eq "SAP" }).Count | Should -Be 0
+        $script:flex.Skipped["OPT"] | Should -Be 1
+    }
+    It "joins a dividend with its withholding tax and maps cash rows" {
+        $d = $script:flex.Trades[2]
+        $d.Type | Should -Be "Dividende"
+        $d.Price | Should -Be 5.46
+        $d.Fee | Should -Be 0.82
+        ($d.Ids -join ",") | Should -Be "C2001,C2002"
+        @($script:flex.Cash).Count | Should -Be 2
+        $script:flex.Cash[0].Kind | Should -Be "Einzahlung"
+        $script:flex.Cash[1].Kind | Should -Be "Zinsen"
+    }
+    It "recognises rows that were imported before" {
+        $ids = Get-IbkrKnownIds -Transactions @([PSCustomObject]@{ Note = (Get-IbkrNote $script:flex.Trades[0]) }, [PSCustomObject]@{ Note = (Get-IbkrNote $script:flex.Trades[2]) }) -CashEntries @([PSCustomObject]@{ Note = (Get-IbkrNote $script:flex.Cash[0]) })
+        $again = ConvertFrom-FlexReport -Text $script:flexXml -KnownIds $ids
+        @($again.Trades | Where-Object { -not $_.Known }).Count | Should -Be 1
+        @($again.Trades | Where-Object { $_.Type -eq "Dividende" }).Count | Should -Be 0
+        @($again.Cash | Where-Object { $_.Known }).Count | Should -Be 1
+    }
+    It "books a late tax correction as money only" {
+        $x = '<FlexQueryResponse><FlexStatements><FlexStatement accountId="U1"><CashTransactions><CashTransaction type="Withholding Tax" symbol="MSFT" currency="USD" settleDate="20260710" amount="-0.10" transactionID="9"/></CashTransactions></FlexStatement></FlexStatements></FlexQueryResponse>'
+        $r = ConvertFrom-FlexReport -Text $x
+        @($r.Trades).Count | Should -Be 0
+        $r.Cash[0].Kind | Should -Be "Gebühr"
+        $r.Cash[0].Amount | Should -Be -0.1
+    }
+    It "plans the import and keeps equal partial fills" {
+        $plan = @(Get-IbkrImportPlan -Report $script:flex)
+        @($plan | Where-Object { $_.Use }).Count | Should -Be 3
+        @($plan | Where-Object { $_.State -eq "cashoff" }).Count | Should -Be 2
+        $manual = [PSCustomObject]@{ Date = "2026-03-02"; Ticker = "MSFT"; Type = "Kauf"; Shares = 10; Price = 400; Note = "" }
+        (@(Get-IbkrImportPlan -Report $script:flex -Existing @($manual)))[0].State | Should -Be "dup"
+        $manual.Note = "IBKR #T999"
+        (@(Get-IbkrImportPlan -Report $script:flex -Existing @($manual)))[0].State | Should -Be "new"
+        @(Get-IbkrImportPlan -Report $script:flex -WithCash $true | Where-Object { $_.Use }).Count | Should -Be 5
+        (@(Get-IbkrImportPlan -Report $script:flex -Symbols @{ "MSFT@NASDAQ" = "MSF.DE" }))[0].Sym | Should -Be "MSF.DE"
+    }
+    It "compares the bookings with IBKR's positions and takes over shares and cost basis" {
+        $tx = @($script:flex.Trades | ForEach-Object { [PSCustomObject]@{ Date = $_.Date; Ticker = $_.Ident; Type = $_.Type; Shares = $_.Shares; Price = $_.Price; Fee = $_.Fee; Currency = $_.Currency } })
+        $cmp = @(Compare-IbkrPositions -Positions $script:flex.Positions -Transactions $tx -SymbolOf { param($p) ConvertTo-IbkrSymbol $p.Ident $p.Exchange })
+        $cmp.Count | Should -Be 1
+        $cmp[0].Ok | Should -BeTrue
+        $short = @(Compare-IbkrPositions -Positions $script:flex.Positions -Transactions @($tx[0]) -SymbolOf { param($p) $p.Ident })
+        $short[0].Diff | Should -Be 4
+        $t = Get-IbkrTargetPositions -Positions $script:flex.Positions
+        $t.Map["MSFT"].Shares | Should -Be 6
+        [math]::Round($t.Map["MSFT"].AvgPrice, 4) | Should -Be 400.1
+        (Get-IbkrTargetPositions -Positions @([PSCustomObject]@{ Ident = "A"; Exchange = "NYSE"; Shares = -1; CostBasis = -5; Currency = "USD" })).Skipped.Count | Should -Be 1
+    }
+    It "keeps the IBKR access out of the diagnostics" {
+        $c = Get-DiagnosticConfig ([PSCustomObject]@{ IbkrTokenEnc = "abc"; IbkrQueryId = "123456"; Currency = "EUR" })
+        ($c | ConvertTo-Json) | Should -Not -Match "abc|123456"
+    }
+}
