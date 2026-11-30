@@ -1515,3 +1515,5 @@ function Show-BookingCheck {
     }
 }
 [void](Add-BarItem $mbPort "Buchungsprüfung (AUDIT) ..." { Show-BookingCheck })
+[void](Add-BarItem $mbPort "Stand an einem Tag ..." { [void](Invoke-TerminalCommand "STICHTAG") })
+[void](Add-BarItem $mbPort "Ergebnis in einem Zeitraum ..." { [void](Invoke-TerminalCommand "ZEITRAUM") })
