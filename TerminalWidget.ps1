@@ -660,7 +660,7 @@ if (-not (Get-Command Get-LayoutNames -ErrorAction SilentlyContinue)) {
     exit 1
 }
 
-$script:AppVersion    = "14.2"
+$script:AppVersion    = "14.6"
 $script:SchemaVersion = 5
 $script:AppTitle      = "Terminal Widget v$($script:AppVersion)"
 
@@ -1004,6 +1004,8 @@ $defaultConfig = [PSCustomObject]@{
     DashBlocks            = @()               # dashboard blocks in the user's order (empty = all)
     DashSpans             = @()               # own block widths, "Id:twelfths"
     DashPeriod            = "YTD"             # period of the contribution block
+    DashViews             = @()               # own saved dashboard views
+    DashCompare           = $true             # period tiles compare with the benchmark
     DashMaximized         = $true             # the dashboard opens full screen
     PosView               = "Chart"           # position window: Chart or Tables
     PosChartRange         = "1Y"

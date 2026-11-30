@@ -5850,7 +5850,7 @@ function Get-PortableSettingKeys {
         "UiStyle", "RowDensity", "TapeSpeed", "ZebraRows", "UseIcons", "ShowStatusBar", "PortSimOpen", "WatchDetail", "ShowToasts", "PerMonitorDpi", "DayChangePill", "Animations", "FollowHighContrast",
         "ShowTrayNotifications", "NotifyMarketOpen", "NotifyEarnings", "QuietFrom", "QuietTo",
         "Layout", "Opacity", "TerminalShowWatch", "TerminalShowPortfolio", "TerminalChartPct", "CompactShow",
-        "UpDownScheme", "UpColor", "DownColor", "ShowArrows", "PriceFlash", "TrayFollowsDepot", "TrayClickGlance", "LiveTitle", "GlanceSections", "GlanceRows", "AlertListStyle", "AnaHidden", "DashBlocks", "DashSpans", "DashPeriod", "PosView", "PosChartRange", "PosChartAvg", "PosChartMarks", "SnapToEdges",
+        "UpDownScheme", "UpColor", "DownColor", "ShowArrows", "PriceFlash", "TrayFollowsDepot", "TrayClickGlance", "LiveTitle", "GlanceSections", "GlanceRows", "AlertListStyle", "AnaHidden", "DashBlocks", "DashSpans", "DashPeriod", "DashViews", "DashCompare", "PosView", "PosChartRange", "PosChartAvg", "PosChartMarks", "SnapToEdges",
         "GlobalHotkey", "MonoFont", "FontScale", "AlignNumbersRight", "RoundCorners",
         "NewsRefreshMinutes", "NewsMoveThreshold", "NewsKeywords", "NewsKeywordWatch", "NewsMuted",
         "TooltipMode", "TooltipDelayMs", "HoverCards",
@@ -8735,4 +8735,67 @@ function Get-DateIndex {
         if ([string]::CompareOrdinal($Dates[$mid], $Date) -le 0) { $res = $mid; $lo = $mid + 1 } else { $hi = $mid - 1 }
     }
     return $res
+}
+
+# ---- 14.4 / 14.6: comparison per period, records, saved dashboard views ----
+function Get-TwrBetween {
+    # time-weighted return in percent from the end of From to the end of To; NaN = no data
+    param([string[]]$Dates, [double[]]$Value, [double[]]$Invested, [double[]]$Dividends = $null, [string]$From, [string]$To)
+    $f = 1.0; $days = 0
+    if ($null -eq $Dates -or $null -eq $Value) { return [double]::NaN }
+    for ($i = 1; $i -lt $Value.Count; $i++) {
+        $d = [string]$Dates[$i]
+        if ([string]::CompareOrdinal($d, $From) -le 0 -or [string]::CompareOrdinal($d, $To) -gt 0) { continue }
+        $v0 = [double]$Value[$i - 1]
+        if ($v0 -le 0 -or [double]::IsNaN($v0) -or [double]::IsNaN([double]$Value[$i])) { continue }
+        $dI = if ($null -ne $Invested) { [double]$Invested[$i] - [double]$Invested[$i - 1] } else { 0.0 }
+        $dD = if ($null -ne $Dividends) { [double]$Dividends[$i] - [double]$Dividends[$i - 1] } else { 0.0 }
+        $f *= ([double]$Value[$i] + $dD - $dI) / $v0
+        $days++
+    }
+    if ($days -eq 0) { return [double]::NaN }
+    return ($f - 1.0) * 100.0
+}
+
+function Get-ReturnRecords {
+    # best and worst day / month, share of days up, and the running streak
+    param([string[]]$Dates, [double[]]$Value, [double[]]$Invested, [double[]]$Dividends = $null)
+    if ($null -eq $Dates -or $null -eq $Value -or $Value.Count -lt 2) { return $null }
+    $best = $null; $worst = $null; $up = 0; $n = 0; $streak = 0
+    for ($i = 1; $i -lt $Value.Count; $i++) {
+        $v0 = [double]$Value[$i - 1]
+        if ($v0 -le 0 -or [double]::IsNaN($v0) -or [double]::IsNaN([double]$Value[$i])) { continue }
+        $dI = if ($null -ne $Invested) { [double]$Invested[$i] - [double]$Invested[$i - 1] } else { 0.0 }
+        $dD = if ($null -ne $Dividends) { [double]$Dividends[$i] - [double]$Dividends[$i - 1] } else { 0.0 }
+        $pct = ((([double]$Value[$i] + $dD - $dI) / $v0) - 1.0) * 100.0
+        # weekends and holidays without any change are no trading days
+        if ([math]::Abs($pct) -lt 0.00001) { continue }
+        $n++
+        if ($pct -gt 0) { $up++; $streak = if ($streak -gt 0) { $streak + 1 } else { 1 } }
+        else { $streak = if ($streak -lt 0) { $streak - 1 } else { -1 } }
+        if ($null -eq $best -or $pct -gt $best.Pct) { $best = [PSCustomObject]@{ Date = [string]$Dates[$i]; Pct = $pct } }
+        if ($null -eq $worst -or $pct -lt $worst.Pct) { $worst = [PSCustomObject]@{ Date = [string]$Dates[$i]; Pct = $pct } }
+    }
+    if ($n -eq 0) { return $null }
+    $months = @(Get-MonthlyReturns -Dates $Dates -Value $Value -Invested $Invested -Dividends $Dividends | Sort-Object Pct)
+    return [PSCustomObject]@{ Days = $n; UpShare = $up / $n * 100.0; Streak = $streak; BestDay = $best; WorstDay = $worst
+        BestMonth = $(if ($months.Count) { $months[$months.Count - 1] } else { $null }); WorstMonth = $(if ($months.Count) { $months[0] } else { $null }) }
+}
+
+function Get-DashPresets {
+    return @(
+        [PSCustomObject]@{ Name = "Kompakt"; Blocks = @("Value", "Periods", "Positions", "Alerts", "Dates"); Spans = @("Positions:12", "Alerts:6", "Dates:6") }
+        [PSCustomObject]@{ Name = "Anleger"; Blocks = @("Value", "Periods", "Months", "Movers", "Allocation", "Risk", "Income", "Records"); Spans = @("Allocation:4") }
+        [PSCustomObject]@{ Name = "Alles"; Blocks = @(); Spans = @() }
+    )
+}
+
+function Set-SavedView {
+    # add or replace a named dashboard view; empty name = no change
+    param($Views, [string]$Name, [string[]]$Blocks, [string[]]$Spans)
+    $n = ([string]$Name).Trim()
+    if (-not $n) { return @($Views) }
+    $keep = @(@($Views) | Where-Object { $null -ne $_ -and [string]$_.Name -and [string]$_.Name -ne $n })
+    $keep += [PSCustomObject]@{ Name = $n; Blocks = @($Blocks); Spans = @($Spans) }
+    return @($keep)
 }

@@ -3979,3 +3979,25 @@ Describe "Position chart (13.8)" {
         Get-RangeStartIndex -Dates $d -Months 0 | Should -Be 0
     }
 }
+
+Describe "Comparison, records and views (14.4)" {
+    It "measures the time-weighted return of a window without counting purchases" {
+        $d = [string[]]@("2026-01-01", "2026-01-02", "2026-01-03")
+        [math]::Round((Get-TwrBetween -Dates $d -Value 100, 210, 231 -Invested 100, 200, 200 -From "2026-01-01" -To "2026-01-03"), 4) | Should -Be 21
+        [double]::IsNaN((Get-TwrBetween -Dates $d -Value 100, 210, 231 -Invested 100, 200, 200 -From "2026-01-03" -To "2026-01-04")) | Should -Be $true
+    }
+    It "finds best and worst day and the running streak, ignoring flat days" {
+        $d = [string[]]@("2026-01-01", "2026-01-02", "2026-01-03", "2026-01-04", "2026-01-05")
+        $r = Get-ReturnRecords -Dates $d -Value 100, 90, 90, 99, 108.9 -Invested 100, 100, 100, 100, 100
+        $r.Days | Should -Be 3
+        $r.Streak | Should -Be 2
+        $r.WorstDay.Date | Should -Be "2026-01-02"
+    }
+    It "saves and replaces own views" {
+        $v = Set-SavedView -Views @() -Name "A" -Blocks @("Value") -Spans @()
+        $v = Set-SavedView -Views $v -Name "A" -Blocks @("Risk") -Spans @()
+        @($v).Count | Should -Be 1
+        @($v)[0].Blocks[0] | Should -Be "Risk"
+        @(Set-SavedView -Views $v -Name " " -Blocks @() -Spans @()).Count | Should -Be 1
+    }
+}

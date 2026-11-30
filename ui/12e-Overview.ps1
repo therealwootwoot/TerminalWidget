@@ -288,14 +288,14 @@ function Write-OvNews {
 }
 
 # ---- 13.6: dashboard blocks ----
-function Get-DashChoices { return @("Value", "Periods", "Positions", "Allocation", "Months", "Movers", "Watch", "Alerts", "Dates", "Income", "Risk", "Health", "News") }
+function Get-DashChoices { return @("Value", "Periods", "Positions", "Allocation", "Months", "Movers", "Watch", "Alerts", "Dates", "Income", "Risk", "Records", "Health", "News") }
 
 function Get-DashBlockInfo {
     # name, default width (twelfths), minimum height, share of spare height
     param([string]$Id)
     switch ($Id) {
         "Value"      { return @{ Name = "Depotwert"; Span = 12; MinH = 164; Grow = 0.0 } }
-        "Periods"    { return @{ Name = "Ergebnis nach Zeitraum"; Span = 12; MinH = 96; Grow = 0.0 } }
+        "Periods"    { return @{ Name = "Ergebnis nach Zeitraum"; Span = 12; MinH = 116; Grow = 0.0 } }
         "Positions"  { return @{ Name = "Depot heute"; Span = 7; MinH = 250; Grow = 1.0 } }
         "Allocation" { return @{ Name = "Aufteilung"; Span = 5; MinH = 220; Grow = 1.0 } }
         "Months"     { return @{ Name = "Rendite je Monat"; Span = 7; MinH = 200; Grow = 0.5 } }
@@ -305,6 +305,7 @@ function Get-DashBlockInfo {
         "Dates"      { return @{ Name = "Nächste Termine"; Span = 4; MinH = 190; Grow = 0.7 } }
         "Income"     { return @{ Name = "Gebuchte Dividenden"; Span = 4; MinH = 170; Grow = 0.2 } }
         "Risk"       { return @{ Name = "Risiko auf einen Blick"; Span = 4; MinH = 170; Grow = 0.2 } }
+        "Records"    { return @{ Name = "Rekorde"; Span = 4; MinH = 190; Grow = 0.2 } }
         "Health"     { return @{ Name = "Datenzustand"; Span = 4; MinH = 170; Grow = 0.2 } }
         "News"       { return @{ Name = "Neueste Meldungen"; Span = 12; MinH = 200; Grow = 0.5 } }
     }
@@ -324,7 +325,8 @@ function Start-DashHistoryLoad {
     $p1 = ([DateTimeOffset]$fromD).ToUnixTimeSeconds()
     $p2 = ([DateTimeOffset]((Get-Date).AddDays(1))).ToUnixTimeSeconds()
     $urls = @{}
-    foreach ($s in @(Get-AnalysisSymbols)) {
+    $bsym = [string]$script:Config.AnalysisBenchmark
+    foreach ($s in @(@(Get-AnalysisSymbols) + @($bsym) | Where-Object { $_ } | Select-Object -Unique)) {
         $h = $script:AnaHist[$s]
         if ($null -ne $h -and ((Get-Date) - $h.At).TotalMinutes -lt 30 -and [string]::CompareOrdinal([string]$h.From, $from) -le 0) { continue }
         $urls[$s] = "https://query1.finance.yahoo.com/v8/finance/chart/{0}?interval=1d&period1={1}&period2={2}&events=div%7Csplit" -f [Uri]::EscapeDataString($s), $p1, $p2
@@ -360,7 +362,7 @@ function Start-DashHistoryLoad {
 function Update-DashDeep {
     # everything that needs the price history; computed once, not on every repaint
     if ($null -eq $script:Ov) { return }
-    $deep = @{ Periods = @{}; Months = @(); Drawdown = $null; Dividends = $null; Findings = $null }
+    $deep = @{ Periods = @{}; Compare = @{}; Records = $null; Bench = [string]$script:Config.AnalysisBenchmark; Months = @(); Drawdown = $null; Dividends = $null; Findings = $null }
     $txs = $script:Transactions.ToArray()
     if ($txs.Count -gt 0) {
         try {
@@ -371,12 +373,31 @@ function Update-DashDeep {
             $deep.Dividends = Get-DividendSums -Ledger $ledger
             $deep.Base = $base
             if ($prices.Count -gt 0) {
+                # the benchmark must not count as a holding
+                $own = @{}; foreach ($k in $prices.Keys) { if ($k -ne $deep.Bench -or $script:Portfolio.ContainsKey($k)) { $own[$k] = $prices[$k] } }
+                $prices = $own
                 foreach ($rg in @(Get-DashRanges)) {
                     $deep.Periods[$rg.Id] = Get-PeriodResult -Transactions $txs -Prices $prices -Base $base -History $fx -FallbackFromEur $fb -Splits $splits -From $rg.From -To $rg.To
                 }
                 $series = Get-PortfolioValueSeries -Transactions $txs -Prices $prices -Base $base -History $fx -FallbackFromEur $fb
                 if ($null -ne $series) {
                     $deep.Months = @(Get-MonthlyReturns -Dates $series.Dates -Value $series.Value -Invested $series.Invested -Dividends $series.Dividends | Select-Object -Last 12)
+                    $bh = if ($deep.Bench -and $null -ne $script:AnaHist[$deep.Bench]) { $script:AnaHist[$deep.Bench].Hist } else { $null }
+                    foreach ($rg in @(Get-DashRanges)) {
+                        $mine = Get-TwrBetween -Dates $series.Dates -Value $series.Value -Invested $series.Invested -Dividends $series.Dividends -From $rg.From -To $rg.To
+                        $idx = [double]::NaN
+                        if ($null -ne $bh) {
+                            $i0 = Get-DateIndex -Dates ([string[]]$bh.Dates) -Date $rg.From
+                            $i1 = Get-DateIndex -Dates ([string[]]$bh.Dates) -Date $rg.To
+                            if ($i0 -ge 0 -and $i1 -gt $i0) {
+                                $v0 = (Convert-AmountOnDate -Amount ([double]$bh.Closes[$i0]) -From ([string]$bh.Currency) -To $base -Date $rg.From -History $fx -FallbackFromEur $fb).Value
+                                $v1 = (Convert-AmountOnDate -Amount ([double]$bh.Closes[$i1]) -From ([string]$bh.Currency) -To $base -Date $rg.To -History $fx -FallbackFromEur $fb).Value
+                                if ($v0 -gt 0) { $idx = ($v1 / $v0 - 1.0) * 100.0 }
+                            }
+                        }
+                        $deep.Compare[$rg.Id] = @{ Mine = $mine; Index = $idx }
+                    }
+                    $deep.Records = Get-ReturnRecords -Dates $series.Dates -Value $series.Value -Invested $series.Invested -Dividends $series.Dividends
                     $deep.Drawdown = Get-DrawdownStats -Dates $series.Dates -Value $series.Value -Invested $series.Invested -Dividends $series.Dividends
                 }
             }
@@ -416,6 +437,11 @@ function Write-DashPeriods {
         $amt = Protect-Amount -Text ("{0:+#,##0;-#,##0;0} {1}" -f $res.Result, $deep.Base) -On $priv
         if (@($res.Missing).Count -gt 0) { $amt += "  *" }
         Write-OvText $G $amt $fontUi $p.Text ($x + (S 14)) ($R.Y + (S 62)) ($w - (S 28)) (S 20)
+        $cmp = $deep.Compare[$rg.Id]
+        if ([bool]$script:Config.DashCompare -and $null -ne $cmp -and -not [double]::IsNaN($cmp.Mine) -and -not [double]::IsNaN($cmp.Index)) {
+            $txt = (Tr "zeitgew. {0:+0.0;-0.0;0.0}% · Index {1:+0.0;-0.0;0.0}%") -f $cmp.Mine, $cmp.Index
+            Write-OvText $G $txt $fontUi $(if ($cmp.Mine -ge $cmp.Index) { $colGreen } else { $colRed }) ($x + (S 14)) ($R.Y + (S 84)) ($w - (S 22)) (S 18)
+        }
     }
 }
 
@@ -559,6 +585,30 @@ function Write-DashRisk {
     Write-DashLines $G $R $rows
 }
 
+function Write-DashRecords {
+    param($G, [System.Drawing.Rectangle]$R, $D)
+    $p = $script:Pal; $deep = $script:Ov.Deep
+    Write-OvCard $G $R (Tr "Rekorde")
+    $r = if ($null -ne $deep) { $deep.Records } else { $null }
+    if ($null -eq $r) { Write-OvText $G (Get-DashWaitText) $fontUi $p.Muted $R.X $R.Y $R.Width $R.Height "Center"; return }
+    $day = { param($x) "{0}  {1:+0.0;-0.0;0.0}%" -f (Format-IsoDateDe $x.Date), $x.Pct }
+    $mon = { param($x) "{0:00}.{1}  {2:+0.0;-0.0;0.0}%" -f $x.Month, $x.Year, $x.Pct }
+    $rows = @(
+        , @((Tr "Bester Tag"), (& $day $r.BestDay), $colGreen)
+        , @((Tr "Schwächster Tag"), (& $day $r.WorstDay), $colRed)
+    )
+    if ($null -ne $r.BestMonth) { $rows += , @((Tr "Bester Monat"), (& $mon $r.BestMonth), $colGreen); $rows += , @((Tr "Schwächster Monat"), (& $mon $r.WorstMonth), $colRed) }
+    $rows += , @((Tr "Tage im Plus"), ("{0:N0}%" -f $r.UpShare), $null)
+    $rows += , @((Tr "Aktuelle Serie"), ((Tr $(if ($r.Streak -ge 0) { "{0} Tage im Plus" } else { "{0} Tage im Minus" })) -f [math]::Abs($r.Streak)), $(if ($r.Streak -ge 0) { $colGreen } else { $colRed }))
+    Write-DashLines $G $R $rows
+}
+
+function Set-DashView {
+    param($View)
+    $script:Config.DashSpans = @($View.Spans | Where-Object { $_ })
+    Set-DashBlocks @($View.Blocks | Where-Object { $_ })
+}
+
 function Write-DashHealth {
     param($G, [System.Drawing.Rectangle]$R, $D)
     $p = $script:Pal; $deep = $script:Ov.Deep
@@ -604,6 +654,7 @@ function Write-Overview {
             "Dates"      { Write-OvDates $G $rect $d }
             "Income"     { Write-DashIncome $G $rect $d }
             "Risk"       { Write-DashRisk $G $rect $d }
+            "Records"    { Write-DashRecords $G $rect $d }
             "Health"     { Write-DashHealth $G $rect $d }
             "News"       { Write-OvNews $G $rect $d }
         }
@@ -665,6 +716,23 @@ function New-DashMenu {
     foreach ($b in @(Get-DashChoices)) {
         [void](& $add $blocks.DropDownItems (Tr (Get-DashBlockInfo $b).Name) $b { param($sender, $e) Set-DashBlocks (Switch-SectionItem -List (Get-DashBlocks) -Name ([string]$sender.Tag) -Choices (Get-DashChoices)) } ($shown -contains $b))
     }
+    $views = & $add $menu.Items (Tr "Ansichten") $null $null
+    foreach ($v in @(Get-DashPresets)) { [void](& $add $views.DropDownItems (Tr $v.Name) $v { param($sender, $e) Set-DashView $sender.Tag }) }
+    $own = @($script:Config.DashViews | Where-Object { $null -ne $_ -and $_.Name })
+    if ($own.Count -gt 0) {
+        [void]$views.DropDownItems.Add("-")
+        foreach ($v in $own) { [void](& $add $views.DropDownItems ([string]$v.Name) $v { param($sender, $e) Set-DashView $sender.Tag }) }
+    }
+    [void]$views.DropDownItems.Add("-")
+    [void](& $add $views.DropDownItems (Tr "Aktuelle Ansicht speichern ...") $null {
+        $name = Read-TextInput -Title (Tr "Ansicht speichern") -Prompt (Tr "Name der Ansicht")
+        if ($name) { $script:Config.DashViews = @(Set-SavedView -Views $script:Config.DashViews -Name $name -Blocks @(Get-DashBlocks) -Spans @($script:Config.DashSpans)); Save-Config }
+    })
+    if ($own.Count -gt 0) {
+        $del = & $add $views.DropDownItems (Tr "Eigene Ansicht löschen") $null $null
+        foreach ($v in $own) { [void](& $add $del.DropDownItems ([string]$v.Name) ([string]$v.Name) { param($sender, $e) $script:Config.DashViews = @($script:Config.DashViews | Where-Object { [string]$_.Name -ne [string]$sender.Tag }); Save-Config }) }
+    }
+    [void](& $add $menu.Items (Tr "Vergleich mit dem Index zeigen") $null { $script:Config.DashCompare = -not [bool]$script:Config.DashCompare; Save-Config; $script:Ov.Canvas.Invalidate() } ([bool]$script:Config.DashCompare))
     [void](& $add $menu.Items (Tr "Standard wiederherstellen") $null { $script:Config.DashSpans = @(); Set-DashBlocks @() })
     return $menu
 }
@@ -738,7 +806,7 @@ function Show-OverviewDialog {
     }
     $cv.Add_Paint({ param($sender, $e) try { Write-Overview -G $e.Graphics -W $sender.ClientSize.Width -H $sender.ClientSize.Height } catch { Write-WidgetLog "Overview: $($_.Exception.Message)" "WARN" } })
     $scroll.Add_Resize({ Update-DashSize })
-    $dlg.Add_Shown({ Update-DashSize; Update-DashDeep; Start-DashHistoryLoad; $script:Ov.Canvas.Invalidate() })
+    $dlg.Add_Shown({ param($sender, $e) $sender.ActiveControl = $null; Update-DashSize; Update-DashDeep; Start-DashHistoryLoad; $script:Ov.Canvas.Invalidate() })
     $cv.Add_MouseMove({
         param($sender, $e)
         $ov = $script:Ov
