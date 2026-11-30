@@ -1764,6 +1764,7 @@ function Show-AnalysisPage {
     $ac.Page = $Page
     $script:Config.AnalysisLastPage = $Page
     foreach ($k in $ac.Pages.Keys) { $ac.Pages[$k].Visible = ($k -eq $Page) }
+    if ($null -ne $ac.FitTabs) { & $ac.FitTabs }
     if ($Page -eq "Heat") { Update-AnalysisHeat }
     if ($Page -eq "Bench") { Update-AnalysisBench }
     if ($Page -eq "Income") { Update-AnalysisIncome }

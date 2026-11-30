@@ -1507,7 +1507,12 @@ function Invoke-SmokeTest {
                 if (@($ac.Kpi).Count -ne 10) { return "standard tiles: $(@($ac.Kpi).Count)" }
                 $pg = $ac.Pages["Perf"]; $free = $ac.Dlg.ClientSize.Width - $pg.Right
                 if ($free -ne (S 12) -or ($ac.Dlg.ClientSize.Height - $pg.Bottom) -ne (S 12)) { return "analysis page does not fill the window: right $free, bottom $($ac.Dlg.ClientSize.Height - $pg.Bottom)" }
-                if ($ac.Reload.Right -ne $ac.ExportBtn.Right -and [math]::Abs($ac.Dlg.ClientSize.Width - $ac.Reload.Right - (S 12)) -gt 2) { return "reload button not at the right edge: $($ac.Reload.Bounds)" }
+                if ($ac.Reload.Right -ge $ac.ExportBtn.Left -or $ac.Status.Right -gt $ac.BaseLabel.Left) { return "header row overlaps: $($ac.Reload.Bounds) $($ac.Status.Bounds)" }
+                $low = (@($ac.PageButtons.Values | ForEach-Object { $_.Bottom }) | Measure-Object -Maximum).Maximum
+                if ($low -gt $ac.Dlg.ClientSize.Height) { return "sidebar does not fit: $low of $($ac.Dlg.ClientSize.Height)" }
+                Set-AnalysisPageHidden -Page "Heat" -Hidden $true
+                if ($ac.PageButtons["Heat"].Visible) { return "hidden page still listed" }
+                $script:Config.AnaHidden = @(); & $ac.FitTabs
                 $ac.Dlg.Refresh()
                 & $script:SmokeShot "33-analysis-tiles" $ac.Dlg
                 $twoRows = $ac.KpiPanel.Height; $chartH = $ac.Chart.Height

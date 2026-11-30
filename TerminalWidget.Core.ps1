@@ -5850,7 +5850,7 @@ function Get-PortableSettingKeys {
         "UiStyle", "RowDensity", "TapeSpeed", "ZebraRows", "UseIcons", "ShowStatusBar", "PortSimOpen", "WatchDetail", "ShowToasts", "PerMonitorDpi", "DayChangePill", "Animations", "FollowHighContrast",
         "ShowTrayNotifications", "NotifyMarketOpen", "NotifyEarnings", "QuietFrom", "QuietTo",
         "Layout", "Opacity", "TerminalShowWatch", "TerminalShowPortfolio", "TerminalChartPct", "CompactShow",
-        "UpDownScheme", "UpColor", "DownColor", "ShowArrows", "PriceFlash", "TrayFollowsDepot", "TrayClickGlance", "LiveTitle", "GlanceSections", "GlanceRows", "DashBlocks", "DashSpans", "DashPeriod", "PosView", "PosChartRange", "PosChartAvg", "PosChartMarks", "SnapToEdges",
+        "UpDownScheme", "UpColor", "DownColor", "ShowArrows", "PriceFlash", "TrayFollowsDepot", "TrayClickGlance", "LiveTitle", "GlanceSections", "GlanceRows", "AnaHidden", "DashBlocks", "DashSpans", "DashPeriod", "PosView", "PosChartRange", "PosChartAvg", "PosChartMarks", "SnapToEdges",
         "GlobalHotkey", "MonoFont", "FontScale", "AlignNumbersRight", "RoundCorners",
         "NewsRefreshMinutes", "NewsMoveThreshold", "NewsKeywords", "NewsKeywordWatch", "NewsMuted",
         "TooltipMode", "TooltipDelayMs", "HoverCards",

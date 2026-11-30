@@ -660,7 +660,7 @@ if (-not (Get-Command Get-LayoutNames -ErrorAction SilentlyContinue)) {
     exit 1
 }
 
-$script:AppVersion    = "13.8"
+$script:AppVersion    = "14.0"
 $script:SchemaVersion = 5
 $script:AppTitle      = "Terminal Widget v$($script:AppVersion)"
 
@@ -1045,6 +1045,7 @@ $defaultConfig = [PSCustomObject]@{
     TerminalSplitPct      = 50                # v5.0: watchlist share when side by side
     TerminalFull          = ""                # v5.0: list shown as a full page (restored at start)
     ReopenAnalysis        = ""                # v5.0: Analyse page that was open when the widget closed
+    AnaHidden             = @()               # analysis pages hidden from the sidebar
     AnalysisLastPage      = "Perf"
     WatchGroups           = @()               # v5.0: @{ Name; Symbols }
     WatchGroup            = ""                # shown group, "" = all
