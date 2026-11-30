@@ -660,7 +660,7 @@ if (-not (Get-Command Get-LayoutNames -ErrorAction SilentlyContinue)) {
     exit 1
 }
 
-$script:AppVersion    = "15.1"
+$script:AppVersion    = "15.6"
 $script:SchemaVersion = 5
 $script:AppTitle      = "Terminal Widget v$($script:AppVersion)"
 
@@ -1005,6 +1005,9 @@ $defaultConfig = [PSCustomObject]@{
     DashBlocks            = @()               # dashboard blocks in the user's order (empty = all)
     DashSpans             = @()               # own block widths, "Id:twelfths"
     DashPeriod            = "YTD"             # period of the contribution block
+    DashHeroRange         = "5D"              # v15.6: range of the hero chart (5D, 1M, 3M, YTD, 1Y, MAX)
+    DashAllocDim          = "Position"        # v15.6: allocation block by Position, Currency, Sector, Country, Broker
+    DiscountSeparate      = $false            # v15.2: employee discount shown apart (true) or inside the result
     DashViews             = @()               # own saved dashboard views
     DashCompare           = $true             # period tiles compare with the benchmark
     DashMaximized         = $true             # the dashboard opens full screen
@@ -1340,9 +1343,11 @@ Read-TransactionsData
 # ------------------------------------------------------------------------------
 function Read-CashData {
     $raw = Load-JsonState -Path $script:CashPath -DefaultValue $null
-    $c = [PSCustomObject]@{ Enabled = $false; Currency = [string]$script:Config.Currency; BaselineIds = @(); Entries = (New-Object System.Collections.Generic.List[object]) }
+    # v15.4: FromTrades = buys, sells and dividends change the balance (off: only deposits, withdrawals, interest, fees)
+    $c = [PSCustomObject]@{ Enabled = $false; Currency = [string]$script:Config.Currency; BaselineIds = @(); Entries = (New-Object System.Collections.Generic.List[object]); FromTrades = $false }
     if ($null -ne $raw) {
         if ($null -ne $raw.Enabled) { $c.Enabled = [bool]$raw.Enabled }
+        if ($null -ne $raw.PSObject.Properties["FromTrades"]) { $c.FromTrades = [bool]$raw.FromTrades }
         if ($raw.Currency) { $c.Currency = ([string]$raw.Currency).ToUpper() }
         $c.BaselineIds = @(@($raw.BaselineIds) | Where-Object { $_ } | ForEach-Object { [string]$_ })
         foreach ($e in @($raw.Entries)) {
@@ -1355,7 +1360,7 @@ function Read-CashData {
 
 function Save-CashData {
     $c = $script:Cash
-    Save-JsonState -Path $script:CashPath -Data ([PSCustomObject]@{ Enabled = [bool]$c.Enabled; Currency = [string]$c.Currency; BaselineIds = @($c.BaselineIds); Entries = $c.Entries.ToArray() })
+    Save-JsonState -Path $script:CashPath -Data ([PSCustomObject]@{ Enabled = [bool]$c.Enabled; Currency = [string]$c.Currency; BaselineIds = @($c.BaselineIds); Entries = $c.Entries.ToArray(); FromTrades = [bool]$c.FromTrades })
 }
 
 function Add-CashEntry {
@@ -1371,7 +1376,8 @@ function Get-CashInfo {
     $c = $script:Cash
     if ($null -eq $c -or -not [bool]$c.Enabled) { return $null }
     $cur = if ($Currency) { $Currency } else { [string]$script:Config.Currency }
-    $mv = @(Get-CashMovements -Transactions $script:Transactions.ToArray() -Entries $c.Entries.ToArray() -ExcludeIds @($c.BaselineIds))
+    $trades = if ([bool]$c.FromTrades) { $script:Transactions.ToArray() } else { @() }
+    $mv = @(Get-CashMovements -Transactions $trades -Entries $c.Entries.ToArray() -ExcludeIds @($c.BaselineIds))
     $rates = @{}
     foreach ($m in $mv) {
         $mc = [string]$m.Currency

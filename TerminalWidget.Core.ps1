@@ -1839,6 +1839,7 @@ function Get-PortfolioLedger {
             CfAmounts = (New-Object System.Collections.Generic.List[double])
             CfKinds = (New-Object System.Collections.Generic.List[string]); Approx = $false; Clamped = $false
             CostNative = 0.0; Mixed = $false     # v12.6: cost in the booking currency (currency effect)
+            Discount = 0.0; DiscountAll = 0.0    # v15.2: employee discount (market price - price paid) of the open / all shares
         }
         $spl = @(Get-SplitEvents -Splits $Splits -Ticker $sym)
         $k = 0
@@ -1864,6 +1865,11 @@ function Get-PortfolioLedger {
                     if ($cur -eq $L.Currency) { $L.CostNative += ($q * $px) + $fee } else { $L.Mixed = $true }
                     $L.CfDates.Add($date); $L.CfAmounts.Add(-$cv.Value); $L.CfKinds.Add("B")
                     if ($cv.Approx) { $L.Approx = $true }
+                    $mp = if ($tx.PSObject.Properties["MarketPrice"]) { [double]$tx.MarketPrice } else { 0.0 }
+                    if ($mp -gt $px) {
+                        $dv = (Convert-AmountOnDate -Amount ($q * ($mp - $px)) -From $cur -To $base -Date $date -History $History -FallbackFromEur $FallbackFromEur).Value
+                        $L.Discount += $dv; $L.DiscountAll += $dv
+                    }
                 }
                 "Verkauf" {
                     if ($q -le 0 -or $px -le 0) { continue }
@@ -1871,13 +1877,14 @@ function Get-PortfolioLedger {
                     if ($q -le 0) { continue }
                     $costPart = ($L.Cost / $L.Shares) * $q
                     $L.CostNative -= ($L.CostNative / $L.Shares) * $q
+                    $L.Discount -= ($L.Discount / $L.Shares) * $q
                     $pr = Convert-AmountOnDate -Amount ($q * $px) -From $cur -To $base -Date $date -History $History -FallbackFromEur $FallbackFromEur
                     $fe = Convert-AmountOnDate -Amount $fee -From $cur -To $base -Date $date -History $History -FallbackFromEur $FallbackFromEur
                     $L.Realized += ($pr.Value - $costPart - $fe.Value)
                     $L.Fees += $fe.Value
                     $L.Cost -= $costPart
                     $L.Shares -= $q
-                    if ($L.Shares -le 0.000001) { $L.Shares = 0.0; $L.Cost = 0.0; $L.CostNative = 0.0; $L.Mixed = $false }
+                    if ($L.Shares -le 0.000001) { $L.Shares = 0.0; $L.Cost = 0.0; $L.CostNative = 0.0; $L.Mixed = $false; $L.Discount = 0.0 }
                     $L.CfDates.Add($date); $L.CfAmounts.Add($pr.Value - $fe.Value); $L.CfKinds.Add("S")
                     if ($pr.Approx -or $fe.Approx) { $L.Approx = $true }
                 }
@@ -8864,4 +8871,110 @@ function Find-SimilarBooking {
         if ([math]::Abs(($d1 - $d0).TotalDays) -le $Days) { return $tx }
     }
     return $null
+}
+
+function Get-CloseAtOrBefore {
+    # v15.2: close on Date or the last one before it, at most MaxDays back; NaN otherwise
+    param([string[]]$Dates, [double[]]$Closes, [string]$Date, [int]$MaxDays = 7)
+    if ($null -eq $Dates -or $null -eq $Closes -or $Dates.Count -eq 0) { return [double]::NaN }
+    $i = Get-DateIndex -Dates $Dates -Date $Date
+    if ($i -lt 0 -or $i -ge $Closes.Count) { return [double]::NaN }
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $a = [DateTime]::MinValue; $b = [DateTime]::MinValue
+    if (-not [DateTime]::TryParseExact([string]$Dates[$i], "yyyy-MM-dd", $inv, [System.Globalization.DateTimeStyles]::None, [ref]$a)) { return [double]::NaN }
+    if (-not [DateTime]::TryParseExact($Date, "yyyy-MM-dd", $inv, [System.Globalization.DateTimeStyles]::None, [ref]$b)) { return [double]::NaN }
+    if (($b - $a).TotalDays -gt $MaxDays) { return [double]::NaN }
+    $v = [double]$Closes[$i]
+    if ($v -le 0) { return [double]::NaN }
+    return $v
+}
+
+function Split-DiscountResult {
+    # v15.2: the same total, shown with the employee discount apart (Separate) or inside (default)
+    # In: values on the price-paid basis. Out: Cost, Unreal, Real, Disc (column value)
+    param([double]$Cost, [double]$Unreal, [double]$Real, [double]$DiscOpen, [double]$DiscAll, [bool]$Separate)
+    if (-not $Separate -or $DiscAll -le 0) { return [PSCustomObject]@{ Cost = $Cost; Unreal = $Unreal; Real = $Real; Disc = $DiscAll } }
+    return [PSCustomObject]@{ Cost = $Cost + $DiscOpen; Unreal = $Unreal - $DiscOpen; Real = $Real - ($DiscAll - $DiscOpen); Disc = $DiscAll }
+}
+
+function Get-ResultSplit {
+    # v15.4: parts of the total result from the booking ledger (base currency):
+    # realized, dividends, employee discount (open / all)
+    param([hashtable]$Ledger)
+    $o = [PSCustomObject]@{ Realized = 0.0; Dividends = 0.0; DiscOpen = 0.0; DiscAll = 0.0 }
+    if ($null -eq $Ledger) { return $o }
+    foreach ($L in $Ledger.Values) {
+        $o.Realized += [double]$L.Realized; $o.Dividends += [double]$L.Dividends
+        if ($L.PSObject.Properties["Discount"]) { $o.DiscOpen += [double]$L.Discount; $o.DiscAll += [double]$L.DiscountAll }
+    }
+    return $o
+}
+
+function Get-HeroRangeStart {
+    # v15.6: first date of a dashboard hero range ("1M", "3M", "YTD", "1Y", "MAX"); "" = whole series
+    param([string]$Range, [DateTime]$Today = (Get-Date))
+    $t = $Today.Date
+    switch ($Range.ToUpper()) {
+        "1M"  { return $t.AddMonths(-1).ToString("yyyy-MM-dd") }
+        "3M"  { return $t.AddMonths(-3).ToString("yyyy-MM-dd") }
+        "YTD" { return (New-Object DateTime(($t.Year - 1), 12, 31)).ToString("yyyy-MM-dd") }
+        "1Y"  { return $t.AddYears(-1).ToString("yyyy-MM-dd") }
+        default { return "" }
+    }
+}
+
+function Merge-DailySnapshots {
+    # v15.4: stored daily depot values win over the rebuilt ones; days without a stored value keep the rebuilt value
+    # (marked in Rebuilt). Snapshots: date -> value. -> @{ Dates; Value; Rebuilt (bool[]) }
+    param([string[]]$Dates, [double[]]$Value, [hashtable]$Snapshots = @{})
+    $n = if ($null -eq $Dates) { 0 } else { [math]::Min($Dates.Count, $Value.Count) }
+    $v = New-Object double[] $n; $rb = New-Object bool[] $n
+    for ($i = 0; $i -lt $n; $i++) {
+        $d = [string]$Dates[$i]
+        if ($null -ne $Snapshots -and $Snapshots.ContainsKey($d) -and [double]$Snapshots[$d] -gt 0) { $v[$i] = [double]$Snapshots[$d]; $rb[$i] = $false }
+        else { $v[$i] = [double]$Value[$i]; $rb[$i] = $true }
+    }
+    return [PSCustomObject]@{ Dates = @($Dates | Select-Object -First $n); Value = $v; Rebuilt = $rb }
+}
+
+function Set-DailySnapshot {
+    # v15.4: one value per day (the last one of the day wins); keeps at most MaxDays entries
+    param([hashtable]$Snapshots, [string]$Date, [double]$Value, [int]$MaxDays = 3700)
+    if ($null -eq $Snapshots) { $Snapshots = @{} }
+    if ($Value -gt 0 -and $Date) { $Snapshots[$Date] = [math]::Round($Value, 2) }
+    if ($Snapshots.Count -gt $MaxDays) {
+        foreach ($k in @($Snapshots.Keys | Sort-Object | Select-Object -First ($Snapshots.Count - $MaxDays))) { $Snapshots.Remove($k) }
+    }
+    return $Snapshots
+}
+
+function Get-DailyReturnMap {
+    # v15.6: date -> daily return in percent, deposits / withdrawals taken out (calendar heatmap)
+    param([string[]]$Dates, [double[]]$Value, [double[]]$Invested, [double[]]$Dividends = $null)
+    $out = @{}
+    if ($null -eq $Dates -or $null -eq $Value) { return $out }
+    for ($i = 1; $i -lt [math]::Min($Dates.Count, $Value.Count); $i++) {
+        $v0 = [double]$Value[$i - 1]; $v1 = [double]$Value[$i]
+        if ($v0 -le 0 -or [double]::IsNaN($v0) -or [double]::IsNaN($v1)) { continue }
+        $dI = if ($null -ne $Invested -and $Invested.Count -gt $i) { [double]$Invested[$i] - [double]$Invested[$i - 1] } else { 0.0 }
+        $dD = if ($null -ne $Dividends -and $Dividends.Count -gt $i) { [double]$Dividends[$i] - [double]$Dividends[$i - 1] } else { 0.0 }
+        if ([double]::IsNaN($dI)) { $dI = 0.0 }; if ([double]::IsNaN($dD)) { $dD = 0.0 }
+        $r = (($v1 + $dD - $dI) / $v0 - 1.0) * 100.0
+        if (-not [double]::IsNaN($r) -and -not [double]::IsInfinity($r)) { $out[[string]$Dates[$i]] = $r }
+    }
+    return $out
+}
+
+function Get-DividendMonths {
+    # v15.6: expected dividends of the next 12 months grouped by month -> 12 entries @{ Key "yyyy-MM"; Amount }
+    param([array]$Items, [DateTime]$Today = (Get-Date))
+    $first = New-Object DateTime($Today.Year, $Today.Month, 1)
+    $map = [ordered]@{}
+    for ($m = 0; $m -lt 12; $m++) { $map[$first.AddMonths($m).ToString("yyyy-MM")] = 0.0 }
+    foreach ($it in @($Items)) {
+        if ($null -eq $it -or -not $it.Date) { continue }
+        $k = ([string]$it.Date).Substring(0, 7)
+        if ($map.Contains($k)) { $map[$k] = [double]$map[$k] + [double]$it.Value }
+    }
+    return @(foreach ($k in $map.Keys) { [PSCustomObject]@{ Key = $k; Amount = [double]$map[$k] } })
 }

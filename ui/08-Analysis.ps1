@@ -142,7 +142,7 @@ function Update-AnalysisModel {
         $px = Get-AnalysisPriceNow -Sym $sym -Base $base
         $hasPx = -not [double]::IsNaN($px)
         $value = if ($hasPx) { $pfSh * $px } else { 0.0 }
-        $r = [PSCustomObject]@{ Ticker = $sym; Since = ""; Shares = $pfSh; Value = $value; Cost = 0.0; Unreal = 0.0; Real = 0.0; Div = 0.0; Total = 0.0; Pct = [double]::NaN; Xirr = [double]::NaN; NoPrice = (-not $hasPx); NoBookings = ($null -eq $L); BookedShares = $(if ($null -ne $L) { [double]$L.Shares } else { [double]::NaN }) }
+        $r = [PSCustomObject]@{ Ticker = $sym; Since = ""; Shares = $pfSh; Value = $value; Cost = 0.0; Unreal = 0.0; Real = 0.0; Div = 0.0; Total = 0.0; Pct = [double]::NaN; Xirr = [double]::NaN; NoPrice = (-not $hasPx); NoBookings = ($null -eq $L); BookedShares = $(if ($null -ne $L) { [double]$L.Shares } else { [double]::NaN }); DiscOpen = $(if ($null -ne $L) { [double]$L.Discount } else { 0.0 }); DiscAll = $(if ($null -ne $L) { [double]$L.DiscountAll } else { 0.0 }) }
         if ($null -ne $L) {
             $bookedVal = if ($hasPx) { $L.Shares * $px } else { 0.0 }
             $r.Since = $L.FirstDate
@@ -355,7 +355,15 @@ function Update-AnalysisReturns {
     $g.SuspendLayout()
     $g.Rows.Clear()
     $sign = { param($Cell, [double]$V) if (-not [double]::IsNaN($V) -and [math]::Abs($V) -gt 0.004) { $Cell.Style.ForeColor = $(if ($V -ge 0) { $colGreen } else { $colRed }) } }
+    $sepD = [bool]$script:Config.DiscountSeparate
+    $anyD = @($m.Rows | Where-Object { [double]$_.DiscAll -gt 0 }).Count -gt 0
+    $g.Columns["Disc"].Visible = $anyD
+    if ($null -ne $ac.DiscChk) { $ac.DiscChk.Visible = $anyD }
+    $tD = @{ Cost = 0.0; Unreal = 0.0; Real = 0.0; Disc = 0.0 }
     foreach ($r in @($m.Rows | Sort-Object -Property @{ Expression = { $_.Value }; Descending = $true }, Ticker)) {
+        $sp = Split-DiscountResult -Cost ([double]$r.Cost) -Unreal ([double]$r.Unreal) -Real ([double]$r.Real) -DiscOpen ([double]$r.DiscOpen) -DiscAll ([double]$r.DiscAll) -Separate $sepD
+        $tD.Cost += $sp.Cost; $tD.Unreal += $sp.Unreal; $tD.Real += $sp.Real; $tD.Disc += $sp.Disc
+        $r = $r.PSObject.Copy(); $r.Cost = $sp.Cost; $r.Unreal = $sp.Unreal; $r.Real = $sp.Real
         $since = if ($r.Since) { [DateTime]::ParseExact($r.Since, "yyyy-MM-dd", [System.Globalization.CultureInfo]::InvariantCulture).ToString("dd.MM.yy") } elseif ($r.NoBookings) { "ohne Buch." } else { "" }
         $ri = $g.Rows.Add($r.Ticker, $since, $(if ($r.Shares -gt 0) { "{0:N4}" -f $r.Shares } else { "-" }), $(if ($r.NoPrice) { "kein Kurs" } else { "{0:N2}" -f $r.Value }),
             ("{0:N2}" -f $r.Cost), (Format-Signed $r.Unreal), (Format-Signed $r.Real), (Format-Signed $r.Div), (Format-Signed $r.Total),
@@ -364,6 +372,10 @@ function Update-AnalysisReturns {
         foreach ($cn in @("Unreal", "Real", "Div", "Total")) { & $sign $row.Cells[$cn] ([double]$r.$cn) }
         & $sign $row.Cells["Pct"] ([double]$r.Pct)
         & $sign $row.Cells["Xirr"] ([double]$r.Xirr)
+        if ([double]$r.DiscAll -gt 0) {
+            $row.Cells["Disc"].Value = Format-Signed ([double]$r.DiscAll)
+            if ($sepD) { & $sign $row.Cells["Disc"] ([double]$r.DiscAll) } else { $row.Cells["Disc"].Style.ForeColor = $script:Pal.Muted }
+        }
         if ($r.NoBookings) { $row.Cells["Since"].ToolTipText = "Keine Kauf-Buchungen: Einstand aus dem Portfolio-Editor (EK x Stück, heutiger Wechselkurs), kein XIRR" }
         # v15.1: portfolio and bookings disagree -> say so in the row instead of mixing silently
         if (-not $r.NoBookings -and -not [double]::IsNaN([double]$r.BookedShares) -and [math]::Abs([double]$r.BookedShares - [double]$r.Shares) -gt (0.0001 * [math]::Max(1.0, [double]$r.Shares))) {
@@ -374,11 +386,13 @@ function Update-AnalysisReturns {
         if ($r.Shares -le 0) { $row.DefaultCellStyle.ForeColor = $script:Pal.Muted }
     }
     $t = $m.Total
+    if ($anyD) { $t = $t.Clone(); $t.Cost = $tD.Cost; $t.Unreal = $tD.Unreal; $t.Real = $tD.Real }
     $ri = $g.Rows.Add("Summe", "", "", ("{0:N2}" -f $t.Value), ("{0:N2}" -f $t.Cost), (Format-Signed $t.Unreal), (Format-Signed $t.Real), (Format-Signed $t.Div), (Format-Signed $t.Total),
         $(if ([double]::IsNaN($t.Pct)) { "-" } else { (Format-Signed $t.Pct "N1") + " %" }), $(if ([double]::IsNaN($m.TotalXirr)) { "-" } else { (Format-Signed ($m.TotalXirr * 100) "N1") + " %" }))
     $row = $g.Rows[$ri]
     $row.DefaultCellStyle.Font = $fontBadge
     $row.DefaultCellStyle.BackColor = $script:Pal.Input
+    if ($anyD) { $row.Cells["Disc"].Value = Format-Signed $tD.Disc }
     foreach ($cn in @("Unreal", "Real", "Div", "Total")) { & $sign $row.Cells[$cn] ([double]$t.$cn) }
     & $sign $row.Cells["Xirr"] ([double]$m.TotalXirr)
     $g.ResumeLayout()
@@ -396,6 +410,7 @@ function Update-AnalysisReturnsView {
     if ($null -eq $ac -or $null -eq $ac.FxGrid -or $null -eq $ac.PerGrid) { return }
     $view = [int]$ac.RetShow.SelectedIndex
     $ac.RetGrid.Visible = ($view -le 0)
+    if ($null -ne $ac.DiscChk -and $view -gt 0) { $ac.DiscChk.Visible = $false }
     $ac.FxGrid.Visible = ($view -eq 1)
     $ac.AtGrid.Visible = ($view -eq 2)
     $ac.PerGrid.Visible = ($view -eq 3)

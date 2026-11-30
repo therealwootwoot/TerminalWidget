@@ -1126,7 +1126,14 @@ function Show-CashDialog {
     $chk.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat; $chk.ForeColor = $p.Text
     $chk.Checked = [bool]$script:Cash.Enabled
     $dlg.Controls.Add($chk)
-    Set-DynTip $chk "Ab dem Einschalten verändern neue Käufe, Verkäufe und Dividenden den Kontostand. Ältere Buchungen zählen nicht - dafür fragt das Widget nach dem heutigen Kontostand."
+    Set-DynTip $chk "Kontostand aus Einzahlungen, Auszahlungen, Zinsen und Gebühren. Käufe, Verkäufe und Dividenden zählen nur mit dem Haken rechts."
+    # v15.4: trades no longer change the balance by default
+    $chkTr = New-Object System.Windows.Forms.CheckBox
+    $chkTr.SetBounds((S 520), (S 12), (S 184), (S 22)); $chkTr.Text = Tr "Käufe / Verkäufe abbuchen"
+    $chkTr.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat; $chkTr.ForeColor = $p.Text; $chkTr.Anchor = $aT -bor $aR
+    $chkTr.Checked = [bool]$script:Cash.FromTrades
+    $dlg.Controls.Add($chkTr)
+    Set-DynTip $chkTr "An: neue Käufe, Verkäufe und Dividenden (ab dem Einschalten des Cash-Kontos) verändern den Kontostand. Aus: nur echte Ein- und Auszahlungen."
     $lblCur = New-Object System.Windows.Forms.Label
     $lblCur.SetBounds((S 360), (S 15), (S 70), (S 18)); $lblCur.Text = "Währung:"
     $dlg.Controls.Add($lblCur)
@@ -1197,6 +1204,7 @@ function Show-CashDialog {
         }
     }
     $script:CashCtl.Fill = $fill
+    $chkTr.Add_Click({ param($sender, $e) $script:Cash.FromTrades = $sender.Checked; Save-CashData; & $script:CashCtl.Fill; Update-AllUiViews })
     $askAmount = {
         param([string]$Title, [string]$Prompt)
         $t = Read-TextInput -Title $Title -Prompt $Prompt

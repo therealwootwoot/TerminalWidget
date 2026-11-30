@@ -135,43 +135,101 @@ function Write-OvHero {
     Write-OvPill $G $D.DayPct $x ($R.Y + (S 90)) (S 82) (S 24)
     $dayCol = if ($D.Day -ge 0) { $colGreen } else { $colRed }
     Write-OvText $G ((Protect-Amount -Text ("{0:+#,##0.00;-#,##0.00;0.00} {1}" -f $D.Day, $D.Base) -On $priv) + "  " + (Tr "heute")) $fontUi $dayCol ($x + (S 92)) ($R.Y + (S 90)) ($left - (S 92)) (S 24)
+    # v15.4: "Gesamt" was the book gain only; now named so, with realized / dividends / discount beside it
     $pl = $D.Total - $D.Cost
-    $plPct = if ($D.Cost -gt 0) { $pl / $D.Cost * 100.0 } else { 0.0 }
-    $plTxt = "{0}: {1}  ({2:+0.0;-0.0;0.0}%)" -f (Tr "Gesamt"), (Protect-Amount -Text ("{0:+#,##0.00;-#,##0.00;0.00} {1}" -f $pl, $D.Base) -On $priv), $plPct
+    $sp = if ($null -ne $script:Ov -and $null -ne $script:Ov.Deep -and $null -ne $script:Ov.Deep.Split) { $script:Ov.Deep.Split } else { $null }
+    $sepD = [bool]$script:Config.DiscountSeparate -and $null -ne $sp -and $sp.DiscOpen -gt 0
+    if ($sepD) { $pl -= $sp.DiscOpen }
+    $plBase = if ($sepD) { $D.Cost + $sp.DiscOpen } else { $D.Cost }
+    $plPct = if ($plBase -gt 0) { $pl / $plBase * 100.0 } else { 0.0 }
+    $plTxt = "{0}: {1}  ({2:+0.0;-0.0;0.0}%)" -f (Tr "Buchgewinn"), (Protect-Amount -Text ("{0:+#,##0.00;-#,##0.00;0.00} {1}" -f $pl, $D.Base) -On $priv), $plPct
+    $parts = @()
+    if ($null -ne $sp) {
+        $fmtA = { param([double]$v) Protect-Amount -Text ("{0:+#,##0;-#,##0;0}" -f $v) -On $priv }
+        if ([math]::Abs($sp.Realized) -ge 0.5) { $parts += "{0} {1}" -f (Tr "realisiert"), (& $fmtA $sp.Realized) }
+        if ([math]::Abs($sp.Dividends) -ge 0.5) { $parts += "{0} {1}" -f (Tr "Dividenden"), (& $fmtA $sp.Dividends) }
+        if ($sp.DiscAll -ge 0.5) { $parts += $(if ($sepD) { "{0} {1}" -f (Tr "Rabatt"), (& $fmtA $sp.DiscAll) } else { "{0} {1}" -f (Tr "davon Rabatt"), (& $fmtA $sp.DiscAll) }) }
+    }
     Write-OvText $G $plTxt $fontUi $(if ($pl -ge 0) { $colGreen } else { $colRed }) $x ($R.Y + (S 120)) $left (S 18)
+    $extra = 0
+    if ($parts.Count -gt 0) { Write-OvText $G ($parts -join "  ·  ") $fontUi $p.Muted $x ($R.Y + (S 140)) $left (S 18); $extra = S 20 }
     # goal of the active depot (Portfolio > Ziele und Kosten); only with live prices for everything
     if ($null -ne $D.Goal) {
-        $gy = $R.Y + (S 142); $gw = [math]::Min((S 260), $left - (S 90))
+        $gy = $R.Y + (S 142) + $extra; $gw = [math]::Min((S 260), $left - (S 90))
         $tb = New-Object System.Drawing.SolidBrush($p.Input); $G.FillRectangle($tb, $x, ($gy + (S 6)), $gw, (S 5)); $tb.Dispose()
         $fb = New-Object System.Drawing.SolidBrush($(if ($D.Goal.Reached) { $colGreen } else { $p.Accent })); $G.FillRectangle($fb, $x, ($gy + (S 6)), [int]($gw * $D.Goal.BarPct / 100.0), (S 5)); $fb.Dispose()
         Write-OvText $G ((Tr "Ziel {0:N0}%") -f $D.Goal.Pct) $fontUi $p.Muted ($x + $gw + (S 8)) $gy (S 90) (S 16)
     }
-    if ($D.Missing -gt 0) { Write-OvText $G ((Tr "{0} ohne Kurs: zum Einstand gerechnet") -f $D.Missing) $fontUi $p.Warn $x ($R.Y + (S 142)) $left (S 16) }
-    elseif ($D.Cached -gt 0) { Write-OvText $G (Tr "Gespeicherte Kurse, Aktualisierung läuft") $fontUi $p.Warn $x ($R.Y + (S 142)) $left (S 16) }
+    if ($D.Missing -gt 0) { Write-OvText $G ((Tr "{0} ohne Kurs: zum Einstand gerechnet") -f $D.Missing) $fontUi $p.Warn $x ($R.Y + (S 142) + $extra) $left (S 16) }
+    elseif ($D.Cached -gt 0) { Write-OvText $G (Tr "Gespeicherte Kurse, Aktualisierung läuft") $fontUi $p.Warn $x ($R.Y + (S 142) + $extra) $left (S 16) }
 
-    # 5-day trend with a soft area below the line
+    # v15.6: the chart range is selectable (chips top right); 5 days = intraday line with today's share counts,
+    # longer ranges = value history from the bookings (stored daily values preferred) with the money put in as a dashed line
     $cx = $x + $left + (S 16); $cw = $R.Right - $cx - (S 16)
     if ($cw -lt (S 160)) { return }
-    $cy = $R.Y + (S 36); $ch = $R.Height - (S 50)
-    $v = @($D.Trend)
-    # v15.1: say what the colour means - the line is red / green by its own 5-day change, not by today
-    $lbl = Tr "5 Tage (heutige Stückzahlen)"
-    if ($v.Count -ge 2 -and [double]$v[0] -gt 0) { $lbl = "{0}  {1:+0.00;-0.00;0.00}%" -f $lbl, (([double]$v[$v.Count - 1] / [double]$v[0] - 1.0) * 100.0) }
-    Write-OvText $G $lbl $fontUi $p.Muted $cx ($R.Y + (S 14)) $cw (S 18) "Right"
-    if ($v.Count -lt 2) { Write-OvText $G (Tr "Verlauf erscheint, sobald alle Kurse geladen sind") $fontUi $p.Muted $cx $cy $cw $ch "Center"; return }
-    $min = ($v | Measure-Object -Minimum).Minimum; $max = ($v | Measure-Object -Maximum).Maximum
-    $span = if (($max - $min) -gt 0) { $max - $min } else { 1.0 }
-    $pts = New-Object System.Drawing.PointF[] $v.Count
-    for ($i = 0; $i -lt $v.Count; $i++) {
-        $pts[$i] = New-Object System.Drawing.PointF([float]($cx + $cw * $i / ($v.Count - 1)), [float]($cy + $ch - (S 4) - ($v[$i] - $min) / $span * ($ch - (S 10))))
+    $cy = $R.Y + (S 40); $ch = $R.Height - (S 54)
+    $rng = [string]$script:Config.DashHeroRange
+    if (-not $rng) { $rng = "5D" }
+    $chips = @(@("5D", "5T"), @("1M", "1M"), @("3M", "3M"), @("YTD", "YTD"), @("1Y", "1J"), @("MAX", "Max"))
+    $chW = S 40; $chX = $R.Right - (S 16) - $chips.Count * ($chW + (S 4))
+    foreach ($c in $chips) {
+        $on = ($c[0] -eq $rng)
+        $rr = New-Object System.Drawing.RectangleF([float]$chX, [float]($R.Y + (S 10)), [float]$chW, [float](S 22))
+        $bb = New-Object System.Drawing.SolidBrush($(if ($on) { Get-MixColor -A $p.Accent -B $p.Card -T 0.7 } else { $p.Card }))
+        Fill-RoundedRect $G $bb $rr ([float](S 6)) $null 0; $bb.Dispose()
+        Write-OvText $G (Tr $c[1]) $fontUi $(if ($on) { $p.Accent } else { $p.Muted }) $chX ($R.Y + (S 12)) $chW (S 18) "Center"
+        Add-OvHit $chX ($R.Y + (S 10)) $chW (S 22) "HeroRange" $c[0]
+        $chX += $chW + (S 4)
     }
-    $col = if ($v[$v.Count - 1] -ge $v[0]) { $colGreen } else { $colRed }
+    $lblW = $R.Right - (S 16) - $chips.Count * ($chW + (S 4)) - $cx - (S 8)
+    $inv = $null; $col = $colGreen; $lbl = ""
+    if ($rng -eq "5D") {
+        $v = @($D.Trend)
+        $lbl = Tr "5 Tage (heutige Stückzahlen)"
+        if ($v.Count -ge 2 -and [double]$v[0] -gt 0) { $lbl = "{0}  {1:+0.00;-0.00;0.00}%" -f $lbl, (([double]$v[$v.Count - 1] / [double]$v[0] - 1.0) * 100.0) }
+        if ($v.Count -lt 2) { Write-OvText $G $lbl $fontUi $p.Muted $cx ($R.Y + (S 14)) $lblW (S 18) "Right"; Write-OvText $G (Tr "Verlauf erscheint, sobald alle Kurse geladen sind") $fontUi $p.Muted $cx $cy $cw $ch "Center"; return }
+        if ($v[$v.Count - 1] -lt $v[0]) { $col = $colRed }
+    } else {
+        $sr = if ($null -ne $script:Ov -and $null -ne $script:Ov.Deep) { $script:Ov.Deep.Series } else { $null }
+        if ($null -eq $sr -or @($sr.Dates).Count -lt 2) { Write-OvText $G (Get-DashWaitText) $fontUi $p.Muted $cx $cy $cw $ch "Center"; return }
+        $from = Get-HeroRangeStart -Range $rng
+        $dts = [string[]]$sr.Dates
+        $i0 = if ($from) { [math]::Max(0, (Get-DateIndex -Dates $dts -Date $from)) } else { 0 }
+        $snap = Read-DepotSnapshots
+        $mg = Merge-DailySnapshots -Dates $dts -Value ([double[]]$sr.Value) -Snapshots $(if ($snap.Currency -eq [string]$script:Ov.Deep.Base) { $snap.Days } else { @{} })
+        $v = @(for ($k = $i0; $k -lt $dts.Count; $k++) { [double]$mg.Value[$k] })
+        $inv = @(for ($k = $i0; $k -lt $dts.Count; $k++) { [double]$sr.Invested[$k] })
+        if ($v.Count -lt 2) { Write-OvText $G (Get-DashWaitText) $fontUi $p.Muted $cx $cy $cw $ch "Center"; return }
+        $twr = Get-TwrBetween -Dates $dts -Value ([double[]]$mg.Value) -Invested ([double[]]$sr.Invested) -Dividends ([double[]]$sr.Dividends) -From $dts[$i0] -To $dts[$dts.Count - 1]
+        $nReal = @(for ($k = $i0; $k -lt $dts.Count; $k++) { if (-not $mg.Rebuilt[$k]) { 1 } }).Count
+        $lbl = "{0} - {1}" -f ([DateTime]::ParseExact($dts[$i0], "yyyy-MM-dd", [System.Globalization.CultureInfo]::InvariantCulture).ToString("dd.MM.yy")), (Tr "heute")
+        if (-not [double]::IsNaN($twr)) { $lbl += "  {0:+0.00;-0.00;0.00}% {1}" -f $twr, (Tr "zeitgew."); if ($twr -lt 0) { $col = $colRed } }
+        if ($nReal -lt $v.Count) { $lbl += "  ·  " + (Tr "teils nachgerechnet") }
+    }
+    Write-OvText $G $lbl $fontUi $p.Muted $cx ($R.Y + (S 14)) $lblW (S 18) "Right"
+    $all = @($v) + $(if ($null -ne $inv) { @($inv | Where-Object { $_ -gt 0 }) } else { @() })
+    $min = ($all | Measure-Object -Minimum).Minimum; $max = ($all | Measure-Object -Maximum).Maximum
+    $span = if (($max - $min) -gt 0) { $max - $min } else { 1.0 }
+    $toPts = {
+        param($arr)
+        $pp = New-Object System.Drawing.PointF[] $arr.Count
+        for ($i = 0; $i -lt $arr.Count; $i++) {
+            $pp[$i] = New-Object System.Drawing.PointF([float]($cx + $cw * $i / ($arr.Count - 1)), [float]($cy + $ch - (S 4) - ([double]$arr[$i] - $min) / $span * ($ch - (S 10))))
+        }
+        return ,$pp
+    }
+    $pts = & $toPts $v
     $area = New-Object System.Drawing.PointF[] ($v.Count + 2)
     [Array]::Copy($pts, $area, $v.Count)
     $area[$v.Count] = New-Object System.Drawing.PointF([float]($cx + $cw), [float]($cy + $ch))
     $area[$v.Count + 1] = New-Object System.Drawing.PointF([float]$cx, [float]($cy + $ch))
     $grad = New-Object System.Drawing.Drawing2D.LinearGradientBrush((New-Object System.Drawing.Rectangle($cx, ($cy - 1), $cw, ($ch + 2))), [System.Drawing.Color]::FromArgb(70, $col), [System.Drawing.Color]::FromArgb(0, $col), [single]90)
     $G.FillPolygon($grad, $area); $grad.Dispose()
+    if ($null -ne $inv -and $inv.Count -eq $v.Count -and @($inv | Where-Object { $_ -gt 0 }).Count -ge 2) {
+        $ipts = & $toPts $inv
+        $ip = New-Object System.Drawing.Pen($p.Muted, [single](S 1)); $ip.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dash
+        $G.DrawLines($ip, $ipts); $ip.Dispose()
+    }
     $pen = New-Object System.Drawing.Pen($col, [single](S 2)); $pen.LineJoin = [System.Drawing.Drawing2D.LineJoin]::Round
     $G.DrawLines($pen, $pts); $pen.Dispose()
 }
@@ -215,7 +273,28 @@ function Write-OvAllocation {
     param($G, [System.Drawing.Rectangle]$R, $D)
     $p = $script:Pal
     Write-OvCard $G $R (Tr "Aufteilung")
-    $slices = @(Get-AllocationSlices -Items @($D.Positions | ForEach-Object { @{ Name = $_.Sym; Value = $_.Value } }) -MaxSlices 6 -OtherName (Tr "Übrige"))
+    # v15.6: grouped by position, currency, sector, country or broker (chips in the header)
+    $dim = [string]$script:Config.DashAllocDim
+    if (-not $dim) { $dim = "Position" }
+    $dims = @(@("Position", "Pos."), @("Currency", "Whg"), @("Sector", "Sektor"), @("Country", "Land"), @("Broker", "Broker"))
+    $chX = $R.Right - (S 12)
+    for ($k = $dims.Count - 1; $k -ge 0; $k--) {
+        $t = Tr $dims[$k][1]
+        $tw = [System.Windows.Forms.TextRenderer]::MeasureText($t, $fontUi).Width + (S 10)
+        $chX -= $tw
+        $on = ($dims[$k][0] -eq $dim)
+        if ($on) { $bb = New-Object System.Drawing.SolidBrush((Get-MixColor -A $p.Accent -B $p.Card -T 0.7)); Fill-RoundedRect $G $bb (New-Object System.Drawing.RectangleF([float]$chX, [float]($R.Y + (S 9)), [float]$tw, [float](S 20))) ([float](S 6)) $null 0; $bb.Dispose() }
+        Write-OvText $G $t $fontUi $(if ($on) { $p.Accent } else { $p.Muted }) $chX ($R.Y + (S 10)) $tw (S 18) "Center"
+        Add-OvHit $chX ($R.Y + (S 9)) $tw (S 20) "AllocDim" $dims[$k][0]
+        $chX -= S 2
+    }
+    $items = @(foreach ($ps in @($D.Positions)) { @{ Name = (Get-DashAllocKey -Sym $ps.Sym -Dim $dim); Value = $ps.Value } })
+    $grp = @{}
+    foreach ($it in $items) { $k0 = if ($it.Name) { [string]$it.Name } else { Tr "Unbekannt" }; if (-not $grp.ContainsKey($k0)) { $grp[$k0] = 0.0 }; $grp[$k0] += [double]$it.Value }
+    $slices = @(Get-AllocationSlices -Items @($grp.Keys | ForEach-Object { @{ Name = $_; Value = $grp[$_] } }) -MaxSlices 6 -OtherName (Tr "Übrige"))
+    if ($slices.Count -gt 0 -and $slices[0].Pct -ge 50 -and $slices[0].Name -ne (Tr "Unbekannt")) {
+        Write-OvText $G ("⚠ " + ((Tr "Klumpen: {0} ist {1:N0}% des Depots") -f $slices[0].Name, $slices[0].Pct)) $fontUi $p.Warn ($R.X + (S 14)) ($R.Bottom - (S 24)) ($R.Width - (S 28)) (S 18)
+    }
     if ($slices.Count -eq 0) { Write-OvText $G (Tr "Keine Positionen") $fontUi $p.Muted $R.X $R.Y $R.Width $R.Height "Center"; return }
     $size = [math]::Max((S 60), [math]::Min([int]($R.Width * 0.46), $R.Height - (S 58)))
     $dx = $R.X + (S 18); $dy = $R.Y + (S 40) + [int](($R.Height - (S 52) - $size) / 2)
@@ -230,8 +309,10 @@ function Write-OvAllocation {
         $G.DrawArc($pen, $arc, [single]$a, [single][math]::Max(0.4, $sw - $gapA)); $pen.Dispose()
         $a += $sw
     }
-    Write-OvText $G ([string]$D.Positions.Count) $script:Ov.FontMid $p.Text $dx ($dy + [int]($size / 2) - (S 20)) $size (S 24) "Center"
-    Write-OvText $G (Tr "Positionen") $fontUi $p.Muted $dx ($dy + [int]($size / 2) + (S 4)) $size (S 16) "Center"
+    $cnt = if ($dim -eq "Position") { $D.Positions.Count } else { $grp.Count }
+    $cntTxt = switch ($dim) { "Currency" { "Währungen" } "Sector" { "Sektoren" } "Country" { "Länder" } "Broker" { "Broker" } default { "Positionen" } }
+    Write-OvText $G ([string]$cnt) $script:Ov.FontMid $p.Text $dx ($dy + [int]($size / 2) - (S 20)) $size (S 24) "Center"
+    Write-OvText $G (Tr $cntTxt) $fontUi $p.Muted $dx ($dy + [int]($size / 2) + (S 4)) $size (S 16) "Center"
     $lx = $dx + $size + (S 18); $lw = $R.Right - $lx - (S 14)
     $ly = $R.Y + (S 40) + [int](($R.Height - (S 52) - $slices.Count * (S 22)) / 2)
     for ($i = 0; $i -lt $slices.Count; $i++) {
@@ -301,16 +382,17 @@ function Write-OvNews {
 }
 
 # ---- 13.6: dashboard blocks ----
-function Get-DashChoices { return @("Value", "Periods", "Positions", "Allocation", "Months", "Movers", "Watch", "Alerts", "Dates", "Income", "Risk", "Records", "Health", "News") }
+function Get-DashChoices { return @("Value", "Periods", "Positions", "Allocation", "Months", "Movers", "Calendar", "DivPlan", "Watch", "Alerts", "Dates", "Income", "Risk", "Records", "Health", "News") }
 
 function Get-DashBlockInfo {
     # name, default width (twelfths), minimum height, share of spare height
     param([string]$Id)
     switch ($Id) {
-        "Value"      { return @{ Name = "Depotwert"; Span = 12; MinH = 164; Grow = 0.0 } }
+        "Value"      { return @{ Name = "Depotwert"; Span = 12; MinH = 184; Grow = 0.0 } }
         "Periods"    { return @{ Name = "Ergebnis nach Zeitraum"; Span = 12; MinH = 116; Grow = 0.0 } }
-        "Positions"  { return @{ Name = "Depot heute"; Span = 7; MinH = 250; Grow = 1.0 } }
-        "Allocation" { return @{ Name = "Aufteilung"; Span = 5; MinH = 220; Grow = 1.0 } }
+        # v15.6: with few positions these blocks stay as small as their content instead of filling the screen
+        "Positions"  { $n = @($script:Portfolio.Keys).Count; return @{ Name = "Depot heute"; Span = 7; MinH = [math]::Max(150, [math]::Min(250, 60 + $n * 34)); Grow = $(if ($n -le 4) { 0.0 } else { 1.0 }) } }
+        "Allocation" { $n = @($script:Portfolio.Keys).Count; return @{ Name = "Aufteilung"; Span = 5; MinH = 220; Grow = $(if ($n -le 4) { 0.0 } else { 1.0 }) } }
         "Months"     { return @{ Name = "Rendite je Monat"; Span = 7; MinH = 200; Grow = 0.5 } }
         "Movers"     { return @{ Name = "Beitrag im Zeitraum"; Span = 5; MinH = 200; Grow = 0.5 } }
         "Watch"      { return @{ Name = "Watchlist in Bewegung"; Span = 4; MinH = 190; Grow = 0.7 } }
@@ -321,6 +403,8 @@ function Get-DashBlockInfo {
         "Records"    { return @{ Name = "Rekorde"; Span = 4; MinH = 204; Grow = 0.2 } }
         "Health"     { return @{ Name = "Datenzustand"; Span = 4; MinH = 170; Grow = 0.2 } }
         "News"       { return @{ Name = "Neueste Meldungen"; Span = 12; MinH = 200; Grow = 0.5 } }
+        "Calendar"   { return @{ Name = "Kalender (Tagesrenditen)"; Span = 8; MinH = 190; Grow = 0.2 } }
+        "DivPlan"    { return @{ Name = "Dividenden nächste 12 Monate"; Span = 4; MinH = 190; Grow = 0.2 } }
     }
     return @{ Name = $Id; Span = 6; MinH = 160; Grow = 0.0 }
 }
@@ -384,6 +468,7 @@ function Update-DashDeep {
             $prices = Get-AnalysisPriceMap
             $ledger = Get-PortfolioLedger -Transactions $txs -Base $base -History $fx -FallbackFromEur $fb -Splits $splits
             $deep.Dividends = Get-DividendSums -Ledger $ledger
+            $deep.Split = Get-ResultSplit -Ledger $ledger
             $deep.Base = $base
             if ($prices.Count -gt 0) {
                 # the benchmark must not count as a holding
@@ -393,7 +478,9 @@ function Update-DashDeep {
                     $deep.Periods[$rg.Id] = Get-PeriodResult -Transactions $txs -Prices $prices -Base $base -History $fx -FallbackFromEur $fb -Splits $splits -From $rg.From -To $rg.To
                 }
                 $series = Get-PortfolioValueSeries -Transactions $txs -Prices $prices -Base $base -History $fx -FallbackFromEur $fb
+                $deep.Series = $series
                 if ($null -ne $series) {
+                    $deep.DayRet = Get-DailyReturnMap -Dates $series.Dates -Value $series.Value -Invested $series.Invested -Dividends $series.Dividends
                     $deep.Months = @(Get-MonthlyReturns -Dates $series.Dates -Value $series.Value -Invested $series.Invested -Dividends $series.Dividends | Select-Object -Last 12)
                     $bh = if ($deep.Bench -and $null -ne $script:AnaHist[$deep.Bench]) { $script:AnaHist[$deep.Bench].Hist } else { $null }
                     foreach ($rg in @(Get-DashRanges)) {
@@ -444,16 +531,22 @@ function Write-DashPeriods {
         Write-OvText $G (Tr $rg.Label) $fontUi $p.Muted ($x + (S 14)) ($R.Y + (S 10)) ($w - (S 28)) (S 18)
         $res = if ($null -ne $deep) { $deep.Periods[$rg.Id] } else { $null }
         if ($null -eq $res -or @($res.Rows).Count -eq 0) { Write-OvText $G (Get-DashWaitText) $fontUi $p.Muted ($x + (S 14)) ($R.Y + (S 34)) ($w - (S 28)) (S 40); continue }
-        $col = if ($res.Result -ge 0) { $colGreen } else { $colRed }
-        $pct = if ([double]::IsNaN($res.Pct)) { "-" } else { "{0:+0.00;-0.00;0.00}%" -f $res.Pct }
+        # v15.4: the big number is the time-weighted return (buys and sells taken out, comparable with the index);
+        # the money result stays below it. Without a value history the old figure is used.
+        $cmp = $deep.Compare[$rg.Id]
+        $twr = if ($null -ne $cmp -and -not [double]::IsNaN([double]$cmp.Mine)) { [double]$cmp.Mine } else { [double]::NaN }
+        $big = if (-not [double]::IsNaN($twr)) { $twr } else { [double]$res.Pct }
+        $col = if ($(if ([double]::IsNaN($big)) { $res.Result } else { $big }) -ge 0) { $colGreen } else { $colRed }
+        $pct = if ([double]::IsNaN($big)) { "-" } else { "{0:+0.00;-0.00;0.00}%" -f $big }
         Write-OvText $G $pct $script:Ov.FontMid $col ($x + (S 14)) ($R.Y + (S 32)) ($w - (S 28)) (S 28)
         $amt = Protect-Amount -Text ("{0:+#,##0;-#,##0;0} {1}" -f $res.Result, $deep.Base) -On $priv
         if (@($res.Missing).Count -gt 0) { $amt += "  *" }
         Write-OvText $G $amt $fontUi $p.Text ($x + (S 14)) ($R.Y + (S 62)) ($w - (S 28)) (S 20)
-        $cmp = $deep.Compare[$rg.Id]
         if ([bool]$script:Config.DashCompare -and $null -ne $cmp -and -not [double]::IsNaN($cmp.Mine) -and -not [double]::IsNaN($cmp.Index)) {
-            $txt = (Tr "zeitgew. {0:+0.0;-0.0;0.0}% · Index {1:+0.0;-0.0;0.0}%") -f $cmp.Mine, $cmp.Index
+            $txt = (Tr "Index {0:+0.0;-0.0;0.0}%  ·  {1:+0.0;-0.0;0.0} Pkt.") -f $cmp.Index, ($cmp.Mine - $cmp.Index)
             Write-OvText $G $txt $fontUi $(if ($cmp.Mine -ge $cmp.Index) { $colGreen } else { $colRed }) ($x + (S 14)) ($R.Y + (S 84)) ($w - (S 22)) (S 18)
+        } elseif ([double]::IsNaN($twr) -and $null -ne $deep.Compare -and $deep.Compare.Count -gt 0) {
+            Write-OvText $G (Tr "Ergebnis / Einsatz (kein Verlauf)") $fontUi $p.Muted ($x + (S 14)) ($R.Y + (S 84)) ($w - (S 22)) (S 18)
         }
     }
 }
@@ -675,6 +768,8 @@ function Write-Overview {
             "Records"    { Write-DashRecords $G $rect $d }
             "Health"     { Write-DashHealth $G $rect $d }
             "News"       { Write-OvNews $G $rect $d }
+            "Calendar"   { Write-DashCalendar $G $rect $d }
+            "DivPlan"    { Write-DashDivPlan $G $rect $d }
         }
         } catch {
             Write-WidgetLog "Dashboard block ${id}: $($_.Exception.Message)" "WARN"
@@ -773,6 +868,8 @@ function Invoke-OverviewClick {
         if (-not $h.R.Contains($At)) { continue }
         if ($h.Kind -eq "Ticker") { $ov.Pick = [string]$h.Arg; $ov.Dlg.Close() }
         elseif ($h.Kind -eq "Period") { $script:Config.DashPeriod = [string]$h.Arg; Save-Config; $ov.Canvas.Invalidate() }
+        elseif ($h.Kind -eq "AllocDim") { $script:Config.DashAllocDim = [string]$h.Arg; Save-Config; $ov.Canvas.Invalidate() }
+        elseif ($h.Kind -eq "HeroRange") { $script:Config.DashHeroRange = [string]$h.Arg; Save-Config; $ov.Canvas.Invalidate() }
         elseif ($h.Kind -eq "Position") { Show-PositionDialog ([string]$h.Arg) }
         elseif ($h.Kind -eq "Audit") { Show-BookingCheck; Update-DashDeep; $ov.Canvas.Invalidate() }
         elseif ($h.Kind -eq "Mirror") { Show-MirrorDialog; $ov.Canvas.Invalidate() }
@@ -835,7 +932,7 @@ function Show-OverviewDialog {
     }
     $cv.Add_Paint({ param($sender, $e) try { Write-Overview -G $e.Graphics -W $sender.ClientSize.Width -H $sender.ClientSize.Height } catch { Write-WidgetLog "Overview: $($_.Exception.Message)" "WARN" } })
     $scroll.Add_Resize({ Update-DashSize })
-    $dlg.Add_Shown({ param($sender, $e) $sender.ActiveControl = $null; Update-DashSize; Update-DashDeep; Start-DashHistoryLoad; $script:Ov.Canvas.Invalidate() })
+    $dlg.Add_Shown({ param($sender, $e) $sender.ActiveControl = $null; Update-DashSize; Update-DashDeep; Start-DashHistoryLoad; if (@(Get-DashBlocks) -contains "DivPlan") { try { Start-DividendLoad } catch { } }; $script:Ov.Canvas.Invalidate() })
     $cv.Add_MouseMove({
         param($sender, $e)
         $ov = $script:Ov

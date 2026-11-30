@@ -741,9 +741,13 @@ function Refresh-PortfolioGrid {
     $totDay  = 0.0
     $totPrev = 0.0
 
+    # v15.2: employee discount shown apart -> cost at market price on the purchase day
+    $discMap = if ([bool]$script:Config.DiscountSeparate) { Get-OpenDiscountMap -Base $curr } else { @{} }
     foreach ($sym in $script:Portfolio.Keys) {
         $p = $script:Portfolio[$sym]
         $avgConv = Convert-CurrencyValue -Amount $p.AvgPrice -FromCurrency $p.Currency -ToCurrency $curr
+        $dm = $discMap[([string]$sym).ToUpper()]
+        if ($null -ne $dm -and [double]$dm.Shares -gt 0 -and [double]$p.Shares -gt 0) { $avgConv += [double]$dm.Open / [double]$dm.Shares }
         $mktConv = $avgConv
         $dayPct  = 0.0
         $contrib = [double]::NaN
@@ -853,12 +857,14 @@ function Refresh-PortfolioGrid {
         $realTxt = " | {0}: {1:+0.00;-0.00} real." -f (Get-Date).Year, $realYear
         if ([math]::Abs($divYear) -gt 0.004) { $realTxt += " (Div. {0:+0.00;-0.00})" -f $divYear }
     }
+    Save-DepotSnapshotNow -Value $totVal -Currency $curr   # v15.4: real daily value (only with live prices for all positions)
     if ($priv) {
         $lblPortSummary.Text = ("Depot: {0} | G/V: {1}{2:N2}% | Heute: {3}{4:N2}%  | {5}" -f (Protect-Amount "" $true), $tSign, $totPct, $dSign, $dPct, (Tr "Privat (F9)"))
     } else {
         # v5.0: cash account
         $ciP = Get-CashInfo -Currency $curr
-        $cashTxt = if ($null -ne $ciP) { " | Cash: {0:N2} (Gesamt {1:N2})" -f $ciP.Display, ($totVal + $ciP.Display) } else { "" }
+        # v15.4: an empty cash account is not shown; "Gesamt" is depot + cash
+        $cashTxt = if ($null -ne $ciP -and ([math]::Abs([double]$ciP.Display) -ge 0.005 -or @($ciP.Movements).Count -gt 0)) { " | Cash: {0:N2} (Depot + Cash {1:N2})" -f $ciP.Display, ($totVal + $ciP.Display) } else { "" }
         $lblPortSummary.Text = ("Depot: {0:N2} {1}{9} | G/V: {2}{3:N2} ({2}{4:N2}%) | Heute: {5}{6:N2} ({5}{7:N2}%){8}" -f $totVal, $curr, $tSign, $totPnl, $totPct, $dSign, $totDay, $dPct, $realTxt, $cashTxt)
     }
     if ($script:Portfolio.Count -eq 0) {

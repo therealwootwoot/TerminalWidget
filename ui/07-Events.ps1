@@ -629,7 +629,7 @@ function Save-Transactions {
 }
 
 function Add-TransactionRecord {
-    param([string]$Type, [string]$Ticker, [double]$Shares, [double]$Price, [double]$Fee, [string]$Currency, [string]$Date, [double]$Realized = 0.0, [string]$Note = "", [string]$Broker = "")
+    param([string]$Type, [string]$Ticker, [double]$Shares, [double]$Price, [double]$Fee, [string]$Currency, [string]$Date, [double]$Realized = 0.0, [string]$Note = "", [string]$Broker = "", [double]$MarketPrice = 0.0)
     $script:Transactions.Add([PSCustomObject]@{
         Id       = [Guid]::NewGuid().ToString("N")
         Date     = if ($Date) { $Date } else { (Get-Date).ToString("yyyy-MM-dd") }
@@ -642,6 +642,7 @@ function Add-TransactionRecord {
         Realized = $Realized
         Note     = $Note
         Broker   = $Broker.Trim()
+        MarketPrice = $MarketPrice   # v15.2: employee purchase, market price on the day (0 = normal buy)
     })
     Save-Transactions
 }
@@ -661,7 +662,7 @@ function Get-RealizedTotal {
 
 function Invoke-Transaction {
     # Applies a transaction to the position and logs it. Returns an error text or "".
-    param([string]$Type, [string]$Ticker, [double]$Shares, [double]$Price, [double]$Fee, [string]$Currency, [string]$Date, [string]$Note, [string]$Broker = "")
+    param([string]$Type, [string]$Ticker, [double]$Shares, [double]$Price, [double]$Fee, [string]$Currency, [string]$Date, [string]$Note, [string]$Broker = "", [double]$MarketPrice = 0.0)
     $sym = $Ticker.ToUpper()
     $pos = if ($script:Portfolio.ContainsKey($sym)) { $script:Portfolio[$sym] } else { $null }
     switch ($Type) {
@@ -679,7 +680,7 @@ function Invoke-Transaction {
                 $pos.Shares = $newSh
                 $Currency = $pos.Currency; $Price = $px; $Fee = $fee
             }
-            Add-TransactionRecord -Type "Kauf" -Ticker $sym -Shares $Shares -Price $Price -Fee $Fee -Currency $Currency -Date $Date -Note $Note -Broker $Broker
+            Add-TransactionRecord -Type "Kauf" -Ticker $sym -Shares $Shares -Price $Price -Fee $Fee -Currency $Currency -Date $Date -Note $Note -Broker $Broker -MarketPrice $(if ($MarketPrice -gt $Price) { $MarketPrice } else { 0.0 })
         }
         "Verkauf" {
             if ($null -eq $pos) { return "Keine Position '$sym' vorhanden." }
@@ -1043,7 +1044,7 @@ function Get-ChildLabelText {
 function Show-TransactionDialog {
     param([string]$Ticker = "")
     $p = $script:Pal
-    $dlg = New-DialogForm -Title "Transaktion erfassen" -W (S 360) -H (S 362)
+    $dlg = New-DialogForm -Title "Transaktion erfassen" -W (S 360) -H (S 426)
     $rowY = @{ Y = (S 14) }
     $addRow = {
         param([string]$Label, [System.Windows.Forms.Control]$Ctl)
@@ -1104,16 +1105,41 @@ function Show-TransactionDialog {
     $tbNote = & $newTb ""
     & $addRow "Notiz" $tbNote
 
+    # v15.2: employee purchase - price paid in "Kurs je Stück", market price on the day here
+    $chkEmp = New-Object System.Windows.Forms.CheckBox
+    $chkEmp.Text = Tr "Mitarbeiterkauf (Rabatt)"; $chkEmp.ForeColor = $p.Text
+    $chkEmp.SetBounds((S 14), $rowY.Y, (S 330), (S 22))
+    $dlg.Controls.Add($chkEmp)
+    $rowY.Y += S 28
+    $tbMkt = & $newTb ""
+    $tbMkt.Enabled = $false
+    & $addRow (Tr "Marktkurs am Kauftag") $tbMkt
+
     $info = New-Object System.Windows.Forms.Label
     $info.SetBounds((S 14), $rowY.Y, (S 330), (S 32))
     $info.ForeColor = $p.Muted
     $dlg.Controls.Add($info)
 
-    $script:TxDlg = @{ Dlg = $dlg; Type = $cbType; Sym = $tbSym; Sh = $tbSh; Px = $tbPx; Fee = $tbFee; Cur = $cbCur; Note = $tbNote; Broker = $cbBroker; Date = $dtp; Info = $info; LblPx = $lblPx }
+    $script:TxDlg = @{ Dlg = $dlg; Type = $cbType; Sym = $tbSym; Sh = $tbSh; Px = $tbPx; Fee = $tbFee; Cur = $cbCur; Note = $tbNote; Broker = $cbBroker; Date = $dtp; Info = $info; LblPx = $lblPx; Emp = $chkEmp; Mkt = $tbMkt }
+    $fillMkt = {
+        $t = $script:TxDlg
+        if (-not $t.Emp.Checked -or [string]::IsNullOrWhiteSpace($t.Sym.Text)) { return }
+        $c = Get-CloseOnDate -Ticker $t.Sym.Text.Trim() -Date ($t.Date.Value.ToString("yyyy-MM-dd"))
+        if (-not [double]::IsNaN($c)) { $t.Mkt.Text = "{0:0.####}" -f $c }
+        elseif (-not $t.Mkt.Text) { Request-DailyBars -Symbols @($t.Sym.Text.Trim().ToUpper()) }
+    }
+    $script:TxDlg.FillMkt = $fillMkt
+    $chkEmp.Add_CheckedChanged({
+        $t = $script:TxDlg
+        $t.Mkt.Enabled = $t.Emp.Checked
+        if ($t.Emp.Checked) { $t.Info.ForeColor = $script:Pal.Muted; $t.Info.Text = Tr "Mitarbeiterkauf: Kurs = bezahlter Preis, Marktkurs = Schlusskurs am Kauftag (wird eingesetzt, wenn bekannt). Der Unterschied ist der Rabatt."; & $t.FillMkt }
+    })
+    $dtp.Add_ValueChanged({ & $script:TxDlg.FillMkt })
     $cbType.Add_SelectedIndexChanged({
         $t = $script:TxDlg
         $isDiv = ([string]$t.Type.SelectedItem -eq "Dividende")
         $t.LblPx.Text = if ($isDiv) { "Betrag gesamt" } else { "Kurs je Stück" }
+        $t.Emp.Enabled = ([string]$t.Type.SelectedItem -eq "Kauf"); if (-not $t.Emp.Enabled) { $t.Emp.Checked = $false }
         $t.Info.Text = switch ([string]$t.Type.SelectedItem) {
             "Kauf"      { "Kauf erhöht den Bestand; der EK wird inkl. Gebühren neu berechnet." }
             "Verkauf"   { "Realisierter G/V = (Kurs - EK) x Stück - Gebühren." }
@@ -1139,8 +1165,13 @@ function Show-TransactionDialog {
         if ($null -ne $twin -and [string]$t.Type.SelectedItem -ne "Dividende") {
             if (-not (Confirm-Action -Text ((Tr "Es gibt schon eine ähnliche Buchung: {0} {1} {2:N4} Stück am {3}.`r`n`r`nTrotzdem buchen?") -f [string]$twin.Type, $sym, [double]$twin.Shares, [string]$twin.Date) -Title (Tr "Doppelte Buchung?"))) { return }
         }
+        $mkt = 0.0
+        if ($t.Emp.Checked) {
+            if (-not (Test-DecimalInput $t.Mkt.Text) -or (Parse-DecimalInput $t.Mkt.Text) -le (Parse-DecimalInput $t.Px.Text)) { $t.Info.ForeColor = $colRed; $t.Info.Text = Tr "Marktkurs muss größer als der bezahlte Kurs sein."; return }
+            $mkt = Parse-DecimalInput $t.Mkt.Text
+        }
         $err = Invoke-Transaction -Type ([string]$t.Type.SelectedItem) -Ticker $sym -Shares (Parse-DecimalInput $t.Sh.Text) -Price (Parse-DecimalInput $t.Px.Text) `
-            -Fee (Parse-DecimalInput $t.Fee.Text) -Currency ([string]$t.Cur.SelectedItem) -Date ($t.Date.Value.ToString("yyyy-MM-dd")) -Note $t.Note.Text.Trim() -Broker $t.Broker.Text
+            -Fee (Parse-DecimalInput $t.Fee.Text) -Currency ([string]$t.Cur.SelectedItem) -Date ($t.Date.Value.ToString("yyyy-MM-dd")) -Note $t.Note.Text.Trim() -Broker $t.Broker.Text -MarketPrice $mkt
         if ($err) { $t.Info.ForeColor = $colRed; $t.Info.Text = $err; return }
         Test-ShareMismatchAfterBooking -Ticker $sym
         $t.Dlg.DialogResult = [System.Windows.Forms.DialogResult]::OK
@@ -1319,6 +1350,32 @@ function Show-TransactionHistory {
             & $h.Fill
         }
     })
+    # v15.2: right click on a buy -> mark it as an employee purchase (market price on the day)
+    $txMenu = New-Object System.Windows.Forms.ContextMenuStrip
+    $miEmp = New-Object System.Windows.Forms.ToolStripMenuItem((Tr "Als Mitarbeiterkauf markieren ..."))
+    $miEmp.Add_Click({
+        $h = $script:TxHist
+        if ($h.Grid.SelectedRows.Count -ne 1) { return }
+        $id = [string]$h.Grid.SelectedRows[0].Cells["Id"].Value
+        $tx = @($script:Transactions | Where-Object { [string]$_.Id -eq $id })[0]
+        if ($null -eq $tx -or [string]$tx.Type -ne "Kauf") { $h.Sum.Text = Tr "Nur ein Kauf kann ein Mitarbeiterkauf sein."; return }
+        $cur = if ($tx.PSObject.Properties["MarketPrice"] -and [double]$tx.MarketPrice -gt 0) { [double]$tx.MarketPrice } else { Get-CloseOnDate -Ticker ([string]$tx.Ticker) -Date ([string]$tx.Date) }
+        $pre = if ([double]::IsNaN($cur)) { "" } else { "{0:0.####}" -f $cur }
+        $txt = Read-TextInput -Title (Tr "Mitarbeiterkauf (Rabatt)") -Prompt ((Tr "Marktkurs am {0} ({1}, bezahlt {2:0.####}); leer = normaler Kauf") -f [string]$tx.Date, [string]$tx.Currency, [double]$tx.Price) -Value $pre
+        if ($null -eq $txt) { return }
+        $mp = 0.0
+        if ($txt.Trim()) {
+            if (-not (Test-DecimalInput $txt) -or (Parse-DecimalInput $txt) -le [double]$tx.Price) { $h.Sum.Text = Tr "Marktkurs muss größer als der bezahlte Kurs sein."; return }
+            $mp = Parse-DecimalInput $txt
+        }
+        if ($tx.PSObject.Properties["MarketPrice"]) { $tx.MarketPrice = $mp } else { $tx | Add-Member -NotePropertyName MarketPrice -NotePropertyValue $mp }
+        Save-Transactions
+        & $h.Fill
+        Update-AllUiViews
+    })
+    [void]$txMenu.Items.Add($miEmp)
+    $grid.ContextMenuStrip = $txMenu
+    $grid.Add_CellMouseDown({ param($sender, $e) if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Right -and $e.RowIndex -ge 0) { $sender.ClearSelection(); $sender.Rows[$e.RowIndex].Selected = $true } })
     $btnDel.Add_Click({
         $h = $script:TxHist
         if ($h.Grid.SelectedRows.Count -eq 0) { return }

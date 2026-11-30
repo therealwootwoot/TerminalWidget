@@ -4039,3 +4039,54 @@ Describe "Test fixes (15.1)" {
         [double]::IsNaN($m[0].Pct) | Should -Be $false
     }
 }
+
+Describe "Employee shares, result parts, dashboard 2 (15.2 - 15.6)" {
+    It "keeps the employee discount of open shares and reduces it on a sale" {
+        $tx = @(
+            [pscustomobject]@{ Ticker = "ABBN.SW"; Type = "Kauf"; Date = "2026-11-16"; Shares = 40; Price = 59.4; Fee = 0; Currency = "EUR"; MarketPrice = 69.4 },
+            [pscustomobject]@{ Ticker = "ABBN.SW"; Type = "Verkauf"; Date = "2026-11-20"; Shares = 10; Price = 70; Fee = 0; Currency = "EUR" }
+        )
+        $L = (Get-PortfolioLedger -Transactions $tx -Base "EUR")["ABBN.SW"]
+        [math]::Round($L.DiscountAll, 2) | Should -Be 400
+        [math]::Round($L.Discount, 2) | Should -Be 300
+        $sp = Get-ResultSplit -Ledger (Get-PortfolioLedger -Transactions $tx -Base "EUR")
+        [math]::Round($sp.DiscAll, 2) | Should -Be 400
+    }
+    It "moves the discount out of cost and P/L only when shown apart, total unchanged" {
+        $a = Split-DiscountResult -Cost 1000 -Unreal 300 -Real 50 -DiscOpen 200 -DiscAll 250 -Separate $true
+        $a.Cost | Should -Be 1200; $a.Unreal | Should -Be 100; $a.Real | Should -Be 0; $a.Disc | Should -Be 250
+        ($a.Unreal + $a.Real + $a.Disc) | Should -Be 350
+        (Split-DiscountResult -Cost 1000 -Unreal 300 -Real 50 -DiscOpen 200 -DiscAll 250 -Separate $false).Unreal | Should -Be 300
+    }
+    It "finds a close on the day or shortly before" {
+        $d = [string[]]@("2026-11-13", "2026-11-16"); $c = [double[]]@(68, 69)
+        Get-CloseAtOrBefore -Dates $d -Closes $c -Date "2026-11-15" | Should -Be 68
+        [double]::IsNaN((Get-CloseAtOrBefore -Dates $d -Closes $c -Date "2026-12-30")) | Should -Be $true
+        [double]::IsNaN((Get-CloseAtOrBefore -Dates $d -Closes $c -Date "2026-01-01")) | Should -Be $true
+    }
+    It "prefers stored daily values and marks the rest as rebuilt" {
+        $m = Merge-DailySnapshots -Dates @("2026-11-27", "2026-11-30") -Value 100, 110 -Snapshots @{ "2026-11-30" = 111.5 }
+        $m.Value[1] | Should -Be 111.5
+        $m.Rebuilt[0] | Should -Be $true
+        $m.Rebuilt[1] | Should -Be $false
+        $s = Set-DailySnapshot -Snapshots @{ "2026-01-01" = 1.0; "2026-01-02" = 2.0 } -Date "2026-01-03" -Value 3 -MaxDays 2
+        $s.Count | Should -Be 2
+        $s.ContainsKey("2026-01-01") | Should -Be $false
+    }
+    It "gives hero range starts" {
+        $t = [DateTime]"2026-11-30"
+        Get-HeroRangeStart -Range "1M" -Today $t | Should -Be "2026-10-30"
+        Get-HeroRangeStart -Range "YTD" -Today $t | Should -Be "2025-12-31"
+        Get-HeroRangeStart -Range "MAX" -Today $t | Should -Be ""
+    }
+    It "builds daily returns without counting purchases" {
+        $m = Get-DailyReturnMap -Dates @("2026-11-27", "2026-11-30") -Value 100, 210 -Invested 100, 200
+        [math]::Round($m["2026-11-30"], 4) | Should -Be 10
+    }
+    It "groups expected dividends into the next 12 months" {
+        $r = @(Get-DividendMonths -Items @([pscustomobject]@{ Date = "2027-05-10"; Value = 30 }, [pscustomobject]@{ Date = "2027-05-20"; Value = 5 }, [pscustomobject]@{ Date = "2028-01-01"; Value = 9 }) -Today ([DateTime]"2026-11-30"))
+        $r.Count | Should -Be 12
+        $r[0].Key | Should -Be "2026-11"
+        ($r | Where-Object { $_.Key -eq "2027-05" }).Amount | Should -Be 35
+    }
+}

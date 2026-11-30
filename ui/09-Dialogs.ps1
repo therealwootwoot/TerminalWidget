@@ -237,7 +237,7 @@ function Show-AnalysisDialog {
     Style-DataGrid -Grid $grid
     foreach ($cd in @(@("Ticker", "Ticker", 80, ""), @("Since", "Seit", 70, ""), @("Shares", "Stück", 84, ""), @("Value", "Wert", 96, "PRICE"), @("Cost", "Einstand", 96, "EK"),
                       @("Unreal", "Unrealisiert", 96, "UNREALIZED"), @("Real", "Realisiert", 90, "REALIZED"), @("Div", "Dividenden", 86, ""),
-                      @("Total", "Gesamt", 96, "TOTALRET"), @("Pct", "Gesamt %", 74, "TOTALRET"), @("Xirr", "XIRR p.a.", 74, "XIRR"))) {
+                      @("Total", "Gesamt", 96, "TOTALRET"), @("Pct", "Gesamt %", 74, "TOTALRET"), @("Xirr", "XIRR p.a.", 74, "XIRR"), @("Disc", "Rabatt", 84, ""))) {
         $ci = $grid.Columns.Add($cd[0], $cd[1])
         $col = $grid.Columns[$ci]
         $col.FillWeight = [float](S $cd[2])
@@ -246,6 +246,11 @@ function Show-AnalysisDialog {
         if ($cd[3]) { $col.ToolTipText = Get-GlossaryShort -Key $cd[3] }
     }
     $grid.AutoSizeColumnsMode = [System.Windows.Forms.DataGridViewAutoSizeColumnsMode]::Fill
+    # v15.2: employee discount, shown after the dividends and only when there is one
+    $grid.Columns["Disc"].HeaderText = Tr "Rabatt"
+    $grid.Columns["Disc"].DisplayIndex = $grid.Columns["Div"].DisplayIndex + 1
+    $grid.Columns["Disc"].Visible = $false
+    $grid.Columns["Disc"].ToolTipText = Tr "Rabatt (Mitarbeiterkauf): Marktkurs am Kauftag minus bezahlter Preis. Getrennt gezeigt: Einstand und Unrealisiert rechnen mit dem Marktkurs, der Rabatt steht in dieser Spalte. Sonst ist er im Ergebnis enthalten und hier nur zur Info."
     $grid.Add_CellDoubleClick({
         param($sender, $e)
         if ($e.RowIndex -lt 0 -or $e.RowIndex -ge $sender.Rows.Count - 1) { return }   # the last row is the sum
@@ -260,6 +265,14 @@ function Show-AnalysisDialog {
     $pr.Controls.Add($lblRv)
     $cbRv = New-V8Combo $pr @((Tr "Ergebnis je Position"), (Tr "Währungseffekt"), (Tr "Stand an einem Tag"), (Tr "Zeitraum")) (Tr "Ergebnis je Position") (S 70) (S 1) (S 200)
     $cbRv.AccessibleName = Tr "Anzeigen"
+    # v15.2: employee discount apart or inside the result (default: inside)
+    $chkDisc = New-Object System.Windows.Forms.CheckBox
+    $chkDisc.Text = Tr "Rabatt getrennt zeigen"; $chkDisc.ForeColor = $p.Text
+    $chkDisc.SetBounds((S 796), (S 2), (S 180), (S 22)); $chkDisc.Anchor = $aT -bor $aR
+    $chkDisc.Checked = [bool]$script:Config.DiscountSeparate
+    $chkDisc.Visible = $false
+    $chkDisc.Add_CheckedChanged({ param($sender, $e) $script:Config.DiscountSeparate = $sender.Checked; Save-Config; $script:DiscCache.Key = ""; Update-AnalysisReturns; Update-AllUiViews })
+    $pr.Controls.Add($chkDisc)
     $lblFxInfo = New-Object System.Windows.Forms.Label
     $lblFxInfo.SetBounds((S 284), (S 4), (S 690), (S 18)); $lblFxInfo.Anchor = $aT -bor $aL -bor $aR; $lblFxInfo.AutoEllipsis = $true
     $lblFxInfo.ForeColor = $p.Muted
@@ -400,7 +413,7 @@ function Show-AnalysisDialog {
         Dlg = $dlg; Status = $lblStatus; Reload = $btnReload; Base = $cbBase; Bench = $tbBench; BaseLabel = $lblBase; BenchLabel = $lblBench
         Pages = $pages; PageButtons = $pageBtns; Page = "Perf"
         Chart = $chart; Sum = $lblSum; KpiPanel = $kpiPanel; Kpi = @(); RangeButtons = $rangeBtns; HoverIdx = -1; Geom = $null
-        RetGrid = $grid; RetNote = $lblRetNote
+        RetGrid = $grid; RetNote = $lblRetNote; DiscChk = $chkDisc
         Bars = $bars; AllocWarn = $lblWarn; ProfGrid = $pg; DimButtons = $dimBtns; Dim = "Position"; Groups = @()
         Model = $null; Failed = @()
     }
