@@ -1867,6 +1867,7 @@ function Get-StartPartText {
     }
 }
 Write-WidgetLog ("Startup: main script ready after {0} ms" -f $script:StartWatch.ElapsedMilliseconds)
+Write-WidgetLog ("Startup: splash {0}" -f $(if ($script:SplashInfo) { $script:SplashInfo } else { "not started (ui\00-Start.ps1 missing?)" }))
 # v17.1: rarely used parts are loaded the first time one of their functions is called
 # (stubs with the same names load the part, then call the real function). They only
 # define functions and $script: values, so loading them later changes nothing else.

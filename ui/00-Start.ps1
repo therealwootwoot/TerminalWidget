@@ -96,8 +96,14 @@ function Show-StartSplash {
         $f.Add_Paint({ param($sender, $e) $pn = New-Object System.Drawing.Pen($script:Splash.Accent, 1); $e.Graphics.DrawRectangle($pn, 0, 0, $sender.Width - 1, $sender.Height - 1); $pn.Dispose() })
         $script:Splash = @{ Form = $f; Fill = $fill; Track = $track; Status = $status; Accent = $ac; Steps = 0 }
         $f.Show()
+        # a hidden / minimized start (.bat: start /min, -WindowStyle Hidden) can hand its show state
+        # to the first window of the process - make sure the splash is really visible
+        if ($f.WindowState -ne [System.Windows.Forms.FormWindowState]::Normal) { $f.WindowState = [System.Windows.Forms.FormWindowState]::Normal }
+        $f.Visible = $true
+        $f.BringToFront()
         $f.Refresh()
-    } catch { $script:Splash = $null }
+        $script:SplashInfo = "shown {0}x{1} at {2},{3} state {4}" -f $f.Width, $f.Height, $f.Left, $f.Top, $f.WindowState
+    } catch { $script:SplashInfo = "failed: " + $_.Exception.Message; $script:Splash = $null }
 }
 
 function Update-StartSplash {
