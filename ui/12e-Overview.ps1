@@ -305,7 +305,7 @@ function Get-DashBlockInfo {
         "Dates"      { return @{ Name = "Nächste Termine"; Span = 4; MinH = 190; Grow = 0.7 } }
         "Income"     { return @{ Name = "Gebuchte Dividenden"; Span = 4; MinH = 170; Grow = 0.2 } }
         "Risk"       { return @{ Name = "Risiko auf einen Blick"; Span = 4; MinH = 170; Grow = 0.2 } }
-        "Records"    { return @{ Name = "Rekorde"; Span = 4; MinH = 190; Grow = 0.2 } }
+        "Records"    { return @{ Name = "Rekorde"; Span = 4; MinH = 204; Grow = 0.2 } }
         "Health"     { return @{ Name = "Datenzustand"; Span = 4; MinH = 170; Grow = 0.2 } }
         "News"       { return @{ Name = "Neueste Meldungen"; Span = 12; MinH = 200; Grow = 0.5 } }
     }
