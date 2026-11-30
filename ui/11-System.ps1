@@ -945,7 +945,7 @@ function Show-SettingsDialog {
     }
     # style cards show the current choice (the preview is still off while building)
     $cbStyle.SelectedIndex = -1
-    $cbStyle.SelectedIndex = $(if ([string]$cfg.UiStyle -eq "Fresh") { 1 } else { 0 })
+    $cbStyle.SelectedIndex = 0   # v16.6: only Fresh is left
     $start = if ($Page -and $pageIds -contains $Page) { $Page } elseif ($pageIds -contains [string]$cfg.SettingsPage) { [string]$cfg.SettingsPage } else { "Design" }
     Show-SettingsPage $start
     Update-SettingsMarkers
