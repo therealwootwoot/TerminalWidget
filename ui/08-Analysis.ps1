@@ -377,7 +377,82 @@ function Update-AnalysisReturns {
     & $sign $row.Cells["Xirr"] ([double]$m.TotalXirr)
     $g.ResumeLayout()
     $g.ClearSelection()
-    $ac.RetNote.Text = "Beträge in {0}. Einstand = gleitender Durchschnitt zum Wechselkurs am Kauftag (inkl. Kaufgebühren), Splits berücksichtigt. Gesamt % bezieht sich auf alle Käufe. XIRR ab 30 Tagen Haltedauer." -f $m.Base
+    Set-ReturnsNote
+    Update-AnalysisReturnsView
+}
+
+$script:AnaWantFx = $false
+function Update-AnalysisReturnsView {
+    # v12.6: the returns page shows either the result per position or the currency effect
+    $ac = $script:AnaCtl
+    if ($null -eq $ac -or $null -eq $ac.FxGrid) { return }
+    $fx = ([int]$ac.RetShow.SelectedIndex -eq 1)
+    $ac.FxGrid.Visible = $fx
+    $ac.RetGrid.Visible = -not $fx
+    if ($null -eq $ac.Model) { return }
+    if ($fx) { Update-AnalysisFxEffect }
+    else {
+        $ac.FxInfo.Text = ""
+        Set-ReturnsNote
+    }
+}
+
+function Set-ReturnsNote {
+    $ac = $script:AnaCtl
+    $ac.RetNote.Text = (Tr "Beträge in {0}. Einstand = gleitender Durchschnitt zum Wechselkurs am Kauftag (inkl. Kaufgebühren), Splits berücksichtigt. Gesamt % bezieht sich auf alle Käufe. XIRR ab 30 Tagen Haltedauer.") -f $ac.Model.Base
+}
+
+function Update-AnalysisFxEffect {
+    $ac = $script:AnaCtl
+    if ($null -eq $ac -or $null -eq $ac.FxGrid -or $null -eq $ac.Model) { return }
+    $g = $ac.FxGrid
+    $g.Rows.Clear()
+    $base = [string]$ac.Model.Base
+    $fb = @{}
+    foreach ($k in $script:FxFromEur.Keys) { $fb[$k] = [double]$script:FxFromEur[$k] }
+    $ledger = Get-PortfolioLedger -Transactions $script:Transactions.ToArray() -Base $base -History (Get-FxHistoryMap) -FallbackFromEur $fb -Splits (Get-SplitMap)
+    $list = New-Object System.Collections.Generic.List[object]
+    $left = New-Object System.Collections.Generic.List[string]
+    foreach ($sym in @($ledger.Keys | Sort-Object)) {
+        $L = $ledger[$sym]
+        if ($L.Shares -le 0.000001) { continue }
+        $px = Get-AnalysisPriceNow -Sym $sym -Base $base
+        $fxNow = if ($L.Currency -eq $base) { 1.0 } else { [double](Convert-CurrencyValue -Amount 1.0 -FromCurrency $L.Currency -ToCurrency $base) }
+        # a rate of exactly 1 between two different currencies means: no rate loaded yet
+        if ([double]::IsNaN($px) -or $L.Mixed -or $fxNow -le 0 -or ($L.Currency -ne $base -and $fxNow -eq 1.0)) { $left.Add($sym); continue }
+        $e = Get-FxEffect -CostBase $L.Cost -CostNative $L.CostNative -ValueNative ($L.Shares * $px / $fxNow) -FxNow $fxNow
+        if ($null -eq $e) { $left.Add($sym); continue }
+        $list.Add([PSCustomObject]@{ Ticker = $sym; Cur = $L.Currency; E = $e; FxNow = $fxNow; Cost = $L.Cost; Approx = $L.Approx })
+    }
+    $pct = { param([double]$v) "{0:+0.0;-0.0;0.0} %" -f $v }
+    $paint = { param($cell, [double]$v) if ([math]::Abs($v) -gt 0.004) { $cell.Style.ForeColor = $(if ($v -ge 0) { $script:colGreen } else { $script:colRed }) } }
+    $sum = @{ Cost = 0.0; Value = 0.0; Total = 0.0; Market = 0.0; Cur = 0.0 }
+    foreach ($r in @($list | Sort-Object -Property @{ Expression = { $_.E.Value }; Descending = $true }, Ticker)) {
+        $e = $r.E
+        $foreign = ($r.Cur -ne $base)
+        $mark = if ($r.Approx) { "~" } else { "" }
+        $i = $g.Rows.Add($r.Ticker, $r.Cur, $(if ($foreign) { $mark + ("{0:N4}" -f $e.FxBuy) } else { "-" }), $(if ($foreign) { "{0:N4}" -f $r.FxNow } else { "-" }),
+            $(if ($foreign) { & $pct $e.FxChangePct } else { "-" }), ("{0:N2}" -f $r.Cost), ("{0:N2}" -f $e.Value), (Format-Signed $e.Total),
+            (Format-Signed $e.Market), $(if ($foreign) { $mark + (Format-Signed $e.Currency) } else { "-" }), (& $pct $e.MarketPct), $(if ($foreign) { & $pct $e.CurrencyPct } else { "-" }))
+        $row = $g.Rows[$i]
+        foreach ($pair in @(@("Total", $e.Total), @("Market", $e.Market), @("CurGain", $e.Currency), @("MarketPct", $e.Market), @("CurPct", $e.Currency), @("FxChg", $e.FxChangePct))) { & $paint $row.Cells[$pair[0]] ([double]$pair[1]) }
+        $sum.Cost += $r.Cost; $sum.Value += $e.Value; $sum.Total += $e.Total; $sum.Market += $e.Market; $sum.Cur += $e.Currency
+    }
+    if ($list.Count -gt 0) {
+        $i = $g.Rows.Add((Tr "Summe"), "", "", "", "", ("{0:N2}" -f $sum.Cost), ("{0:N2}" -f $sum.Value), (Format-Signed $sum.Total), (Format-Signed $sum.Market), (Format-Signed $sum.Cur),
+            (& $pct ($sum.Market / $sum.Cost * 100.0)), (& $pct ($sum.Cur / $sum.Cost * 100.0)))
+        $row = $g.Rows[$i]
+        $row.DefaultCellStyle.Font = $fontBadge
+        $row.DefaultCellStyle.BackColor = $script:Pal.Input
+        foreach ($pair in @(@("Total", $sum.Total), @("Market", $sum.Market), @("CurGain", $sum.Cur), @("MarketPct", $sum.Market), @("CurPct", $sum.Cur))) { & $paint $row.Cells[$pair[0]] ([double]$pair[1]) }
+        $ac.FxInfo.Text = (Tr "Offene Positionen in {0}: Kurs {1}, Währung {2} auf den Einstand.") -f $base, (& $pct ($sum.Market / $sum.Cost * 100.0)), (& $pct ($sum.Cur / $sum.Cost * 100.0))
+    } else {
+        $ac.FxInfo.Text = Tr "Keine offenen Positionen mit Buchungen, Kurs und Wechselkurs."
+    }
+    $g.ClearSelection()
+    $note = Tr "Kursgewinn: Kursänderung zum durchschnittlichen Wechselkurs deiner Käufe. Währungsgewinn: Änderung des Wechselkurses auf den heutigen Wert. Zusammen ergeben sie den unrealisierten Gewinn. Stück laut Buchungen; FX = Basiswährung je 1 Einheit."
+    if ($left.Count -gt 0) { $note = (Tr "Nicht enthalten:") + " " + ($left -join ", ") + ". " + $note }
+    $ac.RetNote.Text = $note
 }
 
 function Get-AllocationItems {
@@ -835,6 +910,14 @@ function Get-AnalysisReportSections {
     } elseif ($warn.Count -gt 0) { & $sec "Hinweise" @() @() ($warn -join "  |  ") }
 
     & $fromGrid "Rendite je Position" $ac.RetGrid
+    # only when there is something to say: a position in a foreign currency
+    if ($null -ne $ac.FxGrid) {
+        Update-AnalysisFxEffect
+        if (@($ac.FxGrid.Rows | Where-Object { $_.Cells["Cur"].Value -and [string]$_.Cells["Cur"].Value -ne $base }).Count -gt 0) {
+            & $fromGrid "Währungseffekt" $ac.FxGrid ([string]$ac.RetNote.Text)
+        }
+        Update-AnalysisReturnsView
+    }
 
     $keepDim = [string]$ac.Dim
     try {

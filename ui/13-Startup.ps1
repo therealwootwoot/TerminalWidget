@@ -1679,6 +1679,50 @@ function Invoke-SmokeTest {
             foreach ($tx in $before) { $script:Transactions.Add($tx) }
         }
     } 18000
+    Invoke-SmokeStep "V12.6 currency effect" {
+        $before = $script:Transactions.ToArray()
+        $wasPriv = $script:Config.PrivacyMode
+        try {
+            $mk = { param($d, $s, $n, $px, $c) [PSCustomObject]@{ Id = [Guid]::NewGuid().ToString("N"); Date = $d; Ticker = $s; Type = "Kauf"; Shares = [double]$n; Price = [double]$px; Fee = 1.0; Currency = $c; Realized = 0.0; Note = "smoke"; Broker = "" } }
+            $script:Transactions.Clear()
+            foreach ($tx in @((& $mk "2024-09-03" "NVDA" 20 108 "USD"), (& $mk "2025-04-08" "MSFT" 5 360 "USD"))) { $script:Transactions.Add($tx) }
+            foreach ($priv in @($false, $true)) {
+                $script:Config.PrivacyMode = $priv
+                $script:AnaWantFx = $true
+                & $probeRun { Show-AnalysisDialog -Page "Ret" } {
+                    $ac = $script:AnaCtl
+                    if ($null -eq $ac -or $null -eq $ac.FxGrid) { return "window not open" }
+                    if ($null -eq $ac.Model) { return "analysis still loading" }
+                    if (-not $ac.FxGrid.Visible -or $ac.RetGrid.Visible) { return "view not switched" }
+                    if ($ac.FxGrid.Rows.Count -ne 3) { return "rows: $($ac.FxGrid.Rows.Count) $($ac.RetNote.Text)" }
+                    $ac.Dlg.Refresh()
+                    if ($script:Config.PrivacyMode) {
+                        & $script:SmokeShot "57-currency-effect-privacy" $ac.Dlg
+                        foreach ($r in $ac.FxGrid.Rows) { foreach ($n in @("Cost", "Value", "Total", "Market", "CurGain")) { if ([string]$r.Cells[$n].FormattedValue -match '\d') { return "amount visible in $n" } } }
+                        $html = Join-Path $env:TEMP "tw-fx-report.html"
+                        [void](Export-AnalysisReport -Path $html)
+                        $text = [IO.File]::ReadAllText($html)
+                        Remove-Item $html -ErrorAction SilentlyContinue
+                        if ($text -notmatch 'hrungseffekt') { return "report without currency effect" }
+                        if (-not $ac.FxGrid.Visible) { return "report changed the view" }
+                    } else {
+                        & $script:SmokeShot "56-currency-effect" $ac.Dlg
+                        $script:SmokeNotes.Add("currency effect: $($ac.FxInfo.Text)")
+                        $ac.RetShow.SelectedIndex = 0
+                        if ($ac.FxGrid.Visible -or -not $ac.RetGrid.Visible) { return "switch back" }
+                        $ac.Dlg.Refresh()
+                        & $script:SmokeShot "58-returns-page" $ac.Dlg
+                    }
+                    return ""
+                } 6000
+            }
+        } finally {
+            $script:AnaWantFx = $false
+            $script:Config.PrivacyMode = $wasPriv
+            $script:Transactions.Clear()
+            foreach ($tx in $before) { $script:Transactions.Add($tx) }
+        }
+    } 18000
     Invoke-SmokeStep "V12.0 full report" {
         $keepP = $script:Config.PrivacyMode
         try {
@@ -1703,7 +1747,7 @@ function Invoke-SmokeTest {
                         if ($html -match 'text-anchor="end" dominant-baseline') { return "axis amounts in private report" }
                         # strict: apart from the key figures (masked by id) a number may only stand in these columns
                         $free = @("Ticker", "Seit", "XIRR p.a.", "Gruppe", "Anteil", "Jahr", "Jan", "Feb", "Mär", "Mrz", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez", "Gesamt %", "Kennzahl", "Depot", "Benchmark",
-                            "Rendite", "zum Vorjahr", "Rhythmus", "Letzte", "Pro Jahr", "auf EK", "Nächster Ex-Tag", "Zahltag", "Quartalszahlen")
+                            "Rendite", "FX Kauf", "FX heute", "zum Vorjahr", "Rhythmus", "Letzte", "Pro Jahr", "auf EK", "Nächster Ex-Tag", "Zahltag", "Quartalszahlen")
                         $sectionNo = 0
                         foreach ($part in [regex]::Split($html, '(?=<h2>)')) {
                             if ($part -notmatch '<h2>') { continue }

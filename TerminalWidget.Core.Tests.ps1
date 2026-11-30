@@ -3750,3 +3750,30 @@ Describe "Closed trades (12.4)" {
         Get-TradeStats -Trades @() | Should -BeNullOrEmpty
     }
 }
+
+Describe "Currency effect (12.6)" {
+    It "splits the result into price and exchange rate, adding up exactly" {
+        # bought for 1000 USD at 0.90 EUR, now worth 1200 USD at 0.80 EUR
+        $e = Get-FxEffect -CostBase 900 -CostNative 1000 -ValueNative 1200 -FxNow 0.8
+        [math]::Round($e.Market, 4) | Should -Be 180
+        [math]::Round($e.Currency, 4) | Should -Be -120
+        [math]::Round($e.Total, 4) | Should -Be 60
+        [math]::Round($e.MarketPct, 4) | Should -Be 20
+        [math]::Round($e.FxChangePct, 4) | Should -Be -11.1111
+        Get-FxEffect -CostBase 0 -CostNative 0 -ValueNative 1 -FxNow 1 | Should -BeNullOrEmpty
+    }
+    It "keeps the cost in the booking currency through buys, sales and mixed currencies" {
+        $h = @{ "USD" = @{ Dates = @("2025-01-02", "2025-06-02"); Rates = @(1.25, 1.00) } }
+        $tx = @(
+            [PSCustomObject]@{ Date = "2025-01-02"; Ticker = "AAA"; Type = "Kauf"; Shares = 10; Price = 100; Fee = 0; Currency = "USD" }
+            [PSCustomObject]@{ Date = "2025-06-02"; Ticker = "AAA"; Type = "Kauf"; Shares = 10; Price = 200; Fee = 0; Currency = "USD" }
+            [PSCustomObject]@{ Date = "2025-07-01"; Ticker = "AAA"; Type = "Verkauf"; Shares = 5; Price = 250; Fee = 0; Currency = "USD" }
+        )
+        $L = (Get-PortfolioLedger -Transactions $tx -Base "EUR" -History $h)["AAA"]
+        [math]::Round($L.CostNative, 4) | Should -Be 2250
+        [math]::Round($L.Cost, 4) | Should -Be 2100
+        $L.Mixed | Should -BeFalse
+        $tx += [PSCustomObject]@{ Date = "2025-08-01"; Ticker = "AAA"; Type = "Kauf"; Shares = 1; Price = 100; Fee = 0; Currency = "EUR" }
+        (Get-PortfolioLedger -Transactions $tx -Base "EUR" -History $h)["AAA"].Mixed | Should -BeTrue
+    }
+}
