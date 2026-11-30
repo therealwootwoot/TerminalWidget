@@ -751,7 +751,7 @@ function Set-DarkScrollBars {
     try {
         if (-not ("TwUxThemeV71" -as [type])) {
             if (-not [int]$script:Pal.DwmDark) { return }   # nothing was ever darkened
-            Add-Type -TypeDefinition @"
+            Add-TwType -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public class TwUxThemeV71 {

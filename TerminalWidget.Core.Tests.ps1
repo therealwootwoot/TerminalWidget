@@ -4114,3 +4114,30 @@ Describe "News, glance, tray (16.2 - 16.4)" {
         Format-TrayPillText -Pct ([double]::NaN) | Should -Be ""
     }
 }
+
+Describe "Start phase (17.1)" {
+    It "compiles a helper type once into the cache and loads the DLL next time" {
+        $dir = Join-Path ([IO.Path]::GetTempPath()) ("tw-typecache-test-{0}" -f [Guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        $part = Join-Path (Join-Path $PSScriptRoot "ui") "00-Start.ps1"
+        $exe = (Get-Process -Id $PID).Path
+        $cmd = '$env:TW_SMOKE_TEST = "1"; $env:TW_SMOKE_DIR = "' + $dir + '"; Add-Type -AssemblyName System.Windows.Forms; . "' + $part + '"; Add-TwType -TypeDefinition "public class TwCacheProbe171 { public static int Answer() { return 42; } }"; [TwCacheProbe171]::Answer()'
+        $first = & $exe -NoProfile -Command $cmd
+        @(Get-ChildItem -Path (Join-Path $dir "typecache") -Filter "tw-*.dll" | Where-Object { $_.Name -notlike "*.part.dll" }).Count | Should -Be 1
+        $second = & $exe -NoProfile -Command $cmd
+        "$first".Trim() | Should -Be "42"
+        "$second".Trim() | Should -Be "42"
+        Remove-Item -Path $dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    It "writes one line per start with the steps" {
+        $dir = Join-Path ([IO.Path]::GetTempPath()) ("tw-start-test-{0}" -f [Guid]::NewGuid().ToString("N"))
+        $script:StartWatch = [System.Diagnostics.Stopwatch]::StartNew()
+        . (Join-Path (Join-Path $PSScriptRoot "ui") "00-Start.ps1")
+        Set-StartStep "A"; Set-StartStep "B"
+        Write-StartTimes -Dir $dir -Version "17.1"
+        $l = @(Get-Content -Path (Join-Path $dir "startup-times.log") -Encoding UTF8)
+        $l.Count | Should -Be 1
+        $l[0] | Should -Match "v17\.1 .*A=\d+; B=\d+"
+        Remove-Item -Path $dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
