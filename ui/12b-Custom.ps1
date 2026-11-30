@@ -68,7 +68,7 @@ foreach ($pair in @(
     @('Ist in Ordnung', 'This is fine'),
     @('Wieder einblenden', 'Show again'),
     @('Neu prüfen', 'Check again'),
-    @('{0} Fehler, {1} Warnungen, {2} Hinweise  ({3} Buchungen, {4} Positionen)', '{0} errors, {1} warnings, {2} notes  ({3} bookings, {4} positions)'),
+    @('Fehler: {0}   Warnungen: {1}   Hinweise: {2}   (Buchungen: {3}, Positionen: {4})', 'Errors: {0}   Warnings: {1}   Notes: {2}   (bookings: {3}, positions: {4})'),
     @('Keine offenen Auffälligkeiten ({0} Buchungen, {1} Positionen).', 'Nothing open to check ({0} bookings, {1} positions).'),
     @('Ausgeblendet: {0}', 'Hidden: {0}'),
     @('Aktiensplits nicht geladen für {0}: Befunde zu Stückzahlen können dort falsch sein.', 'Stock splits not loaded for {0}: findings about share counts may be wrong there.'),

@@ -1412,7 +1412,7 @@ function Update-BookingCheck {
         elseif ($f.Level -eq "warn") { $row.Cells["Level"].Style.ForeColor = $script:Pal.Accent }
     }
     $nBook = @($txs).Count
-    $sum = (Tr "{0} Fehler, {1} Warnungen, {2} Hinweise  ({3} Buchungen, {4} Positionen)") -f $count.error, $count.warn, $count.info, $nBook, $script:Portfolio.Count
+    $sum = (Tr "Fehler: {0}   Warnungen: {1}   Hinweise: {2}   (Buchungen: {3}, Positionen: {4})") -f $count.error, $count.warn, $count.info, $nBook, $script:Portfolio.Count
     if (($count.error + $count.warn + $count.info) -eq 0) { $sum = (Tr "Keine offenen Auffälligkeiten ({0} Buchungen, {1} Positionen).") -f $nBook, $script:Portfolio.Count }
     if ($nHidden -gt 0) { $sum += "   " + ((Tr "Ausgeblendet: {0}") -f $nHidden) }
     $c.Summary.Text = $sum
@@ -1477,6 +1477,10 @@ function Show-BookingCheck {
     $grid = New-V8Grid $dlg (S 12) (S 58) (S 936) (S 346)
     $grid.Anchor = $aT -bor $aB -bor $aL -bor $aR
     foreach ($cd in @(@("Level", "Stufe", 90), @("Ticker", "Symbol", 76), @("Date", "Datum", 90), @("Problem", "Befund", 380), @("Hint", "Was tun", 300))) { Add-V8Column $grid $cd[0] $cd[1] $cd[2] -ReadOnly }
+    # long findings wrap instead of being cut off
+    foreach ($n in @("Problem", "Hint")) { $grid.Columns[$n].DefaultCellStyle.WrapMode = [System.Windows.Forms.DataGridViewTriState]::True }
+    $grid.AutoSizeRowsMode = [System.Windows.Forms.DataGridViewAutoSizeRowsMode]::AllCells
+    $grid.DefaultCellStyle.Padding = New-Object System.Windows.Forms.Padding(0, (S 4), 0, (S 4))
     $detail = New-V8Label $dlg "" (S 12) (S 410) (S 936) (S 56) -Muted
     $detail.Anchor = $aB -bor $aL -bor $aR
     $bPos = New-V8Button $dlg (Tr "Position öffnen") (S 12) (S 478) (S 140)
