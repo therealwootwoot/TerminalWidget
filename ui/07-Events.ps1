@@ -238,17 +238,36 @@ function Check-MarketOpenNotifications {
 
 function Update-TrayIcon {
     # Small up/down triangle in the tray & title bar instead of the generic app icon
-    param([string]$Key)
-    if ($Key -eq $script:LastTrayIconKey) { return }
-    $script:LastTrayIconKey = $Key
-    $bmp = New-Object System.Drawing.Bitmap 16, 16
+    # v16.4: with TrayPill the icon is a coloured pill with the day change (number without sign, colour = direction)
+    param([string]$Key, [double]$Pct = [double]::NaN)
+    $pillTxt = ""
+    if ([bool]$script:Config.TrayPill -and $Key -ne "none" -and -not [double]::IsNaN($Pct)) { $pillTxt = Format-TrayPillText -Pct $Pct }
+    $fullKey = "{0}|{1}" -f $Key, $pillTxt
+    if ($fullKey -eq $script:LastTrayIconKey) { return }
+    $script:LastTrayIconKey = $fullKey
+    $isz = [System.Windows.Forms.SystemInformation]::SmallIconSize
+    $bmp = if ($pillTxt) { New-Object System.Drawing.Bitmap ([math]::Max(16, $isz.Width)), ([math]::Max(16, $isz.Height)) } else { New-Object System.Drawing.Bitmap 16, 16 }
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     try {
         $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
         $g.Clear([System.Drawing.Color]::Transparent)
         $colr = switch ($Key) { "up" { $colGreen } "down" { $colRed } default { $script:Pal.Neutral } }
         $br = New-Object System.Drawing.SolidBrush($colr)
-        if ($Key -eq "up") {
+        if ($pillTxt) {
+            $W = $bmp.Width; $H = $bmp.Height
+            $ph = [int]($H * 0.78); $py = [int](($H - $ph) / 2)
+            $deep = [System.Drawing.Color]::FromArgb(255, [int]($colr.R * 0.62), [int]($colr.G * 0.62), [int]($colr.B * 0.62))
+            $gb = New-Object System.Drawing.Drawing2D.LinearGradientBrush((New-Object System.Drawing.Rectangle(0, $py, $W, $ph)), $colr, $deep, [single]90)
+            Fill-RoundedRect $g $gb (New-Object System.Drawing.RectangleF(0.5, [float]$py, [float]($W - 1), [float]$ph)) ([float]($ph / 2.2)) $null 0
+            $gb.Dispose()
+            $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
+            $fs = [single]($H * 0.62)
+            $fnt = New-Object System.Drawing.Font("Segoe UI", $fs, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+            while ($g.MeasureString($pillTxt, $fnt).Width -gt ($W + 2) -and $fs -gt 6) { $fnt.Dispose(); $fs -= 0.5; $fnt = New-Object System.Drawing.Font("Segoe UI", $fs, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel) }
+            $sf = New-Object System.Drawing.StringFormat; $sf.Alignment = [System.Drawing.StringAlignment]::Center; $sf.LineAlignment = [System.Drawing.StringAlignment]::Center
+            $g.DrawString($pillTxt, $fnt, [System.Drawing.Brushes]::White, (New-Object System.Drawing.RectangleF(-1, ([float]$py + 0.5), [float]($W + 2), [float]$ph)), $sf)
+            $fnt.Dispose(); $sf.Dispose()
+        } elseif ($Key -eq "up") {
             $g.FillPolygon($br, [System.Drawing.PointF[]]@((New-Object System.Drawing.PointF(8, 1)), (New-Object System.Drawing.PointF(15, 14)), (New-Object System.Drawing.PointF(1, 14))))
         } elseif ($Key -eq "down") {
             $g.FillPolygon($br, [System.Drawing.PointF[]]@((New-Object System.Drawing.PointF(1, 2)), (New-Object System.Drawing.PointF(15, 2)), (New-Object System.Drawing.PointF(8, 15))))
@@ -456,11 +475,12 @@ function Update-AllUiViews {
         Update-LiveTitle -Symbol $sym -PriceText ("{0:N2} {1}" -f $dispPrice, $curr) -Pct ([double]$q.ChangePct)
         # v4.9.5: the tray icon follows the depot's day result (setting), else the ticker
         $trayKey = if ($q.ChangePct -ge 0) { "up" } else { "down" }
+        $trayPct = [double]$q.ChangePct
         if ([bool]$script:Config.TrayFollowsDepot -and $script:Portfolio.Count -gt 0) {
             $ptT = Get-PortfolioDayTotals -Currency $baseCur
-            if ($ptT.Ok) { $trayKey = Get-DirectionKey -Pct ([double]$ptT.DayPct) }
+            if ($ptT.Ok) { $trayKey = Get-DirectionKey -Pct ([double]$ptT.DayPct); $trayPct = [double]$ptT.DayPct }
         }
-        Update-TrayIcon -Key $trayKey
+        Update-TrayIcon -Key $trayKey -Pct $trayPct
     } else {
         $lblLivePrice.Text = "--.-- $curr"
         $lblDayChange.ForeColor = $p.Muted

@@ -2107,8 +2107,10 @@ Describe "Design (v5.2)" {
         $f.CardRadius | Should -BeGreaterThan 0
         $f.Gap | Should -BeGreaterThan $r.Gap
         $f.RowH | Should -Be 32
-        (Get-UiSpec -Style "nonsense" -Density "Compact").Style | Should -Be "Refined"
-        (Get-UiSpec -Density "Compact").RowH | Should -Be 21
+        # v16.6: anything but the old "Refined" value is Fresh now
+        (Get-UiSpec -Style "nonsense" -Density "Compact").Style | Should -Be "Fresh"
+        (Get-UiSpec -Style "Refined" -Density "Compact").RowH | Should -Be 21
+        @(Get-UiStyles) -join "," | Should -Be "Fresh"
     }
     It "reads the Windows accent colour" {
         (ConvertFrom-AbgrDword -Value 0xFFD77800) -join "," | Should -Be "0,120,215"
@@ -4088,5 +4090,27 @@ Describe "Employee shares, result parts, dashboard 2 (15.2 - 15.6)" {
         $r.Count | Should -Be 12
         $r[0].Key | Should -Be "2026-11"
         ($r | Where-Object { $_.Key -eq "2027-05" }).Amount | Should -Be 35
+    }
+}
+
+Describe "News, glance, tray (16.2 - 16.4)" {
+    It "adds the suggested feeds once, without doubles" {
+        $a = @(Add-SuggestedNewsSources -Sources @())
+        $a.Count | Should -Be @(Get-SuggestedNewsSources).Count
+        @(Add-SuggestedNewsSources -Sources $a).Count | Should -Be $a.Count
+        @($a | Where-Object { $_.Url -like "*derstandard.at/rss/wirtschaft" }).Count | Should -Be 1
+        ($a | Where-Object { $_.Name -like "ABB*" }).Ticker | Should -Be "ABBN.SW"
+    }
+    It "puts depot dates first" {
+        $d = @([pscustomobject]@{ Ticker = "NVDA"; Days = 2 }, [pscustomobject]@{ Ticker = "ABBN.SW"; Days = 9 })
+        (@(Select-GlanceDates -Dates $d -Held @("abbn.sw") -DepotFirst $true))[0].Ticker | Should -Be "ABBN.SW"
+        (@(Select-GlanceDates -Dates $d -Held @("abbn.sw") -DepotFirst $false))[0].Ticker | Should -Be "NVDA"
+    }
+    It "formats the tray pill text in at most three characters" {
+        Format-TrayPillText -Pct 2.634 | Should -Be "2.6"
+        Format-TrayPillText -Pct -0.04 | Should -Be "0.0"
+        Format-TrayPillText -Pct -12.4 | Should -Be "12"
+        Format-TrayPillText -Pct 250 | Should -Be "99"
+        Format-TrayPillText -Pct ([double]::NaN) | Should -Be ""
     }
 }

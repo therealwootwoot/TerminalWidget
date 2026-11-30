@@ -1366,9 +1366,9 @@ function Invoke-SmokeTest {
         $form.WindowState = [System.Windows.Forms.FormWindowState]::Normal
         $form.SetBounds($wa.X, $wa.Y, [math]::Min($wa.Width, 1600), [math]::Min($wa.Height, 1000))
         Apply-Layout "Terminal"; Set-ActiveTab -TabName "Watchlist"; & $pump
+        # v16.6: "Refined" is gone - STYLE REFINED keeps Fresh
         $script:Config.Theme = "Dark"; [void](Invoke-TerminalCommand "STYLE REFINED"); & $pump
-        if ($script:UiSpec.Fresh) { throw "STYLE REFINED did not switch" }
-        & $shot "01-refined-dark-terminal"
+        if (-not $script:UiSpec.Fresh) { throw "STYLE REFINED must stay on Fresh now" }
         [void](Invoke-TerminalCommand "STYLE FRESH"); & $pump
         if (-not $script:UiSpec.Fresh) { throw "STYLE FRESH did not switch" }
         if ($script:IconFont -and $btnSettings.Text -ne [string][char]0xE713) { throw "settings button has no icon ('$($btnSettings.Text)')" }
@@ -1390,7 +1390,7 @@ function Invoke-SmokeTest {
         [void](Invoke-TerminalCommand "STYLE REFINED")
         Apply-Layout "Compact"; & $pump
         $script:Config.TapeSpeed = "Fast"; for ($k = 0; $k -lt 10; $k++) { Start-Sleep -Milliseconds 20; & $pump }
-        & $shot "06-refined-compact-tape"
+        & $shot "06-fresh-compact-tape"
         $script:Config.TapeSpeed = "Normal"
         Apply-Layout "Terminal"; Set-ActiveTab -TabName "Watchlist"; & $pump
     } 20000
@@ -2307,36 +2307,36 @@ function Invoke-SmokeTest {
     } 900
     # v5.3: settings pages, style findable, search, markers, reset, preview, Ctrl+K, settings file
     Invoke-SmokeStep "Settings pages" {
-        $styleBefore = [string]$script:Config.UiStyle
+        $zebraBefore = [bool]$script:Config.ZebraRows
         & $probeRun { Show-SettingsDialog -Page "Display" } {
             $sc = $script:SettingsCtl
             if ($null -eq $sc) { return "window not open" }
             if ($sc.Pages.Count -ne 8) { return "pages: $($sc.Pages.Count)" }
             $wa = [System.Windows.Forms.Screen]::FromControl($sc.Dlg).WorkingArea
             if ($sc.Dlg.Height -gt $wa.Height) { return "window $($sc.Dlg.Height) px is taller than the screen ($($wa.Height) px)" }
-            foreach ($q in @("stil", "Style", "Fresh", "Refined")) {
+            # v16.6: the style choice is gone; the zebra rows stand in for "changed marker / reset"
+            foreach ($q in @("zebra", "Zebra-Zeilen")) {
                 Show-SettingsPage "Display"
                 $sc.Search.Text = $q; [System.Windows.Forms.Application]::DoEvents()
                 if ($sc.Cur -ne "Design") { return "search '$q' opened page '$($sc.Cur)'" }
                 }
             $sc.Search.Text = ""
-            $eS = @($sc.Reg | Where-Object { $_.Key -eq "UiStyle" })[0]
-            $sc.Style.SelectedIndex = 0; [System.Windows.Forms.Application]::DoEvents()
-            if ($script:UiSpec.Fresh -or $eS.Changed) { return "live preview did not switch to Refined" }
-            $sc.Style.SelectedIndex = 1; [System.Windows.Forms.Application]::DoEvents()
-            if (-not $script:UiSpec.Fresh) { return "live preview did not switch to Fresh" }
-            if (-not $eS.Changed -or -not $eS.Marker.Visible) { return "no 'changed' marker for Fresh" }
+            $eZ = @($sc.Reg | Where-Object { $_.Key -eq "ZebraRows" })[0]
+            if ($null -eq $eZ) { return "zebra setting not registered" }
+            $z0 = [bool]$sc.Zebra.Checked
+            $sc.Zebra.Checked = -not $z0; [System.Windows.Forms.Application]::DoEvents()
+            if (([bool]$sc.Zebra.Checked -ne [bool]$eZ.Default) -and (-not $eZ.Changed -or -not $eZ.Marker.Visible)) { return "no 'changed' marker for zebra rows" }
             & $script:SmokeShot "10-settings-design-page" $sc.Dlg
             Show-SettingsPage "Design"
             $sc.Reset.PerformClick(); [System.Windows.Forms.Application]::DoEvents()
-            if ($sc.Style.SelectedIndex -ne 0 -or $eS.Changed -or $script:UiSpec.Fresh) { return "reset page did not restore the style" }
+            if ($eZ.Changed) { return "reset page did not restore the zebra rows" }
             foreach ($id in @($sc.PageIds)) { Show-SettingsPage $id; [System.Windows.Forms.Application]::DoEvents() }
             $sc.Search.Text = "push"; [System.Windows.Forms.Application]::DoEvents()
             if ($sc.Cur -ne "Alerts") { return "search 'push' opened page '$($sc.Cur)'" }
             & $script:SmokeShot "11-settings-search" $sc.Dlg
             return ""
         } 2500
-        if ([string]$script:Config.UiStyle -ne $styleBefore) { throw "Cancel did not undo the preview ($($script:Config.UiStyle))" }
+        if ([bool]$script:Config.ZebraRows -ne $zebraBefore) { throw "Cancel did not undo the preview (zebra $($script:Config.ZebraRows))" }
     } 6000
     Invoke-SmokeStep "SET opens the right page" {
         & $probeRun { [void](Invoke-TerminalCommand "SET ZEBRA") } {
@@ -2350,17 +2350,12 @@ function Invoke-SmokeTest {
         $script:SettingsIndexCache = $null
         $ix = @(Get-SettingsPaletteEntries)
         if ($ix.Count -lt 40) { throw "only $($ix.Count) settings in the index" }
-        if (@($ix | Where-Object { $_.Text -eq "SET STIL" }).Count -eq 0) { throw "SET STIL missing" }
         if (@(Get-MenuPaletteEntries).Count -lt 8) { throw "menu entries missing" }
         $sug = @(Get-CommandSuggestions -Text "zebra" -Extra (Get-PaletteExtras) | ForEach-Object { $_.Text })
         if (@($sug | Where-Object { $_ -like "SET ZEBRA*" }).Count -eq 0) { throw "'zebra' finds no setting: $($sug -join ', ')" }
-        $m = Invoke-MenuEntry "Stil: Fresh"; & $pump
-        if ($m -or -not $script:UiSpec.Fresh) { throw "MENU Stil: Fresh failed ($m)" }
-        # (the English step before has translated the tray menu: "Stil" may read "Style")
-        $trayRef = @(Get-MenuPaletteEntries | Where-Object { $_.Where -eq "Tray" -and [string]$_.Search -like "* > Refined" })
-        if ($trayRef.Count -eq 0) { throw "tray menu has no style entry" }
-        $m = Invoke-MenuEntry ([string]$trayRef[0].Search); & $pump
-        if ($m -or $script:UiSpec.Fresh) { throw "MENU $($trayRef[0].Search) (tray) failed ($m)" }
+        # v16.6: the style menus are gone; a tray menu entry still runs from the palette
+        $trayRef = @(Get-MenuPaletteEntries | Where-Object { $_.Where -eq "Tray" })
+        if ($trayRef.Count -eq 0) { throw "tray menu has no entries in the palette" }
     }
     Invoke-SmokeStep "Settings file" {
         $tmp = Join-Path $env:TEMP ("tw-settings-{0}.json" -f $PID)

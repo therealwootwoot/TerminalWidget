@@ -222,6 +222,31 @@ function Write-DashDivPlan {
     foreach ($h in $script:Ov.Hits) { if ($h.Kind -eq "CalDay" -and $h.R.Contains($mo) -and $h.R.IntersectsWith($R)) { Write-OvText $G ([string]$h.Arg) $fontUiBold $p.Text ($R.X + (S 14)) ($R.Y + (S 26)) ($R.Width - (S 28)) (S 18) "Right"; break } }
 }
 
+# ---- v16.4: glance "Börsen und Währungen" block --------------------------------
+function Get-GlanceMarkets {
+    # one row per exchange of the depot positions (open / closed with countdown), then the exchange rates in use
+    $out = @()
+    $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $seen = @{}
+    foreach ($sym in @($script:Portfolio.Keys)) {
+        $q = $script:QuoteStore[$sym]
+        if ($null -eq $q -or $null -eq $q.Tp) { continue }
+        $ex = if ($q.PSObject.Properties["Exchange"] -and [string]$q.Exchange) { [string]$q.Exchange } else { [string]$q.Currency }
+        if ($seen.ContainsKey($ex)) { continue }
+        $seen[$ex] = $true
+        $ms = Get-MarketState -Tp $q.Tp -NowSec $now
+        if ($null -eq $ms) { continue }
+        $open = $ms.State -in @("REGULAR", "OPEN24")
+        $info = if ($ms.State -eq "OPEN24") { "" } elseif ($open) { (Tr "schließt in {0}") -f (Format-Duration ([long]$ms.NextSec - $now)) } elseif ([long]$ms.NextSec -gt 0) { (Tr "öffnet in {0}") -f (Format-Duration ([long]$ms.NextSec - $now)) } else { "" }
+        $state = switch ($ms.State) { "REGULAR" { Tr "offen" } "OPEN24" { "24/7" } "PRE" { Tr "Vorbörse" } "POST" { Tr "Nachbörse" } default { $(if ($ms.Holiday) { Tr "Feiertag" } else { Tr "zu" }) } }
+        $out += [PSCustomObject]@{ Name = $ex; Info = $info; State = $state; Open = $open }
+    }
+    foreach ($fx in @(Get-RelevantFxPairs | Select-Object -First 3)) {
+        $out += [PSCustomObject]@{ Name = [string]$fx.Pair; Info = ""; State = ("{0:N4}" -f [double]$fx.Rate); Open = $false }
+    }
+    return $out
+}
+
 foreach ($pair in @(
     @('Block konnte nicht gezeichnet werden (Details im Log)', 'Block could not be drawn (details in the log)'),
     @('{0}: Portfolio {1:N4} Stück, Buchungen {2:N4} Stück. Bitte in der Buchungsprüfung ansehen (z. B. doppelte Buchung).', '{0}: portfolio {1:N4} shares, bookings {2:N4} shares. Please check the booking check (e.g. a booking entered twice).'),
@@ -232,6 +257,11 @@ foreach ($pair in @(
     @('Mitarbeiterkauf (Rabatt)', 'Employee purchase (discount)'),
     @('Marktkurs am Kauftag', 'Market price on the day'),
     @('Rabatt', 'Discount'),
+    @('Börsen und Währungen', 'Exchanges and currencies'), @('schließt in {0}', 'closes in {0}'), @('öffnet in {0}', 'opens in {0}'), @('offen', 'open'), @('Vorbörse', 'pre-market'), @('Nachbörse', 'after hours'), @('Feiertag', 'holiday'), @('zu', 'closed'),
+    @('Breite', 'Width'), @('Schmal', 'Narrow'), @('Breit', 'Wide'), @('Sehr breit', 'Very wide'), @('Inhalt', 'Content'), @('Depot und Watchlist', 'Depot and watchlist'), @('Nur Depot', 'Depot only'), @('Nur Watchlist', 'Watchlist only'),
+    @('Termine: Depot zuerst', 'Dates: depot first'), @('Meldungen: nur Depot', 'News: depot only'), @('Fenster', 'Window'), @('Immer im Vordergrund', 'Always on top'), @('Öffnen, wenn die Maus auf dem Tray-Symbol ruht', 'Open when the pointer rests on the tray icon'), @('Deckkraft', 'Opacity'),
+    @('Zeichnen', 'Draw'),
+    @('Tageswert im Tray-Symbol', 'Day change in the tray icon'),
     @('Kalender (Tagesrenditen)', 'Calendar (daily returns)'), @('grün = Plus, rot = Minus', 'green = up, red = down'), @('Mo', 'Mon'), @('Mi', 'Wed'), @('Fr', 'Fri'),
     @('Dividenden nächste 12 Monate', 'Dividends next 12 months'), @('Dividendendaten werden geladen ...', 'Loading dividend data ...'), @('Keine erwarteten Dividenden', 'No expected dividends'),
     @('Pos.', 'Pos.'), @('Whg', 'Cur.'), @('Unbekannt', 'Unknown'), @('Währungen', 'Currencies'), @('Sektoren', 'Sectors'), @('Länder', 'Countries'),
@@ -254,3 +284,9 @@ foreach ($pair in @(
     @('Doppelte Buchung?', 'Duplicate booking?'),
     @('Noch zu wenig Verlauf für Jahreswerte (unter 3 Monaten): diese Zeilen sind ausgeblendet.', 'Not enough history for yearly values yet (under 3 months): these rows are hidden.')
 )) { if (-not $script:EnText.ContainsKey($pair[0])) { $script:EnText[$pair[0]] = $pair[1] } }
+
+# v16.4: tray menu switch for the pill
+$miTrayPill = New-Object System.Windows.Forms.ToolStripMenuItem((Tr "Tageswert im Tray-Symbol"))
+$miTrayPill.Checked = [bool]$script:Config.TrayPill
+$miTrayPill.Add_Click({ param($sender, $e) $script:Config.TrayPill = -not [bool]$script:Config.TrayPill; $sender.Checked = [bool]$script:Config.TrayPill; Save-Config; $script:LastTrayIconKey = ""; Update-AllUiViews })
+$trayMenu.Items.Insert(2, $miTrayPill)

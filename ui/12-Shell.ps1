@@ -65,7 +65,7 @@ P               Beitrag (contribution, dividends, scenario),
                 Vergleich (indices, rolling 12M, sectors vs. MSCI World)
 
 New in 5.2
-STYLE           Refined / Fresh design (also Settings > Design:
+STYLE           (removed in 16.6: only one design left)
                 row height, zebra rows, icons, ticker bar speed)
 THEME GRAPHITE  neutral grey theme; accent colour "Windows"
 
@@ -221,7 +221,7 @@ P               Beitrag (je Position, Dividenden, Szenario),
                 Vergleich (Indizes, rollierend 12 M, Sektoren vs. MSCI World)
 
 Neu in 5.2
-STYLE           Design Refined / Fresh (auch Einstellungen > Design:
+STYLE           (entfernt in 16.6: nur noch ein Design)
                 Zeilenhöhe, Zebra-Zeilen, Symbole, Tempo der Laufleiste)
 THEME GRAPHITE  neutrales Grau; Akzentfarbe "Windows"
 
@@ -335,8 +335,6 @@ foreach ($vd in @(@("Chart", "Chart", "F1"), @("Portfolio", "Portfolio", "F2"), 
 Add-BarLine $mbView
 $mbLayout = Add-BarItem $mbView "Layout"
 foreach ($ln in @("Ticker", "Compact", "Standard", "Terminal")) { [void](Add-BarItem $mbLayout $ln { param($sender, $e) Invoke-LayoutMenuTag ("Layout:" + [string]$sender.Tag) } "" $ln) }
-$mbStyle = Add-BarItem $mbView "Stil"
-foreach ($sn in @("Refined", "Fresh")) { [void](Add-BarItem $mbStyle $sn { param($sender, $e) Invoke-LayoutMenuTag ("Style:" + [string]$sender.Tag) } "" $sn) }
 [void](Add-BarItem $mbView "Nächstes Theme" { $btnThemeCycle.PerformClick() } "T")
 Add-BarLine $mbView
 $script:MbTopMost = Add-BarItem $mbView "Immer im Vordergrund" { $btnPin.PerformClick() }

@@ -6,11 +6,11 @@ $script:Gl = $null
 $script:GlanceClosedAt = [DateTime]::MinValue
 $script:LastLiveTitle = ""
 
-function Get-GlanceChoices { return @("Value", "Movers", "Alerts", "Dates", "News") }
+function Get-GlanceChoices { return @("Value", "Movers", "Alerts", "Dates", "News", "Markets") }
 function Get-GlanceDefaults { return @("Value", "Movers", "Alerts", "Dates") }
 function Get-GlanceBlockName {
     param([string]$Id)
-    switch ($Id) { "Value" { return (Tr "Depotwert") } "Movers" { return (Tr "Heute am stärksten") } "Alerts" { return (Tr "Alarme") } "Dates" { return (Tr "Nächste Termine") } "News" { return (Tr "Neueste Meldungen") } }
+    switch ($Id) { "Value" { return (Tr "Depotwert") } "Movers" { return (Tr "Heute am stärksten") } "Alerts" { return (Tr "Alarme") } "Dates" { return (Tr "Nächste Termine") } "News" { return (Tr "Neueste Meldungen") } "Markets" { return (Tr "Börsen und Währungen") } }
     return $Id
 }
 
@@ -35,13 +35,15 @@ function Get-GlanceModel {
     return [PSCustomObject]@{
         Data = $d
         Blocks = @(Get-SectionList -Saved $script:Config.GlanceSections -Choices (Get-GlanceChoices) -Default (Get-GlanceDefaults))
-        Movers = @(Get-GlanceMovers -Positions $d.Positions -Watch $d.Watch -Count $rows)
+        # v16.4: movers / dates / news per block: depot, watchlist or both
+        Movers = @(Get-GlanceMovers -Positions $(if ([string]$script:Config.GlanceMoversScope -eq "Watch") { @() } else { $d.Positions }) -Watch $(if ([string]$script:Config.GlanceMoversScope -eq "Depot") { @() } else { $d.Watch }) -Count $rows)
         # hit ones first (they want attention), then the closest ones
         Alerts = @(@($alerts | Where-Object { $_.Status -eq "Hit" }) + @($alerts | Where-Object { $_.Status -eq "Active" }) | Select-Object -First 4)
         HitCount = @($alerts | Where-Object { $_.Status -eq "Hit" }).Count
         ActiveCount = @($alerts | Where-Object { $_.Status -eq "Active" }).Count
-        Dates = @($d.Dates | Select-Object -First 3)
-        News = @($d.News | Select-Object -First 3)
+        Dates = @(Select-GlanceDates -Dates $d.Dates -Held @($script:Portfolio.Keys) -DepotFirst ([bool]$script:Config.GlanceDatesDepotFirst) | Select-Object -First 3)
+        News = @($(if ([bool]$script:Config.GlanceNewsDepot) { @($d.News | Where-Object { @(@($_.Syms) | Where-Object { $script:Portfolio.ContainsKey(([string]$_).ToUpper()) }).Count -gt 0 }) } else { $d.News }) | Select-Object -First 3)
+        Markets = @(Get-GlanceMarkets)
     }
 }
 
@@ -53,6 +55,7 @@ function Get-GlanceBlockHeight {
         "Alerts" { return ((S 24) + [math]::Max(1, $M.Alerts.Count) * (S 22)) }
         "Dates"  { return ((S 24) + [math]::Max(1, $M.Dates.Count) * (S 22)) }
         "News"   { return ((S 24) + [math]::Max(1, $M.News.Count) * (S 36)) }
+        "Markets" { return ((S 24) + [math]::Max(1, $M.Markets.Count) * (S 22)) }
     }
     return 0
 }
@@ -129,8 +132,9 @@ function Write-Glance {
                 foreach ($it in $m.Dates) {
                     Add-GlHit ($x - (S 6)) $ry ($iw + (S 12)) (S 22) "Ticker" $it.Ticker
                     $when = if ($it.Days -eq 0) { Tr "heute" } elseif ($it.Days -eq 1) { Tr "morgen" } else { (Tr "in {0} T") -f $it.Days }
-                    Write-OvText $G $it.Ticker $fontUiBold $p.Text $x $ry (S 76) (S 22)
-                    Write-OvText $G (Tr $it.Kind) $fontUi $p.Muted ($x + (S 80)) $ry ($iw - (S 160)) (S 22)
+                    $isWl = -not $script:Portfolio.ContainsKey(([string]$it.Ticker).ToUpper())
+                    Write-OvText $G $it.Ticker $fontUiBold $(if ($isWl) { $p.Muted } else { $p.Text }) $x $ry (S 76) (S 22)
+                    Write-OvText $G ((Tr $it.Kind) + $(if ($isWl) { "  (" + (Tr "Watchlist") + ")" } else { "" })) $fontUi $p.Muted ($x + (S 80)) $ry ($iw - (S 160)) (S 22)
                     Write-OvText $G $when $fontUiBold $(if ($it.Days -le 7) { $p.Warn } else { $p.Muted }) ($x + $iw - (S 78)) $ry (S 78) (S 22) "Right"
                     $ry += S 22
                 }
@@ -143,6 +147,14 @@ function Write-Glance {
                     $ry += S 36
                 }
                 if ($m.News.Count -eq 0) { $empty = Tr "Noch keine Meldungen geladen (Tab News)" }
+            } elseif ($b -eq "Markets") {
+                foreach ($it in $m.Markets) {
+                    Write-OvText $G $it.Name $fontUiBold $p.Text $x $ry (S 120) (S 22)
+                    Write-OvText $G $it.Info $fontUi $p.Muted ($x + (S 124)) $ry ($iw - (S 210)) (S 22)
+                    Write-OvText $G $it.State $fontUiBold $(if ($it.Open) { $colGreen } else { $p.Muted }) ($x + $iw - (S 86)) $ry (S 86) (S 22) "Right"
+                    $ry += S 22
+                }
+                if ($m.Markets.Count -eq 0) { $empty = Tr "Noch keine Kurse" }
             }
             if ($empty) { Write-OvText $G $empty $fontUi $p.Muted $x $ry $iw (S 22) }
         }
@@ -170,8 +182,10 @@ function Update-GlanceBounds {
     $gl.Model = Get-GlanceModel
     $scr = [System.Windows.Forms.Screen]::FromPoint($gl.Anchor)
     $wa = $scr.WorkingArea; $bo = $scr.Bounds
-    $w = S 360
+    $w = S ([math]::Max(300, [math]::Min(520, [int]$script:Config.GlanceWidth)))
     $h = [math]::Min((Get-GlanceHeight $gl.Model), $wa.Height - (S 16))
+    $gl.Form.TopMost = [bool]$script:Config.GlanceTopMost
+    $gl.Form.Opacity = [math]::Max(0.6, [math]::Min(1.0, [double]$script:Config.GlanceOpacity / 100.0))
     $pos = Get-FlyoutPosition -Bounds @{ X = $bo.X; Y = $bo.Y; W = $bo.Width; H = $bo.Height } -Work @{ X = $wa.X; Y = $wa.Y; W = $wa.Width; H = $wa.Height } -W $w -H $h -Margin (S 8)
     $gl.Form.SetBounds($pos.X, $pos.Y, $w, $h)
     $gl.Form.Invalidate()
@@ -214,6 +228,34 @@ function New-GlanceMenu {
         [void]$rowsItem.DropDownItems.Add($mi)
     }
     [void]$menu.Items.Add($rowsItem)
+    # v16.4: more options - width, what the blocks show, window behaviour
+    $opt = { param($Parent, [string]$Text, [string]$Key, $Value, $Current)
+        $mi = New-Object System.Windows.Forms.ToolStripMenuItem($Text); $mi.Tag = @($Key, $Value); $mi.Checked = ([string]$Current -eq [string]$Value)
+        $mi.Add_Click({ param($sender, $e) $script:Config.([string]$sender.Tag[0]) = $sender.Tag[1]; Save-Config; Update-GlanceBounds })
+        [void]$Parent.DropDownItems.Add($mi) }
+    $wItem = New-Object System.Windows.Forms.ToolStripMenuItem((Tr "Breite"))
+    foreach ($wv in @(@((Tr "Schmal"), 320), @((Tr "Normal"), 360), @((Tr "Breit"), 440), @((Tr "Sehr breit"), 520))) { & $opt $wItem $wv[0] "GlanceWidth" $wv[1] ([int]$script:Config.GlanceWidth) }
+    [void]$menu.Items.Add($wItem)
+    $cItem = New-Object System.Windows.Forms.ToolStripMenuItem((Tr "Inhalt"))
+    $mvItem = New-Object System.Windows.Forms.ToolStripMenuItem((Tr "Heute am stärksten"))
+    foreach ($sv in @(@((Tr "Depot und Watchlist"), "All"), @((Tr "Nur Depot"), "Depot"), @((Tr "Nur Watchlist"), "Watch"))) { & $opt $mvItem $sv[0] "GlanceMoversScope" $sv[1] ([string]$script:Config.GlanceMoversScope) }
+    [void]$cItem.DropDownItems.Add($mvItem)
+    foreach ($tg in @(@((Tr "Termine: Depot zuerst"), "GlanceDatesDepotFirst"), @((Tr "Meldungen: nur Depot"), "GlanceNewsDepot"))) {
+        $mi = New-Object System.Windows.Forms.ToolStripMenuItem($tg[0]); $mi.Tag = $tg[1]; $mi.Checked = [bool]$script:Config.($tg[1])
+        $mi.Add_Click({ param($sender, $e) $script:Config.([string]$sender.Tag) = -not [bool]$script:Config.([string]$sender.Tag); Save-Config; Update-GlanceBounds })
+        [void]$cItem.DropDownItems.Add($mi)
+    }
+    [void]$menu.Items.Add($cItem)
+    $fItem = New-Object System.Windows.Forms.ToolStripMenuItem((Tr "Fenster"))
+    foreach ($tg in @(@((Tr "Immer im Vordergrund"), "GlanceTopMost"), @((Tr "Öffnen, wenn die Maus auf dem Tray-Symbol ruht"), "GlanceHover"))) {
+        $mi = New-Object System.Windows.Forms.ToolStripMenuItem($tg[0]); $mi.Tag = $tg[1]; $mi.Checked = [bool]$script:Config.($tg[1])
+        $mi.Add_Click({ param($sender, $e) $script:Config.([string]$sender.Tag) = -not [bool]$script:Config.([string]$sender.Tag); Save-Config; Update-GlanceBounds })
+        [void]$fItem.DropDownItems.Add($mi)
+    }
+    $oItem = New-Object System.Windows.Forms.ToolStripMenuItem((Tr "Deckkraft"))
+    foreach ($ov in @(100, 95, 90, 80, 70)) { & $opt $oItem ("{0} %" -f $ov) "GlanceOpacity" $ov ([int]$script:Config.GlanceOpacity) }
+    [void]$fItem.DropDownItems.Add($oItem)
+    [void]$menu.Items.Add($fItem)
     $pin = New-Object System.Windows.Forms.ToolStripMenuItem((Tr "Offen lassen (bis Esc)"))
     $pin.Checked = [bool]$script:Gl.Pinned
     $pin.Add_Click({ $script:Gl.Pinned = -not $script:Gl.Pinned })
@@ -303,6 +345,22 @@ $trayIcon.Add_MouseClick({
     Show-Glance
 })
 $trayIcon.Add_DoubleClick({ Close-Glance })
+# v16.4: optionally open when the pointer rests on the tray icon (about half a second)
+$script:GlanceHoverAt = [DateTime]::MinValue
+$script:GlanceHoverTimer = New-Object System.Windows.Forms.Timer
+$script:GlanceHoverTimer.Interval = 600
+$script:GlanceHoverTimer.Add_Tick({
+    $script:GlanceHoverTimer.Stop()
+    if (-not [bool]$script:Config.GlanceHover -or $null -ne $script:Gl) { return }
+    if (((Get-Date) - $script:GlanceHoverAt).TotalMilliseconds -gt 900) { return }   # the pointer left the icon
+    if (((Get-Date) - $script:GlanceClosedAt).TotalSeconds -lt 2) { return }
+    Show-Glance
+})
+$trayIcon.Add_MouseMove({
+    if (-not [bool]$script:Config.GlanceHover -or $null -ne $script:Gl) { return }
+    $script:GlanceHoverAt = Get-Date
+    if (-not $script:GlanceHoverTimer.Enabled) { $script:GlanceHoverTimer.Start() }
+})
 
 $miTrayGlance = New-Object System.Windows.Forms.ToolStripMenuItem((Tr "Kurzblick"))
 $miTrayGlance.Add_Click({ Show-Glance })

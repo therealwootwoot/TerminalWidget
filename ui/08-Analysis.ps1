@@ -284,6 +284,9 @@ function Get-AnalysisMoreTiles {
         $stats = Get-ReturnStats -Returns $ret -PeriodsPerYear (Get-PeriodsPerYear -Dates ([string[]]@($dates[$st..($dates.Count - 1)]))) -RiskFreePct ([double]$script:Config.RiskFreePct)
     }
     $nan = [double]::NaN
+    # v16.8: yearly figures (volatility, Sharpe) need at least 3 months of history, as on the risk page
+    $shortH = ($dates.Count -gt 0 -and $st -lt $dates.Count -and (Test-ShortHistory -From $dates[$st] -To $dates[$dates.Count - 1]))
+    if ($shortH -and $null -ne $stats) { $stats = [PSCustomObject]@{ Vol = $nan; MaxDd = [double]$stats.MaxDd; Sharpe = $nan } }
     $year = (Get-Date).Year
     $fb = @{}
     foreach ($k in $script:FxFromEur.Keys) { $fb[$k] = [double]$script:FxFromEur[$k] }

@@ -5046,8 +5046,9 @@ function Get-AlignedIndex {
 # Windows accent colour
 # ------------------------------------------------------------------------------
 function Get-UiSpec {
-    param([string]$Style = "Refined", [string]$Density = "Normal")
-    $fresh = ($Style -eq "Fresh")
+    param([string]$Style = "Fresh", [string]$Density = "Normal")
+    # v16.6: only Fresh is left; "Refined" (old saved value) is still understood here for the tests of old data
+    $fresh = ($Style -ne "Refined")
     $row = switch ($Density) { "Compact" { 21 } "Comfortable" { 30 } default { 25 } }
     if ($fresh) { $row += 2 }
     return [PSCustomObject]@{
@@ -5064,7 +5065,7 @@ function Get-UiSpec {
     }
 }
 
-function Get-UiStyles { return @("Refined", "Fresh") }
+function Get-UiStyles { return @("Fresh") }   # v16.6: the second style "Refined" was removed
 
 # ------------------------------------------------------------------------------
 # V7.0: design tokens - scales, accent states, contrast
@@ -8823,7 +8824,15 @@ function Get-WhatsNewItems {
         @("14.0", "Analyse mit Seitenleiste", "Die Seiten sind nach Themen gruppiert. Rechtsklick auf die Leiste blendet Seiten aus.", "Analysis"),
         @("14.2", "Alarme als Karten", "Mit Abstand zum Auslöser. Per Rechtsklick geht es zurück zur Zeilenliste.", ""),
         @("14.6", "Vergleich, Rekorde, Ansichten", "Index-Vergleich je Zeitraum, beste und schwächste Tage, eigene Dashboard-Ansichten speichern.", "Dashboard"),
-        @("14.8", "Ziele und Alarme im Chart", "Eigener Zielkurs und Kursalarme als Linien im Positionschart.", "")
+        @("14.8", "Ziele und Alarme im Chart", "Eigener Zielkurs und Kursalarme als Linien im Positionschart.", ""),
+        @("15.1", "Doppelte Buchungen fallen auf", "Nachfrage beim Buchen, Hinweis im Dashboard, wenn Portfolio und Buchungen nicht zusammenpassen.", "Dashboard"),
+        @("15.2", "Mitarbeiteraktien", "Kauf mit Rabatt: bezahlter Preis und Marktkurs. Historie > Rechtsklick auf einen Kauf. Rabatt getrennt oder im Gewinn (Analyse > Rendite).", "Analysis"),
+        @("15.4", "Zahlen, denen man trauen kann", "Zeiträume zeitgewichtet, Buchgewinn / realisiert / Dividenden getrennt. Cash nur noch aus Ein- und Auszahlungen.", "Dashboard"),
+        @("15.6", "Dashboard 2", "Zeitraum im großen Chart, Aufteilung nach Währung / Sektor / Land / Broker, Kalender der Tagesrenditen, Dividenden der nächsten 12 Monate.", "Dashboard"),
+        @("16.0", "Zeichnen im Chart", "Knopf 'Zeichnen' unter dem Chart: Linie, Trendlinie, Fibonacci, Zone, Notiz. Unterstützung und Widerstand stören die Kerzen nicht mehr.", ""),
+        @("16.2", "News: nur Depot", "Standard ist jetzt 'Depot'. Neue Quellen: finanzen.ch, cash.ch, Handelsblatt, Der Standard, ABB-Pressemitteilungen.", ""),
+        @("16.4", "Tray und Kurzblick", "Tagesergebnis als farbige Pille im Tray-Symbol. Kurzblick: Breite, Inhalt, Deckkraft, Öffnen beim Darüberfahren, Block 'Börsen und Währungen'.", "Glance"),
+        @("16.6", "Aufgeräumt", "Der zweite Stil 'Refined' ist entfernt, alles läuft im Stil Fresh.", "")
     )
     $cur = $null; $old = $null
     if (-not [version]::TryParse($Current, [ref]$cur)) { return @() }
@@ -8977,4 +8986,42 @@ function Get-DividendMonths {
         if ($map.Contains($k)) { $map[$k] = [double]$map[$k] + [double]$it.Value }
     }
     return @(foreach ($k in $map.Keys) { [PSCustomObject]@{ Key = $k; Amount = [double]$map[$k] } })
+}
+
+function Select-GlanceDates {
+    # v16.4: upcoming dates, those of held positions first (each group keeps its date order)
+    param($Dates, [string[]]$Held = @(), [bool]$DepotFirst = $true)
+    $all = @($Dates | Where-Object { $null -ne $_ })
+    if (-not $DepotFirst) { return $all }
+    $h = @($Held | ForEach-Object { ([string]$_).ToUpper() })
+    return @(@($all | Where-Object { $h -contains ([string]$_.Ticker).ToUpper() }) + @($all | Where-Object { $h -notcontains ([string]$_.Ticker).ToUpper() }))
+}
+
+function Format-TrayPillText {
+    # v16.4: day change for the tray pill, at most 3 characters, no sign (the colour shows the direction)
+    param([double]$Pct)
+    if ([double]::IsNaN($Pct)) { return "" }
+    $a = [math]::Abs($Pct)
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    if ($a -lt 9.95) { return $a.ToString("0.0", $inv) }
+    if ($a -lt 99.5) { return $a.ToString("0", $inv) }
+    return "99"
+}
+
+function Get-SuggestedNewsSources {
+    # v16.2: Swiss / German-language business news and company press releases (checked 2026-11-30).
+    # cash.ch has no public feed address: its articles come through a Google News search per company.
+    return @(
+        [PSCustomObject]@{ Name = "finanzen.ch"; Url = "https://www.finanzen.ch/rss/news"; Group = "CH / DE"; Minutes = 30 }
+        [PSCustomObject]@{ Name = "cash.ch (über Google News)"; Url = "https://news.google.com/rss/search?q=site:cash.ch+{name}&hl=de&gl=CH&ceid=CH:de"; Group = "CH / DE"; Minutes = 60 }
+        [PSCustomObject]@{ Name = "Handelsblatt Finanzen"; Url = "https://www.handelsblatt.com/contentexport/feed/finanzen"; Group = "CH / DE"; Minutes = 30 }
+        [PSCustomObject]@{ Name = "Der Standard Wirtschaft"; Url = "https://www.derstandard.at/rss/wirtschaft"; Group = "CH / DE"; Minutes = 30 }
+        [PSCustomObject]@{ Name = "ABB Pressemitteilungen"; Url = "https://api.news.e.abb.com/api/public/rss/35f6d47b43604f939c675e469cf68571"; Group = "Unternehmen"; Ticker = "ABBN.SW"; Minutes = 120 }
+    )
+}
+
+function Add-SuggestedNewsSources {
+    # adds the suggestions that are not there yet (by address), switched on
+    param($Sources)
+    return @(ConvertTo-NewsSourceList (@($Sources) + @(Get-SuggestedNewsSources)))
 }

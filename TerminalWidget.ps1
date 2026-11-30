@@ -660,7 +660,7 @@ if (-not (Get-Command Get-LayoutNames -ErrorAction SilentlyContinue)) {
     exit 1
 }
 
-$script:AppVersion    = "15.6"
+$script:AppVersion    = "17.0"
 $script:SchemaVersion = 5
 $script:AppTitle      = "Terminal Widget v$($script:AppVersion)"
 
@@ -1002,6 +1002,15 @@ $defaultConfig = [PSCustomObject]@{
     LiveTitle             = $true             # window title / taskbar button show today's result
     GlanceSections        = @()               # glance blocks in the user's order (empty = all)
     GlanceRows            = 5                 # rows of the movers block
+    GlanceWidth           = 360               # v16.4: width of the glance window (320 - 520)
+    GlanceMoversScope     = "All"             # v16.4: All / Depot / Watch
+    GlanceDatesDepotFirst = $true             # v16.4: depot dates before watchlist dates
+    GlanceNewsDepot       = $true             # v16.4: only news about depot positions
+    GlanceTopMost         = $true             # v16.4: glance stays on top
+    GlanceOpacity         = 100               # v16.4: percent
+    GlanceHover           = $false            # v16.4: open when the pointer rests on the tray icon
+    TrayPill              = $true             # v16.4: tray icon shows the day change as a coloured pill
+    V17Defaults           = $false            # v16.2: one-time switch of changed defaults (news: depot only)
     DashBlocks            = @()               # dashboard blocks in the user's order (empty = all)
     DashSpans             = @()               # own block widths, "Id:twelfths"
     DashPeriod            = "YTD"             # period of the contribution block
@@ -1172,7 +1181,14 @@ if ([int]$script:Config.FontScale -notin @(Get-FontScaleSteps)) { $script:Config
 if ([string]$script:Config.MonoFont -notin @(Get-MonoFontNames)) { $script:Config.MonoFont = "Consolas" }
 if (-not (Get-NormalizedCurrencyCode ([string]$script:Config.ReportBase))) { $script:Config.ReportBase = "EUR" }
 if ($script:Config.AccentColor -notin @("Sky", "Amber", "Violet", "Eigene", "Windows")) { $script:Config.AccentColor = "Sky" }
-if ([string]$script:Config.UiStyle -notin @(Get-UiStyles)) { $script:Config.UiStyle = "Refined" }
+# v16.6: "Refined" was removed; every install uses Fresh
+if ([string]$script:Config.UiStyle -ne "Fresh") { $script:Config.UiStyle = "Fresh" }
+# v16.2: changed defaults, applied once to existing installs
+if (-not [bool]$script:Config.V17Defaults -and -not $env:TW_SMOKE_TEST) {
+    $script:Config.NewsFilter = "Holdings"   # news: depot only (watchlist via the filter)
+    try { $script:Config.NewsSources = @(Add-SuggestedNewsSources -Sources $script:Config.NewsSources) } catch { }
+    $script:Config.V17Defaults = $true
+}
 # V7.0: Windows high-contrast mode -> Contrast theme
 try {
     if ([bool]$script:Config.FollowHighContrast -and [System.Windows.Forms.SystemInformation]::HighContrast -and [string]$script:Config.Theme -ne "Contrast") {

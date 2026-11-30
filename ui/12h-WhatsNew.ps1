@@ -2,7 +2,8 @@
 
 function Show-WhatsNew {
     param([string]$Since = "")
-    $items = @(Get-WhatsNewItems -Since $Since -Current $script:AppVersion)
+    # v17.0: at most the 8 newest entries, so the window fits on the screen
+    $items = @(Get-WhatsNewItems -Since $Since -Current $script:AppVersion | Select-Object -Last 8)
     if ($items.Count -eq 0) { return }
     $p = $script:Pal
     $rowH = 56

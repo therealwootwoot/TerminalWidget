@@ -2110,9 +2110,8 @@ function Invoke-TerminalCommand {
             }
             "STYLE"  {
                 # v5.2: STYLE / STYLE FRESH / STYLE REFINED (+ ROWS COMPACT|NORMAL|COMFORTABLE)
-                if ($arg0 -in @("FRESH", "REFINED")) { $script:Config.UiStyle = $(if ($arg0 -eq "FRESH") { "Fresh" } else { "Refined" }) }
-                elseif (-not $arg0) { $script:Config.UiStyle = $(if ([string]$script:Config.UiStyle -eq "Fresh") { "Refined" } else { "Fresh" }) }
-                else { return "STYLE / STYLE FRESH / STYLE REFINED" }
+                # v16.6: only one style left
+                $script:Config.UiStyle = "Fresh"
                 Save-JsonState -Path $script:ConfigPath -Data $script:Config
                 Apply-ThemeToAllControls
                 Set-TransientStatus ("Design: {0}" -f $script:Config.UiStyle) 3
