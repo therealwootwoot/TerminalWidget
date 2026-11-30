@@ -3667,6 +3667,7 @@ Describe "IBKR Flex import (12.2)" {
         @($again.Trades | Where-Object { -not $_.Known }).Count | Should -Be 1
         @($again.Trades | Where-Object { $_.Type -eq "Dividende" }).Count | Should -Be 0
         @($again.Cash | Where-Object { $_.Known }).Count | Should -Be 1
+        $again.Known | Should -Be 4
     }
     It "books a late tax correction as money only" {
         $x = '<FlexQueryResponse><FlexStatements><FlexStatement accountId="U1"><CashTransactions><CashTransaction type="Withholding Tax" symbol="MSFT" currency="USD" settleDate="20260710" amount="-0.10" transactionID="9"/></CashTransactions></FlexStatement></FlexStatements></FlexQueryResponse>'

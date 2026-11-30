@@ -938,7 +938,7 @@ function Update-IbkrSummary {
     $open = @($c.Plan | Where-Object { $_.State -eq "nosym" }).Count
     $lines = @()
     $period = if ($r.From -and $r.To) { "{0} - {1}" -f (Format-IsoDateDe $r.From), (Format-IsoDateDe $r.To) } else { "?" }
-    $lines += (Tr "Bericht {0}: {1} neu, {2} schon importiert, {3} ohne Symbol, {4} offene Positionen.") -f $period, $n, $r.Known, $open, @($r.Positions).Count
+    $lines += (Tr "Bericht {0}: {1} neu, {2} schon importiert, {3} ohne Symbol. Offene Positionen: {4}.") -f $period, $n, $r.Known, $open, @($r.Positions).Count
     if ($r.Skipped.Count -gt 0) {
         $parts = foreach ($k in @($r.Skipped.Keys | Sort-Object)) { "{0} x {1}" -f $r.Skipped[$k], $k }
         $lines += (Tr "Nicht unterstützt und ausgelassen: {0}") -f ($parts -join ", ")
@@ -1082,6 +1082,7 @@ function Show-IbkrCompare {
         if (-not $x.Ok) { $cg.Rows[$ri].Cells["Result"].Style.ForeColor = $script:colRed }
     }
     $c.Grid.Visible = $false; $cg.Visible = $true
+    $cg.ClearSelection()
 }
 
 function Invoke-IbkrImport {

@@ -693,7 +693,7 @@ function Write-WidgetLog {
             Move-Item -Path $script:LogPath -Destination "$($script:LogPath).old" -Force
         }
         # V6: API keys in URLs never reach the log (or a diagnostics ZIP)
-        $Message = [string]$Message -replace '(?i)\b(apikey|token|api_key)=[^&\s"'']+', '$1=***'
+        $Message = [string]$Message -replace '(?i)\b(apikey|token|api_key)=[^&\s"'']+', '$1=***' -replace '(?i)([?&]t)=[^&\s"'']+', '$1=***'
         $line = "{0} [{1}] {2}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $Level, $Message
         [System.IO.File]::AppendAllText($script:LogPath, $line + [Environment]::NewLine, [System.Text.Encoding]::UTF8)
     } catch { }

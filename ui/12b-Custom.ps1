@@ -63,7 +63,7 @@ foreach ($pair in @(
     @('schon vorhanden (von Hand oder CSV)', 'already there (manual or CSV)'),
     @('Symbol eintragen', 'enter symbol'),
     @('nur mit Cash-Konto', 'needs cash account'),
-    @('Bericht {0}: {1} neu, {2} schon importiert, {3} ohne Symbol, {4} offene Positionen.', 'Report {0}: {1} new, {2} already imported, {3} without symbol, {4} open positions.'),
+    @('Bericht {0}: {1} neu, {2} schon importiert, {3} ohne Symbol. Offene Positionen: {4}.', 'Report {0}: {1} new, {2} already imported, {3} without symbol. Open positions: {4}.'),
     @('Nicht unterstützt und ausgelassen: {0}', 'Not supported and left out: {0}'),
     @('Abruf abgebrochen.', 'Fetch cancelled.'),
     @('Abrufen', 'Fetch'),

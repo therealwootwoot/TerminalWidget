@@ -6579,6 +6579,7 @@ function ConvertFrom-FlexReport {
     $divRows = New-Object System.Collections.Generic.List[object]
     $cancels = New-Object System.Collections.Generic.List[object]
     $badDates = 0
+    $knownDiv = @{}
     foreach ($st in $statements) {
         $acc = $st.GetAttribute("accountId")
         if ($acc -and $out.Accounts -notcontains $acc) { $out.Accounts += $acc }
@@ -6639,7 +6640,7 @@ function ConvertFrom-FlexReport {
             $isDiv = $type -match '^(Dividends|Payment In Lieu Of Dividends)$'
             $isTax = $type -eq "Withholding Tax"
             if (($isDiv -or $isTax) -and $sym) {
-                if ($KnownIds.Contains($id)) { $out.Known++; continue }
+                if ($KnownIds.Contains($id)) { $knownDiv["$sym|$date|$cur"] = $true; continue }
                 $divRows.Add([PSCustomObject]@{ Id = $id; Date = $date; Ident = $sym; Exchange = (& $first $el @("listingExchange", "exchange")); Isin = $el.GetAttribute("isin"); Currency = $cur; Gross = $(if ($isDiv) { $amount } else { 0.0 }); Tax = $(if ($isTax) { -$amount } else { 0.0 }) })
                 continue
             }
@@ -6701,7 +6702,7 @@ function ConvertFrom-FlexReport {
     $out.Trades = @($out.Trades | Sort-Object -Property @{ Expression = { $_.Date } }, @{ Expression = { $_.Ids[0] } })
     $out.Cash = @($cash | Sort-Object -Property @{ Expression = { $_.Date } })
     $out.Positions = $positions.ToArray()
-    $out.Known += @($out.Trades | Where-Object { $_.Known }).Count + @($out.Cash | Where-Object { $_.Known }).Count
+    $out.Known = $knownDiv.Count + @($out.Trades | Where-Object { $_.Known }).Count + @($out.Cash | Where-Object { $_.Known }).Count
     if ($badDates -gt 0) { $out.Warnings += "{0} Zeilen ohne lesbares Datum. In der Flex Query als Datumsformat yyyyMMdd einstellen." -f $badDates }
     if (-not $out.HasTrades) { $out.Warnings += "Der Bericht hat keinen Abschnitt 'Trades'." }
     $out.Ok = $true
