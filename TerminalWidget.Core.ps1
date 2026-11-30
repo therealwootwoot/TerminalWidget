@@ -1790,6 +1790,24 @@ function Get-AlignedFxToBase {
 # average cost at the FX rate of each booking date, splits applied), plus the
 # cash flows for the money-weighted return.
 # ------------------------------------------------------------------------------
+function Get-FxEffect {
+    # splits an open result (base currency) into the part from the price and the part from the exchange rate.
+    # CostBase = cost at the rates of the buy days, CostNative / ValueNative in the booking currency, FxNow = base per 1 unit today.
+    #   market   = (ValueNative - CostNative) x average rate paid
+    #   currency = ValueNative x (FxNow - average rate paid)      (the two add up exactly to value - cost)
+    param([double]$CostBase, [double]$CostNative, [double]$ValueNative, [double]$FxNow)
+    if ($CostBase -le 0 -or $CostNative -le 0 -or $FxNow -le 0) { return $null }
+    $fxBuy = $CostBase / $CostNative
+    $market = ($ValueNative - $CostNative) * $fxBuy
+    $currency = $ValueNative * ($FxNow - $fxBuy)
+    return [PSCustomObject]@{
+        Value = $ValueNative * $FxNow; Total = $ValueNative * $FxNow - $CostBase
+        Market = $market; Currency = $currency
+        MarketPct = $market / $CostBase * 100.0; CurrencyPct = $currency / $CostBase * 100.0
+        FxBuy = $fxBuy; FxChangePct = ($FxNow / $fxBuy - 1.0) * 100.0
+    }
+}
+
 function Get-PortfolioLedger {
     param(
         [array]$Transactions,
@@ -1820,6 +1838,7 @@ function Get-PortfolioLedger {
             Bought = 0.0; FirstDate = ""; CfDates = (New-Object System.Collections.Generic.List[string])
             CfAmounts = (New-Object System.Collections.Generic.List[double])
             CfKinds = (New-Object System.Collections.Generic.List[string]); Approx = $false; Clamped = $false
+            CostNative = 0.0; Mixed = $false     # v12.6: cost in the booking currency (currency effect)
         }
         $spl = @(Get-SplitEvents -Splits $Splits -Ticker $sym)
         $k = 0
@@ -1842,6 +1861,7 @@ function Get-PortfolioLedger {
                     $L.Cost += $cv.Value; $L.Bought += $cv.Value; $L.Shares += $q; $L.Fees += $fv.Value
                     if (-not $L.FirstDate) { $L.FirstDate = $date }
                     if (-not $L.Currency) { $L.Currency = $cur }
+                    if ($cur -eq $L.Currency) { $L.CostNative += ($q * $px) + $fee } else { $L.Mixed = $true }
                     $L.CfDates.Add($date); $L.CfAmounts.Add(-$cv.Value); $L.CfKinds.Add("B")
                     if ($cv.Approx) { $L.Approx = $true }
                 }
@@ -1850,13 +1870,14 @@ function Get-PortfolioLedger {
                     if ($q -gt ($L.Shares + 0.000001)) { $q = $L.Shares; $L.Clamped = $true }
                     if ($q -le 0) { continue }
                     $costPart = ($L.Cost / $L.Shares) * $q
+                    $L.CostNative -= ($L.CostNative / $L.Shares) * $q
                     $pr = Convert-AmountOnDate -Amount ($q * $px) -From $cur -To $base -Date $date -History $History -FallbackFromEur $FallbackFromEur
                     $fe = Convert-AmountOnDate -Amount $fee -From $cur -To $base -Date $date -History $History -FallbackFromEur $FallbackFromEur
                     $L.Realized += ($pr.Value - $costPart - $fe.Value)
                     $L.Fees += $fe.Value
                     $L.Cost -= $costPart
                     $L.Shares -= $q
-                    if ($L.Shares -le 0.000001) { $L.Shares = 0.0; $L.Cost = 0.0 }
+                    if ($L.Shares -le 0.000001) { $L.Shares = 0.0; $L.Cost = 0.0; $L.CostNative = 0.0; $L.Mixed = $false }
                     $L.CfDates.Add($date); $L.CfAmounts.Add($pr.Value - $fe.Value); $L.CfKinds.Add("S")
                     if ($pr.Approx -or $fe.Approx) { $L.Approx = $true }
                 }
@@ -3032,6 +3053,7 @@ function Get-TerminalFunctions {
         "REBAL"  = @{ Scope = "G";  Desc = "Zielgewichte und Rebalancing-Vorschlag" }
         "RISK"   = @{ Scope = "G";  Desc = "Risiko: Drawdown, Volatilität, Sharpe, Beta, Korrelation" }
         "IBKR"   = @{ Scope = "G";  Desc = "IBKR-Import: Trades, Dividenden und Positionen per Flex-Bericht holen (nur lesen)" }
+        "FXE"    = @{ Scope = "G";  Desc = "Währungseffekt: welcher Teil des Ergebnisses kommt vom Kurs, welcher vom Wechselkurs" }
         "TRADES" = @{ Scope = "G";  Desc = "Alle Verkäufe ausgewertet: Trefferquote, Haltedauer, Kurs seit dem Verkauf" }
         "MONAT"  = @{ Scope = "G";  Desc = "Rendite je Monat und Jahr (zeitgewichtet), Depot, Benchmark oder Abstand" }
         "HEAT"   = @{ Scope = "G";  Desc = "Heatmap des Depots (Größe = Anteil, Farbe = Tag %)" }

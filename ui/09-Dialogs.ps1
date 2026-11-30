@@ -183,7 +183,7 @@ function Show-AnalysisDialog {
     # --- Rendite ---
     $pr = $pages["Ret"]
     $grid = New-Object System.Windows.Forms.DataGridView
-    $grid.SetBounds(0, 0, (S 976), (S 520))
+    $grid.SetBounds(0, (S 30), (S 976), (S 490))
     $grid.Anchor = $aAll
     Style-DataGrid -Grid $grid
     foreach ($cd in @(@("Ticker", "Ticker", 80, ""), @("Since", "Seit", 70, ""), @("Shares", "Stück", 84, ""), @("Value", "Wert", 96, "PRICE"), @("Cost", "Einstand", 96, "EK"),
@@ -205,6 +205,26 @@ function Show-AnalysisDialog {
     foreach ($cn in @("Ticker", "Since")) { $grid.Columns[$cn].AutoSizeMode = [System.Windows.Forms.DataGridViewAutoSizeColumnMode]::AllCells }   # 11.2: dates were cut off
     $grid.Columns["Ticker"].MinimumWidth = S 64   # the header was cut off
     $pr.Controls.Add($grid)
+    # v12.6: second view of the same page - market vs. exchange rate
+    $lblRv = New-Object System.Windows.Forms.Label
+    $lblRv.SetBounds(0, (S 4), (S 66), (S 18)); $lblRv.Text = "Anzeigen:"
+    $pr.Controls.Add($lblRv)
+    $cbRv = New-V8Combo $pr @((Tr "Ergebnis je Position"), (Tr "Währungseffekt")) (Tr "Ergebnis je Position") (S 70) (S 1) (S 200)
+    $cbRv.AccessibleName = Tr "Anzeigen"
+    $lblFxInfo = New-Object System.Windows.Forms.Label
+    $lblFxInfo.SetBounds((S 284), (S 4), (S 690), (S 18)); $lblFxInfo.Anchor = $aT -bor $aL -bor $aR; $lblFxInfo.AutoEllipsis = $true
+    $lblFxInfo.ForeColor = $p.Muted
+    $pr.Controls.Add($lblFxInfo)
+    $gFx = New-V8Grid $pr 0 (S 30) (S 976) (S 490)
+    $gFx.Anchor = $aAll; $gFx.Visible = $false
+    foreach ($cd in @(@("Ticker", "Symbol", 80), @("Cur", "Whg", 50), @("FxBuy", "FX beim Kauf", 84), @("FxNow", "FX heute", 84), @("FxChg", "FX %", 64), @("Cost", "Einstand", 96), @("Value", "Wert", 96), @("Total", "Gesamt", 90), @("Market", "Kursgewinn", 96), @("CurGain", "Währungsgewinn", 106), @("MarketPct", "Kurs %", 72), @("CurPct", "Währung %", 80))) {
+        Add-V8Column $gFx $cd[0] $cd[1] $cd[2] -ReadOnly
+        if ($cd[0] -notin @("Ticker", "Cur")) {
+            $gFx.Columns[$cd[0]].DefaultCellStyle.Alignment = [System.Windows.Forms.DataGridViewContentAlignment]::MiddleRight
+            $gFx.Columns[$cd[0]].HeaderCell.Style.Alignment = [System.Windows.Forms.DataGridViewContentAlignment]::MiddleRight
+        }
+    }
+    $cbRv.Add_SelectedIndexChanged({ Update-AnalysisReturnsView })
     $lblRetNote = New-Object System.Windows.Forms.Label
     $lblRetNote.SetBounds(0, (S 526), (S 976), (S 36)); $lblRetNote.Anchor = $aB -bor $aL -bor $aR
     $lblRetNote.ForeColor = $p.Muted
@@ -737,6 +757,8 @@ function Show-AnalysisDialog {
         if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Escape) { $sender.Close() }
     })
     $script:AnaCtl.MonGrid = $gMon; $script:AnaCtl.MonInfo = $lblMonInfo; $script:AnaCtl.MonShow = $cbMon
+    $script:AnaCtl.RetShow = $cbRv; $script:AnaCtl.FxGrid = $gFx; $script:AnaCtl.FxInfo = $lblFxInfo
+    if ($script:AnaWantFx) { $cbRv.SelectedIndex = 1; $script:AnaWantFx = $false }
     $script:AnaCtl.TrGrid = $gTr; $script:AnaCtl.TrInfo = $lblTrInfo; $script:AnaCtl.TrYear = $cbTy; $script:AnaCtl.TrSort = $cbTs
     $script:AnaCtl.StartPage = $Page
     # v5.0: wider for the seven page buttons (the controls follow their anchors)
@@ -1950,6 +1972,7 @@ function Invoke-TerminalCommand {
             "REBAL"  { Show-AnalysisDialog -Page "Target" }
             "RISK"   { Show-AnalysisDialog -Page "Risk" }
             "HEAT"   { Show-AnalysisDialog -Page "Heat" }
+            "FXE"    { $script:AnaWantFx = $true; Show-AnalysisDialog -Page "Ret"; $script:AnaWantFx = $false }
             "TRADES" { Show-AnalysisDialog -Page "Trades" }
             "MONAT"  { Show-AnalysisDialog -Page "Months" }
             "IBKR"   { Show-IbkrImportDialog }
