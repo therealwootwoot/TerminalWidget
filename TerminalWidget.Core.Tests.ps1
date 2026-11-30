@@ -3926,3 +3926,36 @@ Describe "Taskbar glance (13.4)" {
         ($m | ForEach-Object { $_.Sym }) -join "," | Should -Be "B,A"
     }
 }
+
+Describe "Dashboard (13.6)" {
+    It "builds the four periods" {
+        $r = Get-DashRanges -Today ([DateTime]"2026-11-30")
+        ($r | ForEach-Object { $_.From }) -join "," | Should -Be "2026-11-29,2026-10-31,2025-12-31,2025-11-30"
+    }
+    It "packs blocks into rows, stretches the last one and scrolls when too low" {
+        $b = @(@{ Id = "a"; Span = 12; MinH = 100; Grow = 0 }, @{ Id = "b"; Span = 7; MinH = 200; Grow = 1 }, @{ Id = "c"; Span = 4; MinH = 200; Grow = 1 })
+        $l = Get-DashLayout -Blocks $b -Width 1000 -Height 600 -Margin 10 -Gap 10
+        $l.Rows | Should -Be 2
+        ($l.Rects["c"].X + $l.Rects["c"].W) | Should -Be 990
+        ($l.Rects["b"].Y + $l.Rects["b"].H) | Should -Be 590
+        (Get-DashLayout -Blocks $b -Width 1000 -Height 200 -Margin 10 -Gap 10).TotalH | Should -Be 330
+    }
+    It "keeps own widths" {
+        Get-BlockSpan -Saved (Set-BlockSpan -Saved @("a:4", "b:6") -Id "a" -Span 8) -Id "a" -Default 12 | Should -Be 8
+        Get-BlockSpan -Saved @("a:99") -Id "a" -Default 5 | Should -Be 5
+    }
+    It "measures concentration and the fall from the high without counting purchases" {
+        (Get-ConcentrationStats -Values 50, 50).Effective | Should -Be 2
+        $d = Get-DrawdownStats -Dates "2026-01-01", "2026-01-02", "2026-01-03" -Value 100, 200, 180 -Invested 100, 200, 200
+        [math]::Round($d.Max, 2) | Should -Be -10
+        $d.PeakDate | Should -Be "2026-01-02"
+    }
+    It "adds up booked dividends" {
+        $l = @{ X = [PSCustomObject]@{ CfDates = @("2025-03-01", "2025-12-20", "2026-03-01"); CfAmounts = @(10.0, 5.0, 12.0); CfKinds = @("D", "D", "D") } }
+        $s = Get-DividendSums -Ledger $l -Today ([DateTime]"2026-11-30")
+        $s.ThisYear | Should -Be 12
+        $s.LastYearToDate | Should -Be 10
+        $s.LastYear | Should -Be 15
+        $s.Last12 | Should -Be 17
+    }
+}

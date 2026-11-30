@@ -287,6 +287,296 @@ function Write-OvNews {
     if ($D.News.Count -eq 0) { Write-OvText $G (Tr "Noch keine Meldungen geladen (Tab News)") $fontUi $p.Muted $R.X $R.Y $R.Width $R.Height "Center" }
 }
 
+# ---- 13.6: dashboard blocks ----
+function Get-DashChoices { return @("Value", "Periods", "Positions", "Allocation", "Months", "Movers", "Watch", "Alerts", "Dates", "Income", "Risk", "Health", "News") }
+
+function Get-DashBlockInfo {
+    # name, default width (twelfths), minimum height, share of spare height
+    param([string]$Id)
+    switch ($Id) {
+        "Value"      { return @{ Name = "Depotwert"; Span = 12; MinH = 164; Grow = 0.0 } }
+        "Periods"    { return @{ Name = "Ergebnis nach Zeitraum"; Span = 12; MinH = 96; Grow = 0.0 } }
+        "Positions"  { return @{ Name = "Depot heute"; Span = 7; MinH = 250; Grow = 1.0 } }
+        "Allocation" { return @{ Name = "Aufteilung"; Span = 5; MinH = 220; Grow = 1.0 } }
+        "Months"     { return @{ Name = "Rendite je Monat"; Span = 7; MinH = 200; Grow = 0.5 } }
+        "Movers"     { return @{ Name = "Beitrag im Zeitraum"; Span = 5; MinH = 200; Grow = 0.5 } }
+        "Watch"      { return @{ Name = "Watchlist in Bewegung"; Span = 4; MinH = 190; Grow = 0.7 } }
+        "Alerts"     { return @{ Name = "Alarme"; Span = 4; MinH = 190; Grow = 0.7 } }
+        "Dates"      { return @{ Name = "Nächste Termine"; Span = 4; MinH = 190; Grow = 0.7 } }
+        "Income"     { return @{ Name = "Gebuchte Dividenden"; Span = 4; MinH = 170; Grow = 0.2 } }
+        "Risk"       { return @{ Name = "Risiko auf einen Blick"; Span = 4; MinH = 170; Grow = 0.2 } }
+        "Health"     { return @{ Name = "Datenzustand"; Span = 4; MinH = 170; Grow = 0.2 } }
+        "News"       { return @{ Name = "Neueste Meldungen"; Span = 12; MinH = 200; Grow = 0.5 } }
+    }
+    return @{ Name = $Id; Span = 6; MinH = 160; Grow = 0.0 }
+}
+
+function Get-DashBlocks { return @(Get-SectionList -Saved $script:Config.DashBlocks -Choices (Get-DashChoices)) }
+
+function Start-DashHistoryLoad {
+    # daily closes since the first booking and exchange rates, shared with the analysis window
+    $txs = $script:Transactions.ToArray()
+    $first = Get-EarliestBookingDate -Transactions @($txs | Where-Object { [string]$_.Type -in @("Kauf", "Verkauf", "Dividende") })
+    if (-not $first) { return }
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $fromD = [DateTime]::ParseExact($first, "yyyy-MM-dd", $inv).AddDays(-10)
+    $from = $fromD.ToString("yyyy-MM-dd")
+    $p1 = ([DateTimeOffset]$fromD).ToUnixTimeSeconds()
+    $p2 = ([DateTimeOffset]((Get-Date).AddDays(1))).ToUnixTimeSeconds()
+    $urls = @{}
+    foreach ($s in @(Get-AnalysisSymbols)) {
+        $h = $script:AnaHist[$s]
+        if ($null -ne $h -and ((Get-Date) - $h.At).TotalMinutes -lt 30 -and [string]::CompareOrdinal([string]$h.From, $from) -le 0) { continue }
+        $urls[$s] = "https://query1.finance.yahoo.com/v8/finance/chart/{0}?interval=1d&period1={1}&period2={2}&events=div%7Csplit" -f [Uri]::EscapeDataString($s), $p1, $p2
+    }
+    $curs = @($txs | ForEach-Object { Get-NormalizedCurrencyCode ([string]$_.Currency) }) + @(Get-AnalysisBase)
+    foreach ($k in $script:Portfolio.Keys) { $curs += Get-InstrumentCurrency ([string]$k) }
+    foreach ($s in @($script:AnaHist.Keys)) { $curs += [string]$script:AnaHist[$s].Hist.Currency }
+    $fxUrls = Get-AnalysisFxUrls -Currencies @($curs | Sort-Object -Unique) -From $from -P1 $p1 -P2 $p2
+    if (($urls.Count + $fxUrls.Count) -eq 0) { return }
+    if ($null -ne $script:Ov) { $script:Ov.Loading = $true }
+    Start-FetchJob -Urls (@($urls.Values) + @($fxUrls.Values)) -MaxConcurrency 4 -Context @{ Urls = $urls; Fx = $fxUrls; From = $from; P1 = $p1; P2 = $p2 } -OnComplete {
+        param($Box, $Ctx)
+        foreach ($s in @($Ctx.Urls.Keys)) {
+            $h = ConvertFrom-YahooDailyHistory -Json $Box.Results[$Ctx.Urls[$s]]
+            if ($null -eq $h) { continue }
+            $script:AnaHist[$s] = @{ Hist = $h; At = (Get-Date); From = $Ctx.From }
+            $old = $script:SplitCache[$s]
+            if ($null -eq $old -or -not [bool]$old.Full) { $script:SplitCache[$s] = @{ Splits = @($h.Splits); ToYear = (Get-Date).Year } }
+        }
+        Save-FxHistResults -Box $Box -FxUrls $Ctx.Fx -From $Ctx.From
+        if ($null -eq $script:Ov) { return }
+        $more = Get-AnalysisFxUrls -Currencies @(@($script:AnaHist.Keys) | ForEach-Object { [string]$script:AnaHist[$_].Hist.Currency }) -From $Ctx.From -P1 $Ctx.P1 -P2 $Ctx.P2
+        $done = { $script:Ov.Loading = $false; Update-DashDeep; $script:Ov.Canvas.Invalidate() }
+        if ($more.Count -eq 0) { & $done; return }
+        Start-FetchJob -Urls @($more.Values) -MaxConcurrency 3 -Context @{ Fx = $more; From = $Ctx.From } -OnComplete {
+            param($Box2, $Ctx2)
+            Save-FxHistResults -Box $Box2 -FxUrls $Ctx2.Fx -From $Ctx2.From
+            if ($null -ne $script:Ov) { $script:Ov.Loading = $false; Update-DashDeep; $script:Ov.Canvas.Invalidate() }
+        }
+    }
+}
+
+function Update-DashDeep {
+    # everything that needs the price history; computed once, not on every repaint
+    if ($null -eq $script:Ov) { return }
+    $deep = @{ Periods = @{}; Months = @(); Drawdown = $null; Dividends = $null; Findings = $null }
+    $txs = $script:Transactions.ToArray()
+    if ($txs.Count -gt 0) {
+        try {
+            $base = Get-AnalysisBase
+            $fx = Get-FxHistoryMap; $fb = Get-AnalysisFallbackFx; $splits = Get-SplitMap
+            $prices = Get-AnalysisPriceMap
+            $ledger = Get-PortfolioLedger -Transactions $txs -Base $base -History $fx -FallbackFromEur $fb -Splits $splits
+            $deep.Dividends = Get-DividendSums -Ledger $ledger
+            $deep.Base = $base
+            if ($prices.Count -gt 0) {
+                foreach ($rg in @(Get-DashRanges)) {
+                    $deep.Periods[$rg.Id] = Get-PeriodResult -Transactions $txs -Prices $prices -Base $base -History $fx -FallbackFromEur $fb -Splits $splits -From $rg.From -To $rg.To
+                }
+                $series = Get-PortfolioValueSeries -Transactions $txs -Prices $prices -Base $base -History $fx -FallbackFromEur $fb
+                if ($null -ne $series) {
+                    $deep.Months = @(Get-MonthlyReturns -Dates $series.Dates -Value $series.Value -Invested $series.Invested -Dividends $series.Dividends | Select-Object -Last 12)
+                    $deep.Drawdown = Get-DrawdownStats -Dates $series.Dates -Value $series.Value -Invested $series.Invested -Dividends $series.Dividends
+                }
+            }
+        } catch { Write-WidgetLog "Dashboard history: $($_.Exception.Message)" "WARN" }
+    }
+    try { $deep.Findings = @(Test-Bookings -Transactions $txs -Portfolio $script:Portfolio -Splits (Get-SplitMap) | Where-Object { @($script:Config.CheckHidden) -notcontains (Get-FindingKey $_) }) }
+    catch { Write-WidgetLog "Dashboard booking check: $($_.Exception.Message)" "WARN" }
+    $script:Ov.Deep = $deep
+}
+
+function Get-DashWaitText {
+    if ($script:Transactions.Count -eq 0) { return (Tr "Braucht Buchungen (Portfolio-Tab)") }
+    if ($script:Ov.Loading) { return (Tr "Kursverläufe werden geladen ...") }
+    return (Tr "Kein Kursverlauf verfügbar")
+}
+
+function Write-DashPeriods {
+    param($G, [System.Drawing.Rectangle]$R, $D)
+    $p = $script:Pal; $priv = [bool]$script:Config.PrivacyMode; $deep = $script:Ov.Deep
+    $ranges = @(Get-DashRanges)
+    $gap = S 10; $w = [int](($R.Width - 3 * $gap) / 4)
+    for ($i = 0; $i -lt $ranges.Count; $i++) {
+        $rg = $ranges[$i]
+        $x = $R.X + $i * ($w + $gap)
+        $card = New-Object System.Drawing.Rectangle($x, $R.Y, $w, $R.Height)
+        Write-OvCard $G $card
+        Add-OvHit $x $R.Y $w $R.Height "Period" $rg.Id
+        if ([string]$script:Config.DashPeriod -eq $rg.Id) {
+            $b = New-Object System.Drawing.SolidBrush($p.Accent); $G.FillRectangle($b, ($x + (S 14)), ($R.Y + $R.Height - (S 5)), ($w - (S 28)), (S 3)); $b.Dispose()
+        }
+        Write-OvText $G (Tr $rg.Label) $fontUi $p.Muted ($x + (S 14)) ($R.Y + (S 10)) ($w - (S 28)) (S 18)
+        $res = if ($null -ne $deep) { $deep.Periods[$rg.Id] } else { $null }
+        if ($null -eq $res -or @($res.Rows).Count -eq 0) { Write-OvText $G (Get-DashWaitText) $fontUi $p.Muted ($x + (S 14)) ($R.Y + (S 34)) ($w - (S 28)) (S 40); continue }
+        $col = if ($res.Result -ge 0) { $colGreen } else { $colRed }
+        $pct = if ([double]::IsNaN($res.Pct)) { "-" } else { "{0:+0.00;-0.00;0.00}%" -f $res.Pct }
+        Write-OvText $G $pct $script:Ov.FontMid $col ($x + (S 14)) ($R.Y + (S 32)) ($w - (S 28)) (S 28)
+        $amt = Protect-Amount -Text ("{0:+#,##0;-#,##0;0} {1}" -f $res.Result, $deep.Base) -On $priv
+        if (@($res.Missing).Count -gt 0) { $amt += "  *" }
+        Write-OvText $G $amt $fontUi $p.Text ($x + (S 14)) ($R.Y + (S 62)) ($w - (S 28)) (S 20)
+    }
+}
+
+function Write-DashMonths {
+    param($G, [System.Drawing.Rectangle]$R, $D)
+    $p = $script:Pal; $deep = $script:Ov.Deep
+    Write-OvCard $G $R (Tr "Rendite je Monat") (Tr "zeitgewichtet")
+    $months = if ($null -ne $deep) { @($deep.Months) } else { @() }
+    if ($months.Count -eq 0) { Write-OvText $G (Get-DashWaitText) $fontUi $p.Muted $R.X $R.Y $R.Width $R.Height "Center"; return }
+    $maxAbs = 1.0; foreach ($m in $months) { $maxAbs = [math]::Max($maxAbs, [math]::Abs($m.Pct)) }
+    $hasNeg = @($months | Where-Object { $_.Pct -lt 0 }).Count -gt 0
+    $top = $R.Y + (S 54); $bottom = $R.Bottom - (S 30)
+    if ($hasNeg) { $bottom -= S 16 }
+    $negShare = 0.0; $scale = ($bottom - $top) / $maxAbs
+    if ($hasNeg) {
+        $minV = 0.0; $maxV = 0.0
+        foreach ($m in $months) { $minV = [math]::Min($minV, $m.Pct); $maxV = [math]::Max($maxV, $m.Pct) }
+        $negShare = -$minV / ($maxV - $minV)
+        $scale = ($bottom - $top) / [math]::Max(0.5, $maxV - $minV)
+    }
+    $zero = [int]($bottom - ($bottom - $top) * $negShare)
+    $slot = ($R.Width - (S 28)) / 12.0
+    $x0 = $R.X + (S 14) + (12 - $months.Count) * $slot
+    $pen = New-Object System.Drawing.Pen($p.Border, 1); $G.DrawLine($pen, ($R.X + (S 14)), $zero, ($R.Right - (S 14)), $zero); $pen.Dispose()
+    for ($i = 0; $i -lt $months.Count; $i++) {
+        $m = $months[$i]
+        $bx = [int]($x0 + $i * $slot); $bw = [math]::Max(3, [int]($slot - (S 8)))
+        $h = [math]::Max(1, [int]([math]::Abs($m.Pct) * $scale))
+        $y = if ($m.Pct -ge 0) { $zero - $h } else { $zero + 1 }
+        $col = if ($m.Pct -ge 0) { $colGreen } else { $colRed }
+        $b = New-Object System.Drawing.SolidBrush($col); $G.FillRectangle($b, ($bx + (S 4)), $y, $bw, $h); $b.Dispose()
+        $ly = if ($m.Pct -ge 0) { $y - (S 16) } else { $y + $h }
+        if ($slot -ge (S 34)) { Write-OvText $G ("{0:+0.0;-0.0;0.0}" -f $m.Pct) $fontUi $col $bx $ly ([int]$slot) (S 16) "Center" }
+        Write-OvText $G ((New-Object DateTime($m.Year, $m.Month, 1)).ToString("MMM")) $fontUi $p.Muted $bx ($R.Bottom - (S 24)) ([int]$slot) (S 18) "Center"
+    }
+}
+
+function Write-DashMovers {
+    param($G, [System.Drawing.Rectangle]$R, $D)
+    $p = $script:Pal; $priv = [bool]$script:Config.PrivacyMode; $deep = $script:Ov.Deep
+    $sel = @(Get-DashRanges | Where-Object { $_.Id -eq [string]$script:Config.DashPeriod }) + @(Get-DashRanges)[2]
+    $sel = $sel[0]
+    Write-OvCard $G $R (Tr "Beitrag im Zeitraum") (Tr $sel.Label)
+    $res = if ($null -ne $deep) { $deep.Periods[$sel.Id] } else { $null }
+    if ($null -eq $res -or @($res.Rows).Count -eq 0) { Write-OvText $G (Get-DashWaitText) $fontUi $p.Muted $R.X $R.Y $R.Width $R.Height "Center"; return }
+    $rowH = S 26; $y = $R.Y + (S 38)
+    $fit = [math]::Max(1, [int][math]::Floor(($R.Bottom - (S 8) - $y) / $rowH))
+    $all = @($res.Rows)
+    $show = $all
+    if ($all.Count -gt $fit) { $up = [int][math]::Ceiling($fit / 2.0); $show = @($all | Select-Object -First $up) + @($all | Select-Object -Last ($fit - $up)) }
+    $maxAbs = 0.01; foreach ($x in $show) { $maxAbs = [math]::Max($maxAbs, [math]::Abs($x.Result)) }
+    foreach ($it in $show) {
+        $x = $R.X + (S 8); $w = $R.Width - (S 16)
+        Write-OvHover $G $x $y $w $rowH
+        Add-OvHit $x $y $w $rowH "Position" $it.Ticker
+        $col = if ($it.Result -ge 0) { $colGreen } else { $colRed }
+        Write-OvText $G $it.Ticker $fontUiBold $p.Text ($x + (S 8)) $y (S 74) $rowH
+        $barW = $w - (S 186)
+        if ($barW -gt (S 20)) {
+            $b = New-Object System.Drawing.SolidBrush((Get-MixColor -A $col -B $p.Card -T 0.55))
+            $G.FillRectangle($b, ($x + (S 86)), ($y + (S 9)), [math]::Max(2, [int]($barW * [math]::Abs($it.Result) / $maxAbs)), (S 8)); $b.Dispose()
+        }
+        # privacy: the share of the whole result is not an amount
+        $txt = if ($priv) { if ([double]::IsNaN($it.Pct)) { "-" } else { "{0:+0.0;-0.0;0.0}%" -f $it.Pct } } else { "{0:+#,##0;-#,##0;0} {1}" -f $it.Result, $deep.Base }
+        Write-OvText $G $txt $fontUiBold $col ($x + $w - (S 100)) $y (S 92) $rowH "Right"
+        $y += $rowH
+    }
+}
+
+function Write-DashAlerts {
+    param($G, [System.Drawing.Rectangle]$R, $D)
+    $p = $script:Pal
+    $all = @(Get-AlertOverviewRows | Where-Object { $_.Status -in @("Active", "Hit") })
+    $list = @(@($all | Where-Object { $_.Status -eq "Hit" }) + @($all | Where-Object { $_.Status -eq "Active" }))
+    Write-OvCard $G $R (Tr "Alarme") ("{0} {1}" -f $list.Count, (Tr "aktiv"))
+    $rowH = S 40; $y = $R.Y + (S 38)
+    $fit = [math]::Max(0, [int][math]::Floor(($R.Bottom - (S 8) - $y) / $rowH))
+    foreach ($it in @($list | Select-Object -First $fit)) {
+        $x = $R.X + (S 8); $w = $R.Width - (S 16); $hit = ($it.Status -eq "Hit")
+        Write-OvHover $G $x $y $w $rowH
+        Add-OvHit $x $y $w $rowH "Ticker" ([string]$it.Alert.Ticker)
+        Write-OvText $G ([string]$it.Alert.Ticker) $fontUiBold $p.Text ($x + (S 8)) ($y + (S 2)) ($w - (S 100)) (S 20)
+        Write-OvText $G $(if ($hit) { Tr "ausgelöst" } else { [string]$it.Gap }) $fontUiBold $(if ($hit) { $p.Warn } else { $p.Accent }) ($x + $w - (S 94)) ($y + (S 2)) (S 86) (S 20) "Right"
+        Write-OvText $G ([string]$it.What) $fontUi $p.Muted ($x + (S 8)) ($y + (S 20)) ($w - (S 16)) (S 18)
+        $y += $rowH
+    }
+    if ($list.Count -eq 0) { Write-OvText $G (Tr "Keine aktiven Alarme") $fontUi $p.Muted $R.X $R.Y $R.Width $R.Height "Center" }
+}
+
+function Write-DashLines {
+    # label / value rows of the small cards; Rows: @(label, value, color, hitKind)
+    param($G, [System.Drawing.Rectangle]$R, $Rows)
+    $p = $script:Pal
+    $y = $R.Y + (S 40)
+    foreach ($row in @($Rows)) {
+        if ($y + (S 22) -gt $R.Bottom - (S 4)) { break }
+        if ($row.Count -ge 4 -and $row[3]) { Write-OvHover $G ($R.X + (S 8)) $y ($R.Width - (S 16)) (S 24); Add-OvHit ($R.X + (S 8)) $y ($R.Width - (S 16)) (S 24) $row[3] $null }
+        Write-OvText $G ([string]$row[0]) $fontUi $p.Muted ($R.X + (S 16)) $y ($R.Width - (S 150)) (S 24)
+        $col = if ($null -ne $row[2]) { $row[2] } else { $p.Text }
+        Write-OvText $G ([string]$row[1]) $fontUiBold $col ($R.Right - (S 134)) $y (S 118) (S 24) "Right"
+        $y += S 25
+    }
+}
+
+function Write-DashIncome {
+    param($G, [System.Drawing.Rectangle]$R, $D)
+    $p = $script:Pal; $priv = [bool]$script:Config.PrivacyMode; $deep = $script:Ov.Deep
+    Write-OvCard $G $R (Tr "Gebuchte Dividenden")
+    $s = if ($null -ne $deep) { $deep.Dividends } else { $null }
+    if ($null -eq $s -or ($s.ThisYear + $s.LastYear + $s.Last12) -eq 0) { Write-OvText $G (Tr "Noch keine Dividenden gebucht") $fontUi $p.Muted $R.X $R.Y $R.Width $R.Height "Center"; return }
+    $f = { param($v) Protect-Amount -Text ("{0:N2} {1}" -f $v, $deep.Base) -On $priv }
+    $rows = @(
+        , @((Tr "Dieses Jahr"), (& $f $s.ThisYear), $null)
+        , @((Tr "Vorjahr bis heute"), (& $f $s.LastYearToDate), $null)
+        , @((Tr "Vorjahr gesamt"), (& $f $s.LastYear), $null)
+        , @((Tr "Letzte 12 Monate"), (& $f $s.Last12), $null)
+    )
+    if ($s.LastYearToDate -gt 0) {
+        $chg = ($s.ThisYear / $s.LastYearToDate - 1.0) * 100.0
+        $rows += , @((Tr "Gegenüber Vorjahr"), ("{0:+0.0;-0.0;0.0}%" -f $chg), $(if ($chg -ge 0) { $colGreen } else { $colRed }))
+    }
+    Write-DashLines $G $R $rows
+}
+
+function Write-DashRisk {
+    param($G, [System.Drawing.Rectangle]$R, $D)
+    $p = $script:Pal; $deep = $script:Ov.Deep
+    Write-OvCard $G $R (Tr "Risiko auf einen Blick")
+    $rows = @()
+    $c = Get-ConcentrationStats -Values ([double[]]@($D.Positions | ForEach-Object { $_.Value }))
+    if ($null -ne $c) {
+        $rows += , @((Tr "Größte Position"), ("{0:N1}%" -f $c.Top1), $(if ($c.Top1 -ge 35) { $p.Warn } else { $null }))
+        $rows += , @((Tr "Größte 3 zusammen"), ("{0:N1}%" -f $c.Top3), $null)
+        $rows += , @((Tr "Wirksame Positionen"), ((Tr "{0:N1} von {1}") -f $c.Effective, $c.Count), $null)
+    }
+    if ($null -ne $deep -and $null -ne $deep.Drawdown) {
+        $rows += , @((Tr "Abstand zum Hoch"), ("{0:N1}%" -f $deep.Drawdown.Current), $(if ($deep.Drawdown.Current -lt -0.05) { $colRed } else { $colGreen }))
+        $rows += , @((Tr "Größter Rückgang"), ("{0:N1}%" -f $deep.Drawdown.Max), $colRed)
+    }
+    if ($rows.Count -eq 0) { Write-OvText $G (Tr "Keine Positionen") $fontUi $p.Muted $R.X $R.Y $R.Width $R.Height "Center"; return }
+    Write-DashLines $G $R $rows
+}
+
+function Write-DashHealth {
+    param($G, [System.Drawing.Rectangle]$R, $D)
+    $p = $script:Pal; $deep = $script:Ov.Deep
+    Write-OvCard $G $R (Tr "Datenzustand")
+    $rows = @()
+    if ($null -ne $deep -and $null -ne $deep.Findings) {
+        $err = @($deep.Findings | Where-Object { $_.Level -eq "error" }).Count
+        $wrn = @($deep.Findings | Where-Object { $_.Level -eq "warn" }).Count
+        $rows += , @((Tr "Buchungen: Fehler"), [string]$err, $(if ($err) { $colRed } else { $colGreen }), "Audit")
+        $rows += , @((Tr "Buchungen: Warnungen"), [string]$wrn, $(if ($wrn) { $p.Warn } else { $colGreen }), "Audit")
+    }
+    $quotes = $D.Missing + $D.Cached
+    $rows += , @((Tr "Positionen ohne frischen Kurs"), [string]$quotes, $(if ($quotes) { $p.Warn } else { $colGreen }))
+    $mh = Get-MirrorHealth -Dir ([string]$script:Config.MirrorDir) -Last ([string]$script:Config.MirrorLast) -ErrorText ([string]$script:Config.MirrorError)
+    $rows += , @((Tr "Zweitkopie"), $(if ($mh.State -eq "OK") { Tr "in Ordnung" } elseif ($mh.State -eq "INFO") { Tr "nicht eingerichtet" } else { Tr "prüfen" }), $(if ($mh.State -eq "OK") { $colGreen } elseif ($mh.State -eq "INFO") { $p.Muted } else { $p.Warn }), "Mirror")
+    Write-DashLines $G $R $rows
+}
+
 function Write-Overview {
     param($G, [int]$W, [int]$H)
     $ov = $script:Ov
@@ -294,24 +584,89 @@ function Write-Overview {
     $G.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
     $G.Clear($script:Pal.BodyBg)
     $ov.Hits.Clear()
+    $ov.Cards.Clear()
     $d = Get-OverviewData
-    $m = S 14; $gap = S 12
-    $inner = $W - 2 * $m
-    $heroH = S 164
-    Write-OvHero $G (New-Object System.Drawing.Rectangle($m, $m, $inner, $heroH)) $d
-    $top = $m + $heroH + $gap
-    $rest = $H - $top - $m
-    $midH = [int](($rest - $gap) * 0.54); $lowH = $rest - $gap - $midH
-    $leftW = [int](($inner - $gap) * 0.56); $rightW = $inner - $gap - $leftW
-    $rx = $m + $leftW + $gap
-    Write-OvPositions  $G (New-Object System.Drawing.Rectangle($m, $top, $leftW, $midH)) $d
-    Write-OvAllocation $G (New-Object System.Drawing.Rectangle($rx, $top, $rightW, $midH)) $d
-    # bottom row: watchlist, dates, news
-    $ly = $top + $midH + $gap
-    $w1 = [int](($inner - 2 * $gap) * 0.31); $w2 = [int](($inner - 2 * $gap) * 0.26); $w3 = $inner - 2 * $gap - $w1 - $w2
-    Write-OvWatch $G (New-Object System.Drawing.Rectangle($m, $ly, $w1, $lowH)) $d
-    Write-OvDates $G (New-Object System.Drawing.Rectangle(($m + $w1 + $gap), $ly, $w2, $lowH)) $d
-    Write-OvNews  $G (New-Object System.Drawing.Rectangle(($m + $w1 + $w2 + 2 * $gap), $ly, $w3, $lowH)) $d
+    $lay = Get-DashViewLayout -W $W -H $H
+    foreach ($id in @(Get-DashBlocks)) {
+        $r0 = $lay.Rects[$id]
+        if ($null -eq $r0) { continue }
+        $rect = New-Object System.Drawing.Rectangle($r0.X, $r0.Y, $r0.W, $r0.H)
+        $ov.Cards[$id] = $rect
+        switch ($id) {
+            "Value"      { Write-OvHero $G $rect $d }
+            "Periods"    { Write-DashPeriods $G $rect $d }
+            "Positions"  { Write-OvPositions $G $rect $d }
+            "Allocation" { Write-OvAllocation $G $rect $d }
+            "Months"     { Write-DashMonths $G $rect $d }
+            "Movers"     { Write-DashMovers $G $rect $d }
+            "Watch"      { Write-OvWatch $G $rect $d }
+            "Alerts"     { Write-DashAlerts $G $rect $d }
+            "Dates"      { Write-OvDates $G $rect $d }
+            "Income"     { Write-DashIncome $G $rect $d }
+            "Risk"       { Write-DashRisk $G $rect $d }
+            "Health"     { Write-DashHealth $G $rect $d }
+            "News"       { Write-OvNews $G $rect $d }
+        }
+    }
+}
+
+function Get-DashViewLayout {
+    param([int]$W, [int]$H)
+    $blocks = @(foreach ($id in @(Get-DashBlocks)) {
+        $i = Get-DashBlockInfo $id
+        @{ Id = $id; Span = (Get-BlockSpan -Saved $script:Config.DashSpans -Id $id -Default $i.Span); MinH = (S $i.MinH); Grow = $i.Grow }
+    })
+    return (Get-DashLayout -Blocks $blocks -Width $W -Height $H -Margin (S 14) -Gap (S 12))
+}
+
+function Update-DashSize {
+    # the canvas is as wide as the window and as tall as its blocks need (then it scrolls)
+    $ov = $script:Ov
+    if ($null -eq $ov -or $null -eq $ov.Scroll) { return }
+    $h = $ov.Scroll.ClientSize.Height
+    $w = $ov.Scroll.ClientSize.Width
+    $need = (Get-DashViewLayout -W $w -H $h).TotalH
+    if ($need -gt $h) { $w = $ov.Scroll.Width - [System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth }
+    $ov.Canvas.Size = New-Object System.Drawing.Size($w, [math]::Max($h, $need))
+    $ov.Canvas.Invalidate()
+}
+
+function Set-DashBlocks {
+    param([string[]]$List)
+    $script:Config.DashBlocks = @($List)
+    Save-Config
+    Update-DashSize
+}
+
+function New-DashMenu {
+    # right click on a block: width, order, hide; always: add blocks, reset
+    param([string]$Id)
+    $menu = New-Object System.Windows.Forms.ContextMenuStrip
+    $add = { param($Parent, [string]$Text, $Tag, [scriptblock]$Click, [bool]$Checked = $false)
+        $it = New-Object System.Windows.Forms.ToolStripMenuItem($Text); $it.Tag = $Tag; $it.Checked = $Checked
+        if ($null -ne $Click) { $it.Add_Click($Click) }
+        [void]$Parent.Add($it); return $it }
+    if ($Id) {
+        $info = Get-DashBlockInfo $Id
+        $head = & $add $menu.Items (Tr $info.Name) $null $null
+        $head.Enabled = $false
+        $cur = Get-BlockSpan -Saved $script:Config.DashSpans -Id $Id -Default $info.Span
+        foreach ($sz in @(@("Breite: ein Drittel", 4), @("Breite: halb", 6), @("Breite: zwei Drittel", 8), @("Breite: ganz", 12))) {
+            if ($Id -eq "Periods" -and $sz[1] -lt 12) { continue }
+            [void](& $add $menu.Items (Tr $sz[0]) @($Id, [int]$sz[1]) { param($sender, $e) $script:Config.DashSpans = @(Set-BlockSpan -Saved $script:Config.DashSpans -Id ([string]$sender.Tag[0]) -Span ([int]$sender.Tag[1])); Save-Config; Update-DashSize } ($cur -eq $sz[1]))
+        }
+        [void](& $add $menu.Items (Tr "Weiter nach vorn") @($Id, -1) { param($sender, $e) Set-DashBlocks (Move-SectionItem -List (Get-DashBlocks) -Name ([string]$sender.Tag[0]) -By ([int]$sender.Tag[1])) })
+        [void](& $add $menu.Items (Tr "Weiter nach hinten") @($Id, 1) { param($sender, $e) Set-DashBlocks (Move-SectionItem -List (Get-DashBlocks) -Name ([string]$sender.Tag[0]) -By ([int]$sender.Tag[1])) })
+        [void](& $add $menu.Items (Tr "Ausblenden") $Id { param($sender, $e) Set-DashBlocks (Switch-SectionItem -List (Get-DashBlocks) -Name ([string]$sender.Tag) -Choices (Get-DashChoices)) })
+        [void]$menu.Items.Add("-")
+    }
+    $shown = @(Get-DashBlocks)
+    $blocks = & $add $menu.Items (Tr "Blöcke") $null $null
+    foreach ($b in @(Get-DashChoices)) {
+        [void](& $add $blocks.DropDownItems (Tr (Get-DashBlockInfo $b).Name) $b { param($sender, $e) Set-DashBlocks (Switch-SectionItem -List (Get-DashBlocks) -Name ([string]$sender.Tag) -Choices (Get-DashChoices)) } ($shown -contains $b))
+    }
+    [void](& $add $menu.Items (Tr "Standard wiederherstellen") $null { $script:Config.DashSpans = @(); Set-DashBlocks @() })
+    return $menu
 }
 
 function Invoke-OverviewClick {
@@ -321,6 +676,10 @@ function Invoke-OverviewClick {
     foreach ($h in $ov.Hits.ToArray()) {
         if (-not $h.R.Contains($At)) { continue }
         if ($h.Kind -eq "Ticker") { $ov.Pick = [string]$h.Arg; $ov.Dlg.Close() }
+        elseif ($h.Kind -eq "Period") { $script:Config.DashPeriod = [string]$h.Arg; Save-Config; $ov.Canvas.Invalidate() }
+        elseif ($h.Kind -eq "Position") { Show-PositionDialog ([string]$h.Arg) }
+        elseif ($h.Kind -eq "Audit") { Show-BookingCheck; Update-DashDeep; $ov.Canvas.Invalidate() }
+        elseif ($h.Kind -eq "Mirror") { Show-MirrorDialog; $ov.Canvas.Invalidate() }
         elseif ($h.Kind -eq "News") { Open-NewsItem $h.Arg }
         return $h.Kind
     }
@@ -335,23 +694,51 @@ function Set-OverviewOnStart {
 
 function Show-OverviewDialog {
     if ($null -ne $script:Ov) { return }
-    $dlg = New-DialogForm -Title "Übersicht" -W (S 1000) -H (S 680) -Key "Overview"
+    $dlg = New-DialogForm -Title "Dashboard" -W (S 1100) -H (S 760) -Key "Dashboard"
     $dlg.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::Sizable
     $dlg.MaximizeBox = $true
     $dlg.KeyPreview = $true
     $wa = [System.Windows.Forms.Screen]::FromControl($form).WorkingArea
     $dlg.MinimumSize = New-Object System.Drawing.Size([math]::Min((S 820), $wa.Width), [math]::Min((S 580), $wa.Height))
-    $dlg.ClientSize = New-Object System.Drawing.Size([math]::Min((S 1000), ($wa.Width - (S 24))), [math]::Min((S 680), ($wa.Height - (S 48))))
+    $dlg.ClientSize = New-Object System.Drawing.Size([math]::Min((S 1100), ($wa.Width - (S 24))), [math]::Min((S 760), ($wa.Height - (S 48))))
+    if ([bool]$script:Config.DashMaximized) { $dlg.WindowState = [System.Windows.Forms.FormWindowState]::Maximized }
+    $scroll = New-Object System.Windows.Forms.Panel
+    $scroll.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $scroll.AutoScroll = $true
     $cv = New-Object System.Windows.Forms.Panel
-    $cv.Dock = [System.Windows.Forms.DockStyle]::Fill
     Enable-DoubleBuffering -Control $cv
-    $dlg.Controls.Add($cv)
+    $scroll.Controls.Add($cv)
+    $bar = New-Object System.Windows.Forms.Panel
+    $bar.Dock = [System.Windows.Forms.DockStyle]::Top
+    $bar.Height = S 36
+    $bar.BackColor = $script:Pal.HeaderBg
+    $x = S 10
+    foreach ($def in @(@("Anpassen", 110, "Setup"), @("Privat (F9)", 110, "Privacy"), @("Neu laden", 100, "Reload"), @("Analyse", 100, "Analysis"))) {
+        $bt = New-Object System.Windows.Forms.Button
+        $bt.SetBounds($x, (S 5), (S $def[1]), (S 26)); $bt.Text = Tr $def[0]; $bt.Font = $fontUi; $bt.Tag = $def[2]
+        Style-FlatButton -Btn $bt -BgColor $script:Pal.Card -FgColor $script:Pal.Text -BorderColor $script:Pal.Border
+        $bt.Add_Click({
+            param($sender, $e)
+            switch ([string]$sender.Tag) {
+                "Setup"    { (New-DashMenu "").Show($sender, (New-Object System.Drawing.Point(0, $sender.Height))) }
+                "Privacy"  { Set-PrivacyMode (-not [bool]$script:Config.PrivacyMode); $script:Ov.Canvas.Invalidate() }
+                "Reload"   { $script:AnaHist.Clear(); $script:Ov.Deep = $null; Start-DashHistoryLoad; Update-DashDeep; $script:Ov.Canvas.Invalidate() }
+                "Analysis" { Show-AnalysisDialog; Update-DashDeep; $script:Ov.Canvas.Invalidate() }
+            }
+        })
+        $bar.Controls.Add($bt)
+        $x += (S $def[1]) + (S 8)
+    }
+    $dlg.Controls.Add($scroll)
+    $dlg.Controls.Add($bar)
     $script:Ov = @{
         Dlg = $dlg; Canvas = $cv; Hits = (New-Object System.Collections.Generic.List[object]); Mouse = (New-Object System.Drawing.Point(-1, -1))
+        Cards = @{}; Scroll = $scroll; Deep = $null; Loading = $false
         FontBig = (New-Object System.Drawing.Font("Segoe UI Semibold", 24)); FontMid = (New-Object System.Drawing.Font("Segoe UI Semibold", 14)); Pick = ""; Over = -1
     }
     $cv.Add_Paint({ param($sender, $e) try { Write-Overview -G $e.Graphics -W $sender.ClientSize.Width -H $sender.ClientSize.Height } catch { Write-WidgetLog "Overview: $($_.Exception.Message)" "WARN" } })
-    $cv.Add_Resize({ param($sender, $e) $sender.Invalidate() })
+    $scroll.Add_Resize({ Update-DashSize })
+    $dlg.Add_Shown({ Update-DashSize; Update-DashDeep; Start-DashHistoryLoad; $script:Ov.Canvas.Invalidate() })
     $cv.Add_MouseMove({
         param($sender, $e)
         $ov = $script:Ov
@@ -369,6 +756,11 @@ function Show-OverviewDialog {
     $cv.Add_MouseClick({
         param($sender, $e)
         if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) { [void](Invoke-OverviewClick -At $e.Location) }
+        elseif ($e.Button -eq [System.Windows.Forms.MouseButtons]::Right) {
+            $id = ""
+            foreach ($k in @($script:Ov.Cards.Keys)) { if ($script:Ov.Cards[$k].Contains($e.Location)) { $id = $k } }
+            (New-DashMenu $id).Show($sender, $e.Location)
+        }
     })
     $dlg.Add_KeyDown({
         param($sender, $e)
@@ -385,6 +777,8 @@ function Show-OverviewDialog {
         $pick = [string]$script:Ov.Pick
     } finally {
         $timer.Stop(); $timer.Dispose()
+        $max = ($dlg.WindowState -eq [System.Windows.Forms.FormWindowState]::Maximized)
+        if (-not $env:TW_SMOKE_TEST -and [bool]$script:Config.DashMaximized -ne $max) { $script:Config.DashMaximized = $max; Save-Config }
         $script:Ov.FontBig.Dispose(); $script:Ov.FontMid.Dispose()
         $script:Ov = $null
         $dlg.Dispose()
@@ -393,16 +787,16 @@ function Show-OverviewDialog {
 }
 
 # ---- menu: first entry of "Ansicht" ----
-$miOverview = New-Object System.Windows.Forms.ToolStripMenuItem((Tr "Übersicht"))
+$miOverview = New-Object System.Windows.Forms.ToolStripMenuItem((Tr "Dashboard"))
 $miOverview.ShortcutKeyDisplayString = "F6"
 $miOverview.Add_Click({ Show-OverviewDialog })
 $mbView.DropDownItems.Insert(0, $miOverview)
-$script:MbOverviewStart = New-Object System.Windows.Forms.ToolStripMenuItem((Tr "Übersicht beim Start öffnen"))
+$script:MbOverviewStart = New-Object System.Windows.Forms.ToolStripMenuItem((Tr "Dashboard beim Start öffnen"))
 $script:MbOverviewStart.Add_Click({ Set-OverviewOnStart (-not [bool]$script:Config.OverviewOnStart) })
 $mbView.DropDownItems.Insert(1, $script:MbOverviewStart)
 $mbView.DropDownItems.Insert(2, (New-Object System.Windows.Forms.ToolStripSeparator))
 $mbView.Add_DropDownOpening({ $script:MbOverviewStart.Checked = [bool]$script:Config.OverviewOnStart })
 # tray: reachable while the widget is hidden
-$miTrayOverview = New-Object System.Windows.Forms.ToolStripMenuItem((Tr "Übersicht (F6)"))
+$miTrayOverview = New-Object System.Windows.Forms.ToolStripMenuItem((Tr "Dashboard (F6)"))
 $miTrayOverview.Add_Click({ if (-not $form.Visible) { $form.Show() }; Show-OverviewDialog })
 $trayMenu.Items.Insert(1, $miTrayOverview)

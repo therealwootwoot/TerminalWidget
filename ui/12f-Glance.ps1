@@ -149,7 +149,7 @@ function Write-Glance {
         $y += $bh + (S 6)
     }
     # button bar
-    $buttons = @(@("Open", (Tr "Öffnen")), @("Dashboard", (Tr "Übersicht")), @("Privacy", $(if ($priv) { Tr "Beträge zeigen" } else { Tr "Privat" })), @("Setup", (Tr "Anpassen")))
+    $buttons = @(@("Open", (Tr "Öffnen")), @("Dashboard", (Tr "Dashboard")), @("Privacy", $(if ($priv) { Tr "Beträge zeigen" } else { Tr "Privat" })), @("Setup", (Tr "Anpassen")))
     $bw = [int](($W - (S 16)) / $buttons.Count)
     $by = $H - (S 36)
     $pen = New-Object System.Drawing.Pen($p.Border, 1)

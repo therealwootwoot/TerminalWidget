@@ -5850,7 +5850,7 @@ function Get-PortableSettingKeys {
         "UiStyle", "RowDensity", "TapeSpeed", "ZebraRows", "UseIcons", "ShowStatusBar", "PortSimOpen", "WatchDetail", "ShowToasts", "PerMonitorDpi", "DayChangePill", "Animations", "FollowHighContrast",
         "ShowTrayNotifications", "NotifyMarketOpen", "NotifyEarnings", "QuietFrom", "QuietTo",
         "Layout", "Opacity", "TerminalShowWatch", "TerminalShowPortfolio", "TerminalChartPct", "CompactShow",
-        "UpDownScheme", "UpColor", "DownColor", "ShowArrows", "PriceFlash", "TrayFollowsDepot", "TrayClickGlance", "LiveTitle", "GlanceSections", "GlanceRows", "SnapToEdges",
+        "UpDownScheme", "UpColor", "DownColor", "ShowArrows", "PriceFlash", "TrayFollowsDepot", "TrayClickGlance", "LiveTitle", "GlanceSections", "GlanceRows", "DashBlocks", "DashSpans", "DashPeriod", "SnapToEdges",
         "GlobalHotkey", "MonoFont", "FontScale", "AlignNumbersRight", "RoundCorners",
         "NewsRefreshMinutes", "NewsMoveThreshold", "NewsKeywords", "NewsKeywordWatch", "NewsMuted",
         "TooltipMode", "TooltipDelayMs", "HoverCards",
@@ -8533,4 +8533,146 @@ function Get-GlanceMovers {
     foreach ($p in @($Positions)) { if ($null -ne $p -and $p.Live -and -not [double]::IsNaN([double]$p.DayPct)) { $all += [PSCustomObject]@{ Sym = $p.Sym; Pct = [double]$p.DayPct; Held = $true; Money = [double]$p.Day } } }
     foreach ($w in @($Watch)) { if ($null -ne $w) { $all += [PSCustomObject]@{ Sym = $w.Sym; Pct = [double]$w.DayPct; Held = $false; Money = [double]::NaN } } }
     return @($all | Sort-Object @{ Expression = { [math]::Abs($_.Pct) }; Descending = $true }, @{ Expression = { $_.Sym } } | Select-Object -First $Count)
+}
+
+# ---- 13.6: dashboard (periods, block layout, concentration, drawdown, income) ----
+function Get-DashRanges {
+    # -> the periods of the dashboard; "From" counts from the end of that day
+    param([DateTime]$Today = (Get-Date))
+    $t = $Today.Date
+    $monday = $t.AddDays(-((([int]$t.DayOfWeek) + 6) % 7))
+    $f = { param([DateTime]$d) $d.ToString("yyyy-MM-dd") }
+    return @(
+        [PSCustomObject]@{ Id = "Week"; Label = "Diese Woche"; From = (& $f $monday.AddDays(-1)); To = (& $f $t) }
+        [PSCustomObject]@{ Id = "Month"; Label = "Dieser Monat"; From = (& $f (New-Object DateTime($t.Year, $t.Month, 1)).AddDays(-1)); To = (& $f $t) }
+        [PSCustomObject]@{ Id = "YTD"; Label = "Seit Jahresbeginn"; From = (& $f (New-Object DateTime(($t.Year - 1), 12, 31))); To = (& $f $t) }
+        [PSCustomObject]@{ Id = "Year"; Label = "12 Monate"; From = (& $f $t.AddYears(-1)); To = (& $f $t) }
+    )
+}
+
+function Get-BlockSpan {
+    # width of a block in twelfths; Saved: "Id:span"
+    param($Saved, [string]$Id, [int]$Default)
+    foreach ($s in @($Saved)) {
+        $p = ([string]$s) -split ':'
+        if ($p.Count -eq 2 -and $p[0] -eq $Id) {
+            $n = 0
+            if ([int]::TryParse($p[1], [ref]$n) -and $n -ge 3 -and $n -le 12) { return $n }
+        }
+    }
+    return $Default
+}
+
+function Set-BlockSpan {
+    param($Saved, [string]$Id, [int]$Span)
+    $keep = @(@($Saved) | Where-Object { $_ -and (([string]$_) -split ':')[0] -ne $Id })
+    if ($Span -gt 0) { $keep += "{0}:{1}" -f $Id, $Span }
+    return @($keep)
+}
+
+function Get-DashLayout {
+    # Blocks in order, each @{ Id; Span (3..12 of 12); MinH; Grow }, packed into
+    # rows. The last block of a row takes the width that is left. Rows share
+    # spare height by Grow; if the window is too low, TotalH is larger than Height.
+    param($Blocks, [int]$Width, [int]$Height, [int]$Margin = 14, [int]$Gap = 12)
+    $rows = New-Object System.Collections.Generic.List[object]
+    $cur = New-Object System.Collections.Generic.List[object]
+    $used = 0
+    foreach ($b in @($Blocks)) {
+        $sp = [math]::Max(1, [math]::Min(12, [int]$b.Span))
+        if ($used + $sp -gt 12 -and $cur.Count -gt 0) { $rows.Add($cur.ToArray()); $cur.Clear(); $used = 0 }
+        $cur.Add($b); $used += $sp
+    }
+    if ($cur.Count -gt 0) { $rows.Add($cur.ToArray()) }
+    $minH = @(); $grow = @()
+    foreach ($r in $rows) {
+        $h = 0; $g = 0.0
+        foreach ($b in @($r)) { $h = [math]::Max($h, [int]$b.MinH); $g = [math]::Max($g, [double]$b.Grow) }
+        $minH += $h; $grow += $g
+    }
+    $need = 2 * $Margin + $Gap * [math]::Max(0, $rows.Count - 1)
+    foreach ($h in $minH) { $need += $h }
+    $spare = [math]::Max(0, $Height - $need)
+    $sumG = 0.0; foreach ($g in $grow) { $sumG += $g }
+    $rects = @{}
+    $y = $Margin
+    $inner = $Width - 2 * $Margin
+    for ($i = 0; $i -lt $rows.Count; $i++) {
+        $r = @($rows[$i])
+        $h = [int]$minH[$i] + $(if ($sumG -gt 0) { [int][math]::Floor($spare * $grow[$i] / $sumG) } else { 0 })
+        $unit = ($inner - $Gap * ($r.Count - 1))
+        $total = 0; foreach ($b in $r) { $total += [math]::Max(1, [math]::Min(12, [int]$b.Span)) }
+        $x = $Margin
+        for ($k = 0; $k -lt $r.Count; $k++) {
+            $w = if ($k -eq $r.Count - 1) { $Margin + $inner - $x } else { [int][math]::Floor($unit * [math]::Max(1, [math]::Min(12, [int]$r[$k].Span)) / $total) }
+            $rects[[string]$r[$k].Id] = [PSCustomObject]@{ X = $x; Y = $y; W = $w; H = $h }
+            $x += $w + $Gap
+        }
+        $y += $h + $Gap
+    }
+    $totalH = if ($rows.Count -gt 0) { $y - $Gap + $Margin } else { 2 * $Margin }
+    return [PSCustomObject]@{ Rects = $rects; TotalH = [int]$totalH; Rows = $rows.Count }
+}
+
+function Get-ConcentrationStats {
+    # how much hangs on a few positions. Effective = number of equally large
+    # positions with the same concentration (1 / sum of squared weights)
+    param([double[]]$Values)
+    $v = @(@($Values) | Where-Object { $_ -gt 0 } | Sort-Object -Descending)
+    if ($v.Count -eq 0) { return $null }
+    $sum = 0.0; foreach ($x in $v) { $sum += $x }
+    $sq = 0.0; foreach ($x in $v) { $sq += ($x / $sum) * ($x / $sum) }
+    $top3 = 0.0; foreach ($x in @($v | Select-Object -First 3)) { $top3 += $x }
+    return [PSCustomObject]@{ Count = $v.Count; Top1 = $v[0] / $sum * 100.0; Top3 = $top3 / $sum * 100.0; Effective = 1.0 / $sq }
+}
+
+function Get-DrawdownStats {
+    # distance from the high, from a flow-free index (buying and selling is no gain or loss)
+    param([string[]]$Dates, [double[]]$Value, [double[]]$Invested, [double[]]$Dividends = $null)
+    if ($null -eq $Dates -or $null -eq $Value -or $Value.Count -lt 2) { return $null }
+    $idx = 1.0; $peak = 1.0; $peakDate = [string]$Dates[0]
+    $max = 0.0; $maxDate = ""; $days = 0
+    for ($i = 1; $i -lt $Value.Count; $i++) {
+        $v0 = [double]$Value[$i - 1]
+        if ($v0 -le 0 -or [double]::IsNaN($v0) -or [double]::IsNaN([double]$Value[$i])) { continue }
+        $dI = if ($null -ne $Invested) { [double]$Invested[$i] - [double]$Invested[$i - 1] } else { 0.0 }
+        $dD = if ($null -ne $Dividends) { [double]$Dividends[$i] - [double]$Dividends[$i - 1] } else { 0.0 }
+        $idx *= ([double]$Value[$i] + $dD - $dI) / $v0
+        $days++
+        if ($idx -ge $peak) { $peak = $idx; $peakDate = [string]$Dates[$i] }
+        $dd = ($idx / $peak - 1.0) * 100.0
+        if ($dd -lt $max) { $max = $dd; $maxDate = [string]$Dates[$i] }
+    }
+    if ($days -eq 0) { return $null }
+    return [PSCustomObject]@{ Current = ($idx / $peak - 1.0) * 100.0; PeakDate = $peakDate; Max = $max; MaxDate = $maxDate; Days = $days }
+}
+
+function Get-DividendSums {
+    # booked dividends (base currency, from the ledger) for the dashboard
+    param([hashtable]$Ledger, [DateTime]$Today = (Get-Date))
+    $t = $Today.Date
+    $todayIso = $t.ToString("yyyy-MM-dd")
+    $year = $t.ToString("yyyy"); $last = [string]($t.Year - 1)
+    $sameDayLast = $t.AddYears(-1).ToString("yyyy-MM-dd")
+    $from12 = $sameDayLast
+    $res = @{ ThisYear = 0.0; LastYearToDate = 0.0; LastYear = 0.0; Last12 = 0.0; Months = (New-Object double[] 12) }
+    $first = (New-Object DateTime($t.Year, $t.Month, 1)).AddMonths(-11)
+    if ($null -ne $Ledger) {
+        foreach ($L in @($Ledger.Values)) {
+            for ($i = 0; $i -lt $L.CfDates.Count; $i++) {
+                if ([string]$L.CfKinds[$i] -ne "D") { continue }
+                $d = [string]$L.CfDates[$i]; $a = [double]$L.CfAmounts[$i]
+                if ([string]::CompareOrdinal($d, $todayIso) -gt 0) { continue }
+                if ($d.StartsWith($year)) { $res.ThisYear += $a }
+                if ($d.StartsWith($last)) {
+                    $res.LastYear += $a
+                    if ([string]::CompareOrdinal($d, $sameDayLast) -le 0) { $res.LastYearToDate += $a }
+                }
+                if ([string]::CompareOrdinal($d, $from12) -gt 0) { $res.Last12 += $a }
+                $m = ([int]$d.Substring(0, 4) - $first.Year) * 12 + [int]$d.Substring(5, 2) - $first.Month
+                if ($m -ge 0 -and $m -lt 12) { $res.Months[$m] += $a }
+            }
+        }
+    }
+    return [PSCustomObject]$res
 }

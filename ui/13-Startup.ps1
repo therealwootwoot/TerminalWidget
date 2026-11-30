@@ -1309,11 +1309,15 @@ function Invoke-SmokeTest {
         $script:Ov.Canvas.Refresh()
         if ($script:Ov.Hits.Count -lt 3) { return "overview rows: $($script:Ov.Hits.Count)" }
         & $script:SmokeShot "22-overview" $script:Ov.Dlg
+        $script:SmokeNotes.Add("dashboard: periods $(@($script:Ov.Deep.Periods.Keys).Count), months $(@($script:Ov.Deep.Months).Count), scroll $($script:Ov.Canvas.Height)/$($script:Ov.Scroll.ClientSize.Height)")
+        $script:Ov.Scroll.AutoScrollPosition = New-Object System.Drawing.Point(0, 5000); [System.Windows.Forms.Application]::DoEvents()
+        & $script:SmokeShot "66-dashboard-lower" $script:Ov.Dlg
+        $script:Ov.Scroll.AutoScrollPosition = New-Object System.Drawing.Point(0, 0)
         $keepT = $script:Config.Theme; $script:Config.Theme = "Light"; $script:Pal = Get-ThemeColors; $script:Ov.Canvas.BackColor = $script:Pal.BodyBg; $script:Ov.Canvas.Refresh()
         & $script:SmokeShot "23-overview-light" $script:Ov.Dlg
         $script:Config.Theme = $keepT; $script:Pal = Get-ThemeColors
         return ""
-    } 2500 } 4000
+    } 9000 } 12000
     Invoke-SmokeStep "V10.2 overview clicks + privacy" {
         $keepTicker = [string]$script:Config.ActiveTicker
         $keepGoal = $script:Config.DepotGoals

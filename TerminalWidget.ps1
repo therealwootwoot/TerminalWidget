@@ -660,7 +660,7 @@ if (-not (Get-Command Get-LayoutNames -ErrorAction SilentlyContinue)) {
     exit 1
 }
 
-$script:AppVersion    = "13.4"
+$script:AppVersion    = "13.6"
 $script:SchemaVersion = 5
 $script:AppTitle      = "Terminal Widget v$($script:AppVersion)"
 
@@ -1001,6 +1001,10 @@ $defaultConfig = [PSCustomObject]@{
     LiveTitle             = $true             # window title / taskbar button show today's result
     GlanceSections        = @()               # glance blocks in the user's order (empty = all)
     GlanceRows            = 5                 # rows of the movers block
+    DashBlocks            = @()               # dashboard blocks in the user's order (empty = all)
+    DashSpans             = @()               # own block widths, "Id:twelfths"
+    DashPeriod            = "YTD"             # period of the contribution block
+    DashMaximized         = $true             # the dashboard opens full screen
     PrivacyMode           = $false            # F9: hide amounts, keep percentages
     RecentTickers         = @()               # last opened tickers (search list)
     ShowPrevClose         = $true             # dotted previous-close line in the chart
