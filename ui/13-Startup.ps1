@@ -3005,6 +3005,25 @@ if ($script:SmokeMode) {
 # v4.7: English mode for the main window and its menus
 try { Apply-Language $form; Apply-Language $trayMenu; Apply-Language $chartContextMenu } catch { Write-WidgetLog "Language: $($_.Exception.Message)" "WARN" }
 
+# v19.0: UI-stall watchdog. A timer on the UI thread ticks every 250 ms; when a tick comes
+# much later, the UI thread was blocked - the length goes to widget.log ("UI-Stall"),
+# so the 8-11 s hangs can be matched with what the widget was doing at that time.
+try {
+    $script:StallWatch = [System.Diagnostics.Stopwatch]::StartNew()
+    $script:StallLastMs = 0L
+    $script:StallTimer = New-Object System.Windows.Forms.Timer
+    $script:StallTimer.Interval = 250
+    $script:StallTimer.Add_Tick({
+        try {
+            $now = [long]$script:StallWatch.ElapsedMilliseconds
+            $gap = $now - $script:StallLastMs
+            $script:StallLastMs = $now
+            if ($gap -gt 2500) { Write-WidgetLog ("UI-Stall: {0} ms ohne Rückmeldung (Programmzeit {1:N0} s)" -f $gap, ($now / 1000)) "WARN" }
+        } catch { }
+    })
+    $script:StallTimer.Start()
+} catch { Write-WidgetLog "Stall watchdog: $($_.Exception.Message)" "WARN" }
+
 Write-WidgetLog "Starting message loop"
 try {
     [void][System.Windows.Forms.Application]::Run($form)
