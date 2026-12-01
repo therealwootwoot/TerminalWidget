@@ -208,6 +208,38 @@ function Set-IntraCalcFromSymbol {
     Update-IntraCalc
 }
 
+function Set-IntraSetupTemplate {
+    # sets the setup keyword and swaps the template's checklist points (the general checklist stays untouched)
+    param($Template)
+    $c = $script:Intra.Calc
+    $cl = $c.Checklist
+    foreach ($old in @($c.TemplateItems)) { $ix = $cl.Items.IndexOf($old); if ($ix -ge 0) { $cl.Items.RemoveAt($ix) } }
+    $c.TemplateItems = @()
+    if ($null -eq $Template) { return }
+    $c.Fields.Setup.Text = (Get-IntraText $Template.De $Template.En)
+    $new = @(@($(if ([string]$script:Config.Language -eq "EN") { $Template.En2 } else { $Template.De2 })) | ForEach-Object { "[" + (Get-IntraText $Template.De $Template.En) + "] " + $_ })
+    foreach ($it in $new) { [void]$cl.Items.Add($it) }
+    $c.TemplateItems = $new
+}
+
+function Set-IntraStopFromAtr {
+    # stop = entry -/+ multiple x ATR(14) of the daily bars of the symbol in the calculator
+    $c = $script:Intra.Calc
+    $sym = ([string]$c.Fields.Symbol.Text).Trim().ToUpperInvariant()
+    $slot = if ($sym -and $script:Intra.Data.ContainsKey($sym)) { $script:Intra.Data[$sym] } else { $null }
+    if ($null -eq $slot -or $null -eq $slot.Daily) { Set-TransientStatus (Get-IntraText "Für dieses Symbol sind noch keine Tageskerzen geladen (kommen stündlich)." "No daily bars loaded for this symbol yet (refreshed hourly)."); return }
+    $before = if ($null -ne $slot.Levels) { [string]$slot.Levels.SessionDate } else { "" }
+    $atr = Get-AtrFromDaily -Daily $slot.Daily -Period 14 -BeforeDate $before
+    $entry = Get-IntraNumOr "Entry" 0
+    if ($entry -le 0 -and $null -ne $slot.Chart -and $slot.Chart.Price -gt 0) { $entry = [double]$slot.Chart.Price; $c.Fields.Entry.Text = ("{0:0.####}" -f $entry) }
+    $mult = Get-IntraNumOr "AtrMult" 1.5
+    $stop = Get-AtrStopPrice -Direction (Get-IntraComboKey $c.Fields.Direction) -Entry $entry -Atr $atr -Multiple $mult
+    if ([double]::IsNaN($stop)) { Set-TransientStatus (Get-IntraText "Stop aus ATR nicht möglich: Einstieg oder ATR fehlt." "ATR stop not possible: entry or ATR missing."); return }
+    $c.Fields.Stop.Text = ("{0:0.####}" -f $stop)
+    Update-IntraCalc
+    Set-TransientStatus ((Get-IntraText "ATR(14) = {0:N2}, Stop = {1:N2} ({2:0.##} x ATR)" "ATR(14) = {0:N2}, stop = {1:N2} ({2:0.##} x ATR)") -f $atr, $stop, $mult)
+}
+
 function New-IntraEntryFromCalc {
     $c = $script:Intra.Calc
     $s = Get-IntraState
@@ -297,9 +329,12 @@ function New-IntraCalcPage {
     Add-IntraField $Page "DayLimit" "Tagesverlustlimit" 1 8 (& $num $s.DailyLossLimit)
     Add-IntraField $Page "Practice" "Übung" 1 9 $(if ($s.Practice) { "1" } else { "0" }) "check"
     Add-IntraField $Page "Setup" "Setup (Schlagwort)" 1 10
-    $from = New-V8Button $Page (Tr "Kurs aus der Liste übernehmen") (S 306) (S (4 + 11 * 32)) (S 282)
+    Add-IntraField $Page "AtrMult" "Stop-Abstand in ATR" 1 11 "1,5"
+    $from = New-V8Button $Page (Tr "Kurs aus der Liste übernehmen") (S 306) (S (4 + 12 * 32)) (S 282)
     $from.Add_Click({ Set-IntraCalcFromSymbol })
-    $fees = New-V8Button $Page (Tr "Gebührenprofile bearbeiten ...") (S 306) (S (4 + 12 * 32)) (S 282)
+    $atrBtn = New-V8Button $Page (Tr "Stop aus ATR setzen") (S 306) (S (4 + 13 * 32)) (S 282)
+    $atrBtn.Add_Click({ Set-IntraStopFromAtr })
+    $fees = New-V8Button $Page (Tr "Gebührenprofile bearbeiten ...") (S 306) (S (4 + 14 * 32)) (S 282)
     $fees.Add_Click({ Show-IntraFeeDialog })
     # right column: result, warnings, checklist
     $rx = S 606; $rw = [math]::Max((S 366), $W - $rx - (S 8))
@@ -321,7 +356,16 @@ function New-IntraCalcPage {
             Set-IntraPage "Journal"
         }
     })
-    $info = New-V8Label $Page "" (S 6) (S (4 + 14 * 32 + 6)) ($rx - (S 18)) (S 84) -Muted; $c.Info = $info
+    # 20.1.1: setup templates add their own checklist points on top of the general ones
+    $tplBtn = New-V8Button $Page (Tr "Setup-Vorlage ...") ($rx + (S 230)) (S 478) (S 200)
+    $tplBtn.Add_Click({
+        $cm = New-Object System.Windows.Forms.ContextMenuStrip
+        $none = $cm.Items.Add((Tr "(keine Vorlage)")); $none.Tag = $null
+        foreach ($t in @(Get-IntraSetupTemplates)) { $mi = $cm.Items.Add((Get-IntraText $t.De $t.En)); $mi.Tag = $t }
+        $cm.Add_ItemClicked({ param($snd, $ev) Set-IntraSetupTemplate $ev.ClickedItem.Tag })
+        $cm.Show([System.Windows.Forms.Control]::MousePosition)
+    })
+    $info = New-V8Label $Page "" (S 6) (S (4 + 15 * 32 + 6)) ($rx - (S 18)) (S 84) -Muted; $c.Info = $info
     Set-IntraProfileItems
     Update-IntraCalcFieldStates
     Update-IntraFxRate
