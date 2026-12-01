@@ -256,6 +256,8 @@ function Write-IntraChart {
     $G.Clear($p.Card)
     if ($null -eq $c) { return }
     $slot = if ($null -ne $Slot) { $Slot } else { Get-IntraSlot (Get-IntraState).Active }
+    # v20.0: week / month view (main window only; the replay always shows the day)
+    if ($null -eq $Slot -and [string]$c.View -in @("Week", "Month")) { Write-IntraRangeChart -G $G -W $W -H $H -Slot $slot -View ([string]$c.View); return }
     if ($null -eq $slot.Chart -or $null -eq $slot.Levels -or @($slot.Chart.Bars).Count -eq 0) {
         Write-OvText $G (Get-IntraText "Noch keine Daten" "No data yet") $fontUi $p.Muted 0 0 $W $H "Center"; return
     }
@@ -370,6 +372,87 @@ function Write-IntraChart {
         Write-OvText $G ("{0:00}:{1:00}" -f [int][math]::Floor($tod / 3600), [int][math]::Floor(($tod % 3600) / 60)) $fontUi $p.Muted ([int]($L + $slotW * $i)) ($bottom + (S 3)) (S 52) (S 18)
     }
     Write-OvText $G ("{0}  {1}  {2}  ({3})" -f (Get-IntraState).Active, (Format-IsoDateDe $slot.Levels.SessionDate), $slot.Chart.Currency, (Get-IntraText "Zeiten: Börsenzeit, blass = außerhalb Haupthandel" "times: exchange time, faded = outside regular session")) $fontUiBold $p.Text $L (S 4) ($W - 2 * $L) (S 20)
+}
+
+# ---- v20.0: week / month chart --------------------------------------------------------
+function Write-IntraRangeChart {
+    param($G, [int]$W, [int]$H, $Slot, [string]$View)
+    $p = $script:Pal
+    $pv = $null
+    if ($null -ne $Slot.Levels) { $pv = Get-IntraPeriodView -Chart $Slot.Chart -History $Slot.History -Daily $Slot.Daily -View $View -SessionDate ([string]$Slot.Levels.SessionDate) }
+    if ($null -eq $pv -or @($pv.Bars).Count -eq 0) {
+        Write-OvText $G (Get-IntraText "Für diesen Zeitraum fehlen noch Daten (werden stündlich nachgeladen)" "Data for this period is still loading (refreshed hourly)") $fontUi $p.Muted 0 0 $W $H "Center"; return
+    }
+    $bars = @($pv.Bars)
+    $G.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $lo = [double]($bars | Measure-Object -Property Low -Minimum).Minimum
+    $hi = [double]($bars | Measure-Object -Property High -Maximum).Maximum
+    $span = [math]::Max($hi * 0.002, $hi - $lo)
+    $shown = @()
+    foreach ($lv in @($pv.Levels)) { if ($lv.Value -ge ($lo - $span * 0.6) -and $lv.Value -le ($hi + $span * 0.6)) { $shown += $lv } }
+    foreach ($x in $shown) { if ($x.Value -lt $lo) { $lo = $x.Value }; if ($x.Value -gt $hi) { $hi = $x.Value } }
+    $pad = [math]::Max($hi * 0.001, ($hi - $lo) * 0.06); $lo -= $pad; $hi += $pad
+    $L = S 10; $R = $W - (S 62); $top = S 26; $bottom = $H - (S 24)
+    if ($R - $L -lt 80 -or $bottom - $top -lt 60) { return }
+    $slotW = ($R - $L) / [double][math]::Max(30, $bars.Count)
+    $toY = { param([double]$v) [float]($bottom - ($bottom - $top) * (($v - $lo) / ($hi - $lo))) }
+    $gridPen = New-Object System.Drawing.Pen($p.Grid, 1)
+    foreach ($q in 0..4) {
+        $v = $lo + ($hi - $lo) * $q / 4.0; $y = & $toY $v
+        $G.DrawLine($gridPen, [float]$L, $y, [float]$R, $y)
+        Write-OvText $G ("{0:N2}" -f $v) $fontUi $p.Muted ($R + (S 4)) ([int]$y - (S 9)) (S 58) (S 18)
+    }
+    $gridPen.Dispose()
+    $lastY = @(-1000, -1000, -1000)
+    foreach ($x in @($shown | Sort-Object Value -Descending)) {
+        $y = & $toY $x.Value
+        $col = if ($x.Key -like "Prev*") { $p.Warn } else { $p.Muted }
+        $pen = New-Object System.Drawing.Pen($col, 1); $pen.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dash
+        $G.DrawLine($pen, [float]$L, $y, [float]$R, $y); $pen.Dispose()
+        $k = 0; while ($k -lt 2 -and ([int]$y - $lastY[$k]) -lt (S 15)) { $k++ }
+        $lastY[$k] = [int]$y
+        Write-OvText $G (Get-IntraText $x.De $x.En) $fontUi $col ($L + (S 2) + $k * (S 160)) ([int]$y - (S 15)) (S 156) (S 15)
+    }
+    # own marks: lines, notes and zones apply to every period (trend lines belong to the day chart)
+    $stM = Get-IntraState
+    foreach ($mk in @($stM.Marks | Where-Object { $_.Symbol -eq $stM.Active -and $_.Type -ne "Trend" })) {
+        $nm = if ($mk.Name) { $mk.Name } else { Get-IntraMarkTypeText $mk.Type }
+        if ($mk.Type -eq "Zone") {
+            $y1 = [math]::Max($top, [math]::Min($bottom, (& $toY $mk.Price2))); $y2 = [math]::Max($top, [math]::Min($bottom, (& $toY $mk.Price)))
+            if ($y2 -gt $y1) { $zb = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(45, $p.Accent)); $G.FillRectangle($zb, [float]$L, [float]$y1, [float]($R - $L), [float]($y2 - $y1)); $zb.Dispose() }
+            Write-OvText $G $nm $fontUi $p.Accent ($L + (S 2)) ([int]$y1) (S 200) (S 15)
+        } elseif ($mk.Price -ge $lo -and $mk.Price -le $hi) {
+            $yy = & $toY $mk.Price
+            $mp = New-Object System.Drawing.Pen($p.Accent, 1); if ($mk.Type -eq "Note") { $mp.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dot }
+            $G.DrawLine($mp, [float]$L, $yy, [float]$R, $yy); $mp.Dispose()
+            $lbl = if ($mk.Type -eq "Note" -and $mk.Text) { $mk.Text } else { $nm }
+            Write-OvText $G $lbl $fontUi $p.Accent ($L + (S 2)) ([int]$yy - (S 15)) (S 300) (S 15)
+        }
+    }
+    $gb = New-Object System.Drawing.SolidBrush($colGreen); $rb = New-Object System.Drawing.SolidBrush($colRed)
+    $bw = [float][math]::Max(1.0, $slotW * 0.65)
+    $sepPen = New-Object System.Drawing.Pen($p.Grid, 1); $sepPen.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dot
+    $prevDate = ""
+    $every = [math]::Max(1, [int][math]::Ceiling((S 56) / $slotW))
+    for ($i = 0; $i -lt $bars.Count; $i++) {
+        $b = $bars[$i]
+        $br = if ($b.Close -ge $b.Open) { $gb } else { $rb }
+        $cx = [float]($L + $slotW * ($i + 0.5))
+        $wick = New-Object System.Drawing.Pen($br, 1)
+        $G.DrawLine($wick, $cx, (& $toY $b.High), $cx, (& $toY $b.Low)); $wick.Dispose()
+        $y1 = & $toY ([math]::Max($b.Open, $b.Close)); $y2 = & $toY ([math]::Min($b.Open, $b.Close))
+        $G.FillRectangle($br, [float]($cx - $bw / 2), $y1, $bw, [float][math]::Max(1.0, $y2 - $y1))
+        $newDay = ([string]$b.Date -ne $prevDate)
+        if ($View -eq "Week" -and $newDay -and $i -gt 0) { $G.DrawLine($sepPen, [float]($L + $slotW * $i), [float]$top, [float]($L + $slotW * $i), [float]$bottom) }
+        if (($View -eq "Week" -and $newDay) -or ($View -eq "Month" -and ($i % [math]::Max(1, $every) -eq 0))) {
+            $dt = [DateTime]::ParseExact(([string]$b.Date).Substring(0, 10), "yyyy-MM-dd", [System.Globalization.CultureInfo]::InvariantCulture)
+            Write-OvText $G ($dt.ToString("dd.MM.")) $fontUi $p.Muted ([int]($L + $slotW * $i)) ($bottom + (S 3)) (S 52) (S 18)
+        }
+        $prevDate = [string]$b.Date
+    }
+    $sepPen.Dispose(); $gb.Dispose(); $rb.Dispose()
+    $ttl = if ($View -eq "Week") { Get-IntraText "Woche (5 Handelstage, 5-Min-Kerzen, nur reguläre Zeit)" "Week (5 sessions, 5-minute bars, regular hours only)" } else { Get-IntraText "Monat (Tageskerzen)" "Month (daily bars)" }
+    Write-OvText $G ("{0}  {1}  ({2})" -f (Get-IntraState).Active, $Slot.Chart.Currency, $ttl) $fontUi $p.Muted $L (S 4) ($R - $L) (S 18)
 }
 
 # ---- views -------------------------------------------------------------------------
@@ -535,6 +618,18 @@ function Remove-IntraSymbol {
     Update-IntraViews
 }
 
+function Set-IntraView {
+    param([string]$View)
+    $c = $script:Intra
+    if ($null -eq $c) { return }
+    $c.View = $View
+    foreach ($b in @($c.ViewBtns)) {
+        if ([string]$b.Tag -eq $View) { Style-FlatButton -Btn $b -BgColor $script:Pal.Accent -FgColor $script:Pal.OnAccent -BorderColor $script:Pal.Accent }
+        else { Style-FlatButton -Btn $b -BgColor $script:Pal.Card -FgColor $script:Pal.Text -BorderColor $script:Pal.Border }
+    }
+    if ($null -ne $c.Chart) { $c.Chart.Invalidate() }
+}
+
 function Set-IntraPage {
     param([string]$Page)
     $c = $script:Intra
@@ -665,6 +760,15 @@ function Show-IntradayWindow {
     }
     $rpBtn = New-V8Button $d (Get-IntraText "Replay ..." "Replay ...") $x (S 8) (S 130)
     $rpBtn.Add_Click({ Show-IntraReplayWindow })
+    # v20.0: period of the chart (day / week / month)
+    $script:Intra.View = "Day"; $script:Intra.ViewBtns = @()
+    $vx = $x + (S 140)
+    foreach ($vd in @(@("Day", "Tag"), @("Week", "Woche"), @("Month", "Monat"))) {
+        $vb = New-V8Button $d (Tr $vd[1]) $vx (S 8) (S 62); $vb.Tag = $vd[0]
+        $vb.Add_Click({ param($sender, $e) Set-IntraView ([string]$sender.Tag) })
+        $script:Intra.ViewBtns += $vb
+        $vx += S 66
+    }
     $banner = New-Object System.Windows.Forms.Label
     $banner.SetBounds((S 10), (S 42), ($cw - (S 20)), (S 26)); $banner.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Left, Right"
     $banner.BackColor = $colRed; $banner.ForeColor = [System.Drawing.Color]::White; $banner.Font = $fontUiBold; $banner.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter; $banner.Visible = $false
@@ -696,6 +800,7 @@ function Show-IntradayWindow {
         $script:Intra = $null
     })
     Set-IntraPage "Levels"
+    Set-IntraView "Day"
     $d.Show()
     $timer.Start()
     Invoke-IntraTick
@@ -703,7 +808,7 @@ function Show-IntradayWindow {
 
 foreach ($pair in @(
     @('Intraday (Lernen)', 'Intraday (learning)'), @('Intraday (Lernen) ...', 'Intraday (learning) ...'), @('Marken', 'Levels'), @('Marke', 'Level'), @('Risikorechner', 'Risk calculator'), @('Lernen', 'Learn'), @('Hinzufügen', 'Add'), @('Entfernen', 'Remove'),
-    @('Abstand', 'Distance'), @('Eröffnungsspanne:', 'Opening range:'), @('Tag', 'Day'), @('Rel. Volumen', 'Rel. volume'), @('Abstand VWAP', 'From VWAP'), @('Kursalter', 'Price age'),
+    @('Abstand', 'Distance'), @('Eröffnungsspanne:', 'Opening range:'), @('Tag', 'Day'), @('Woche', 'Week'), @('Monat', 'Month'), @('Rel. Volumen', 'Rel. volume'), @('Abstand VWAP', 'From VWAP'), @('Kursalter', 'Price age'),
     @('Alarme, wenn der Kurs eine angehakte Marke erreicht (nur bei offenem Fenster, je Marke einmal am Tag)', 'Alerts when the price reaches a ticked level (only while the window is open, once per level and day)'), @('mit Ton', 'with sound'), @('Quellentest speichern ...', 'Save source test ...')
 )) { if (-not $script:EnText.ContainsKey($pair[0])) { $script:EnText[$pair[0]] = $pair[1] } }
 

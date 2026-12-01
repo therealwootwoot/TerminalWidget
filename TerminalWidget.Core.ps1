@@ -10121,3 +10121,76 @@ function Get-ReplayStats {
     }
     return [PSCustomObject]@{ Count = $n; Wins = $wins; WinRate = $(if ($n) { 100.0 * $wins / $n } else { [double]::NaN }); Points = $pts; AvgPercent = $(if ($n) { $pct / $n } else { [double]::NaN }) }
 }
+
+
+# ------------------------------------------------------------------------------
+# v20.0: chart over several periods (day / week / month) for the trading window
+# ------------------------------------------------------------------------------
+function New-IntraPeriodLevel {
+    param([string]$Key, [string]$De, [string]$En, [double]$Value)
+    if ([double]::IsNaN($Value)) { return @() }
+    return @([PSCustomObject]@{ Key = $Key; De = $De; En = $En; Value = $Value })
+}
+
+function Get-IntraPeriodView {
+    # Day: not handled here (the day chart uses the live bars). Week: the last 5 sessions of regular 5-minute bars
+    # (history + live), levels = this week's high/low and the previous week's high/low from the daily bars.
+    # Month: the last 22 daily bars, levels = this month's and the previous month's high/low.
+    param($Chart, $History, $Daily, [string]$View, [string]$SessionDate)
+    $lvl = @()
+    $dayOf = { param([string]$s) $o = [DateTime]::MinValue; if ([DateTime]::TryParseExact($s.Substring(0, 10), "yyyy-MM-dd", [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$o)) { return $o }; return $null }
+    $sd = if ($SessionDate) { & $dayOf $SessionDate } else { $null }
+    if ($null -eq $sd) { return $null }
+    if ($View -eq "Week") {
+        $all = @{}
+        foreach ($src in @($History, $Chart)) {
+            if ($null -eq $src) { continue }
+            foreach ($b in @($src.Bars)) { if ($b.Sess -eq "R" -and [string]$b.Date -le $SessionDate) { $all[[string][long]$b.Ts] = $b } }
+        }
+        $bars = @($all.Values | Sort-Object { [long]$_.Ts })
+        if ($bars.Count -eq 0) { return $null }
+        $dates = @($bars | ForEach-Object { [string]$_.Date } | Select-Object -Unique | Sort-Object | Select-Object -Last 5)
+        $bars = @($bars | Where-Object { $dates -contains [string]$_.Date })
+        $lvl += @(New-IntraPeriodLevel -Key "WeekHigh" -De "Wochenhoch" -En "Week high" -Value (([double]($bars | Measure-Object -Property High -Maximum).Maximum)))
+        $lvl += @(New-IntraPeriodLevel -Key "WeekLow" -De "Wochentief" -En "Week low" -Value (([double]($bars | Measure-Object -Property Low -Minimum).Minimum)))
+        if ($null -ne $Daily) {
+            $monday = $sd.AddDays(-(([int]$sd.DayOfWeek + 6) % 7))
+            $ph = [double]::NaN; $pl = [double]::NaN
+            for ($i = 0; $i -lt @($Daily.Dates).Count; $i++) {
+                $dd = & $dayOf ([string]$Daily.Dates[$i])
+                if ($null -eq $dd -or $dd -ge $monday -or $dd -lt $monday.AddDays(-7)) { continue }
+                if ([double]::IsNaN($ph) -or $Daily.High[$i] -gt $ph) { $ph = [double]$Daily.High[$i] }
+                if ([double]::IsNaN($pl) -or $Daily.Low[$i] -lt $pl) { $pl = [double]$Daily.Low[$i] }
+            }
+            $lvl += @(New-IntraPeriodLevel -Key "PrevWeekHigh" -De "Vorwochenhoch" -En "Prev. week high" -Value ($ph))
+            $lvl += @(New-IntraPeriodLevel -Key "PrevWeekLow" -De "Vorwochentief" -En "Prev. week low" -Value ($pl))
+        }
+        return [PSCustomObject]@{ View = "Week"; Bars = $bars; Levels = $lvl; Dates = $dates }
+    }
+    if ($View -eq "Month") {
+        if ($null -eq $Daily -or @($Daily.Dates).Count -eq 0) { return $null }
+        $rows = New-Object System.Collections.Generic.List[object]
+        for ($i = 0; $i -lt @($Daily.Dates).Count; $i++) {
+            $ds = [string]$Daily.Dates[$i]
+            $dd = & $dayOf $ds
+            if ($null -eq $dd -or $ds -gt $SessionDate) { continue }
+            $ts = [long]([DateTimeOffset]::new($dd, [TimeSpan]::Zero).ToUnixTimeSeconds()) * 1000
+            $rows.Add([PSCustomObject]@{ Ts = $ts; Date = $ds; Tod = 0; Sess = "R"; Ext = $false; Open = [double]$Daily.Open[$i]; High = [double]$Daily.High[$i]; Low = [double]$Daily.Low[$i]; Close = [double]$Daily.Close[$i]; Volume = [double]$Daily.Volume[$i] })
+        }
+        if ($rows.Count -eq 0) { return $null }
+        $bars = @($rows | Select-Object -Last 22)
+        $cur = @($rows | Where-Object { $_.Date.Substring(0, 7) -eq $sd.ToString("yyyy-MM") })
+        $prevKey = $sd.AddMonths(-1).ToString("yyyy-MM")
+        $prev = @($rows | Where-Object { $_.Date.Substring(0, 7) -eq $prevKey })
+        if ($cur.Count -gt 0) {
+            $lvl += @(New-IntraPeriodLevel -Key "MonthHigh" -De "Monatshoch" -En "Month high" -Value (([double]($cur | Measure-Object -Property High -Maximum).Maximum)))
+            $lvl += @(New-IntraPeriodLevel -Key "MonthLow" -De "Monatstief" -En "Month low" -Value (([double]($cur | Measure-Object -Property Low -Minimum).Minimum)))
+        }
+        if ($prev.Count -gt 0) {
+            $lvl += @(New-IntraPeriodLevel -Key "PrevMonthHigh" -De "Vormonatshoch" -En "Prev. month high" -Value (([double]($prev | Measure-Object -Property High -Maximum).Maximum)))
+            $lvl += @(New-IntraPeriodLevel -Key "PrevMonthLow" -De "Vormonatstief" -En "Prev. month low" -Value (([double]($prev | Measure-Object -Property Low -Minimum).Minimum)))
+        }
+        return [PSCustomObject]@{ View = "Month"; Bars = $bars; Levels = $lvl; Dates = @($bars | ForEach-Object { $_.Date }) }
+    }
+    return $null
+}

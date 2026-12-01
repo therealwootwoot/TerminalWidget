@@ -4682,3 +4682,42 @@ Describe "Intraday: archive and replay (19.0)" {
         (Get-ReplayTradeResult -Direction "Short" -Entry 10 -Exit 9).Points | Should -Be 1
     }
 }
+
+Describe "Trading window: week and month view (20.0)" {
+    BeforeAll {
+        function New-TestBar($d, $tod, $o) {
+            [pscustomobject]@{ Ts = ([DateTimeOffset]([datetime]$d).AddSeconds($tod)).ToUnixTimeSeconds() * 1000; Date = $d; Tod = $tod; Sess = "R"; Ext = $false; Open = $o; High = $o + 1; Low = $o - 1; Close = $o + 0.5; Volume = 100 }
+        }
+        $bars = @(); $day = [datetime]"2026-11-16"; $k = 0
+        while ($day -le [datetime]"2026-11-27") {
+            if ($day.DayOfWeek -notin "Saturday", "Sunday") { foreach ($t in 34200, 34500) { $bars += New-TestBar $day.ToString("yyyy-MM-dd") $t (100 + $k) }; $k++ }
+            $day = $day.AddDays(1)
+        }
+        $script:PvHist = [pscustomobject]@{ Bars = $bars }
+        $ds = @(); $day = [datetime]"2026-10-01"
+        while ($day -le [datetime]"2026-11-27") { if ($day.DayOfWeek -notin "Saturday", "Sunday") { $ds += $day.ToString("yyyy-MM-dd") }; $day = $day.AddDays(1) }
+        $n = $ds.Count
+        $script:PvDaily = [pscustomobject]@{ Dates = $ds; Open = @(1..$n | ForEach-Object { 100 }); High = @(1..$n | ForEach-Object { 110 + $_ }); Low = @(1..$n | ForEach-Object { 90 + $_ }); Close = @(1..$n | ForEach-Object { 100 }); Volume = @(1..$n | ForEach-Object { 5 }) }
+    }
+    It "week: last 5 sessions, this week's and the previous week's range" {
+        $w = Get-IntraPeriodView -Chart $null -History $script:PvHist -Daily $script:PvDaily -View Week -SessionDate "2026-11-27"
+        @($w.Dates).Count | Should -Be 5
+        $w.Dates[0] | Should -Be "2026-11-23"
+        @($w.Bars).Count | Should -Be 10
+        ($w.Levels | Where-Object Key -eq "WeekHigh").Value | Should -Be 110
+        ($w.Levels | Where-Object Key -eq "WeekLow").Value | Should -Be 104
+        ($w.Levels | Where-Object Key -eq "PrevWeekHigh").Value | Should -Be 147
+        ($w.Levels | Where-Object Key -eq "PrevWeekLow").Value | Should -Be 123
+    }
+    It "month: 22 daily bars, this month's and the previous month's range" {
+        $m = Get-IntraPeriodView -Chart $null -History $null -Daily $script:PvDaily -View Month -SessionDate "2026-11-27"
+        @($m.Bars).Count | Should -Be 22
+        ($m.Levels | Where-Object Key -eq "MonthHigh").Value | Should -Be 152
+        ($m.Levels | Where-Object Key -eq "PrevMonthLow").Value | Should -Be 91
+    }
+    It "day view and missing data give nothing" {
+        Get-IntraPeriodView -Chart $null -History $null -Daily $script:PvDaily -View Day -SessionDate "2026-11-27" | Should -BeNullOrEmpty
+        Get-IntraPeriodView -Chart $null -History $null -Daily $null -View Month -SessionDate "2026-11-27" | Should -BeNullOrEmpty
+        Get-IntraPeriodView -Chart $null -History $null -Daily $null -View Week -SessionDate "2026-11-27" | Should -BeNullOrEmpty
+    }
+}
