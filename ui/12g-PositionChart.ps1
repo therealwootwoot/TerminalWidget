@@ -170,9 +170,9 @@ function Write-PositionChart {
         foreach ($j in ($hover - 2)..($hover + 2)) {
             if (-not $marks.ContainsKey($j)) { continue }
             foreach ($m in $marks[$j]) {
-                $t = $m.Booking
-                $what = if ($m.Kind -eq "D") { "{0} {1}" -f (Tr "Dividende"), (Protect-Amount -Text ("{0:N2} {1}" -f [double]$t.Price, [string]$t.Currency) -On $priv) }
-                        else { "{0} {1} x {2:N2} {3}" -f (Tr ([string]$t.Type)), (Protect-Amount -Text ("{0:0.####}" -f [double]$t.Shares) -On $priv), [double]$t.Price, [string]$t.Currency }
+                $bk = $m.Booking   # not $t: names ignore case, $T is the top edge of the chart
+                $what = if ($m.Kind -eq "D") { "{0} {1}" -f (Tr "Dividende"), (Protect-Amount -Text ("{0:N2} {1}" -f [double]$bk.Price, [string]$bk.Currency) -On $priv) }
+                        else { "{0} {1} x {2:N2} {3}" -f (Tr ([string]$bk.Type)), (Protect-Amount -Text ("{0:0.####}" -f [double]$bk.Shares) -On $priv), [double]$bk.Price, [string]$bk.Currency }
                 $lines += "{0}  {1}" -f (Format-IsoDateDe ([string]$m.Date)), $what
             }
         }

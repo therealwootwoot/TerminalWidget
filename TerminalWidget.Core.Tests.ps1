@@ -4106,13 +4106,6 @@ Describe "News, glance, tray (16.2 - 16.4)" {
         (@(Select-GlanceDates -Dates $d -Held @("abbn.sw") -DepotFirst $true))[0].Ticker | Should -Be "ABBN.SW"
         (@(Select-GlanceDates -Dates $d -Held @("abbn.sw") -DepotFirst $false))[0].Ticker | Should -Be "NVDA"
     }
-    It "formats the tray pill text in at most three characters" {
-        Format-TrayPillText -Pct 2.634 | Should -Be "2.6"
-        Format-TrayPillText -Pct -0.04 | Should -Be "0.0"
-        Format-TrayPillText -Pct -12.4 | Should -Be "12"
-        Format-TrayPillText -Pct 250 | Should -Be "99"
-        Format-TrayPillText -Pct ([double]::NaN) | Should -Be ""
-    }
 }
 
 Describe "Start phase (17.1)" {
@@ -4140,6 +4133,19 @@ Describe "Start phase (17.1)" {
         $l = @(Get-Content -Path (Join-Path $dir "startup-times.log") -Encoding UTF8)
         $l.Count | Should -Be 1
         $l[0] | Should -Match "v17\.1 .*A=\d+; B=\d+"
+        Write-StartTimes -Dir $dir -Version "17.2" -VisibleMs 5
+        @(Get-Content -Path (Join-Path $dir "startup-times.log") -Encoding UTF8)[1] | Should -Match "sichtbar nach 5 ms \| fertig nach \d+ ms"
         Remove-Item -Path $dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Describe "Fixes (17.2)" {
+    It "keeps the booking in the position chart from overwriting the top edge" {
+        $code = Get-Content -Path (Join-Path (Join-Path $PSScriptRoot "ui") "12g-PositionChart.ps1") -Raw
+        $code | Should -Not -CMatch '\$t\s*='
+    }
+    It "sets the exception mode before the splash creates the first control" {
+        $code = Get-Content -Path (Join-Path $PSScriptRoot "TerminalWidget.ps1") -Raw
+        $code.IndexOf("SetUnhandledExceptionMode(") | Should -BeLessThan $code.IndexOf("Show-StartSplash }")
     }
 }

@@ -284,9 +284,3 @@ foreach ($pair in @(
     @('Doppelte Buchung?', 'Duplicate booking?'),
     @('Noch zu wenig Verlauf für Jahreswerte (unter 3 Monaten): diese Zeilen sind ausgeblendet.', 'Not enough history for yearly values yet (under 3 months): these rows are hidden.')
 )) { if (-not $script:EnText.ContainsKey($pair[0])) { $script:EnText[$pair[0]] = $pair[1] } }
-
-# v16.4: tray menu switch for the pill
-$miTrayPill = New-Object System.Windows.Forms.ToolStripMenuItem((Tr "Tageswert im Tray-Symbol"))
-$miTrayPill.Checked = [bool]$script:Config.TrayPill
-$miTrayPill.Add_Click({ param($sender, $e) $script:Config.TrayPill = -not [bool]$script:Config.TrayPill; $sender.Checked = [bool]$script:Config.TrayPill; Save-Config; $script:LastTrayIconKey = ""; Update-AllUiViews })
-$trayMenu.Items.Insert(2, $miTrayPill)

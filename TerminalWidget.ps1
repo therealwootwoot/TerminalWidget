@@ -176,6 +176,25 @@
 $script:StartWatch = [System.Diagnostics.Stopwatch]::StartNew()
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+# 17.2: this block must run before the first window or control (the splash is one)
+[System.Windows.Forms.Application]::EnableVisualStyles()
+
+# v3.0.1: an exception in any event handler (button click etc.) used to pop up
+# the WinForms "Unbehandelte Ausnahme" dialog. Now it is logged and shown in
+# the status line; the widget keeps running. Must be set before the first window.
+try {
+    [System.Windows.Forms.Application]::SetUnhandledExceptionMode([System.Windows.Forms.UnhandledExceptionMode]::CatchException)
+    [System.Windows.Forms.Application]::add_ThreadException({
+        param($sender, $e)
+        try {
+            $ex = $e.Exception
+            $where = if ($ex -is [System.Management.Automation.IContainsErrorRecord] -and $ex.ErrorRecord.InvocationInfo) { " @ line $($ex.ErrorRecord.InvocationInfo.ScriptLineNumber)" } else { "" }
+            Write-WidgetLog ("UI handler error{0}: {1}" -f $where, $ex.Message) "ERROR"
+            Set-TransientStatus ("Fehler: {0} (Details im Log)" -f $ex.Message) 8
+        } catch { }
+    })
+} catch { }
+
 # v17.1: start phase (step timing; later also the splash) - kept in ui\00-Start.ps1
 $script:StartPart = Join-Path (Join-Path $(if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }) "ui") "00-Start.ps1"
 if (Test-Path $script:StartPart) { . $script:StartPart; Show-StartSplash }
@@ -624,24 +643,6 @@ public class TwSliderV7 : Control {
     # already loaded, or no compiler: combo boxes and number fields stay
 }
 
-[System.Windows.Forms.Application]::EnableVisualStyles()
-
-# v3.0.1: an exception in any event handler (button click etc.) used to pop up
-# the WinForms "Unbehandelte Ausnahme" dialog. Now it is logged and shown in
-# the status line; the widget keeps running. Must be set before the first window.
-try {
-    [System.Windows.Forms.Application]::SetUnhandledExceptionMode([System.Windows.Forms.UnhandledExceptionMode]::CatchException)
-    [System.Windows.Forms.Application]::add_ThreadException({
-        param($sender, $e)
-        try {
-            $ex = $e.Exception
-            $where = if ($ex -is [System.Management.Automation.IContainsErrorRecord] -and $ex.ErrorRecord.InvocationInfo) { " @ line $($ex.ErrorRecord.InvocationInfo.ScriptLineNumber)" } else { "" }
-            Write-WidgetLog ("UI handler error{0}: {1}" -f $where, $ex.Message) "ERROR"
-            Set-TransientStatus ("Fehler: {0} (Details im Log)" -f $ex.Message) 8
-        } catch { }
-    })
-} catch { }
-
 Set-StartStep "Typen" "Lade Rechenkern ..."
 # Pure logic (indicators, parsing, market hours, holidays) lives in a separate
 # file so it can be unit-tested with Pester without starting the UI (v2.9)
@@ -670,7 +671,7 @@ if (-not (Get-Command Get-LayoutNames -ErrorAction SilentlyContinue)) {
 }
 
 Set-StartStep "Core" "Lade Einstellungen ..."
-$script:AppVersion    = "17.1"
+$script:AppVersion    = "17.2"
 $script:SchemaVersion = 5
 $script:AppTitle      = "Terminal Widget v$($script:AppVersion)"
 

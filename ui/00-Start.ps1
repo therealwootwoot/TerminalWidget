@@ -4,7 +4,7 @@
 # ==============================================================================
 $script:StartSteps = New-Object System.Collections.Generic.List[object]
 $script:StartLastMs = 0L
-$script:StartStepTotal = 26   # rough number of Set-StartStep calls, for the progress bar
+$script:StartStepTotal = 28   # rough number of Set-StartStep calls, for the progress bar
 
 function Set-StartStep {
     # closes the running step (its time goes to the log) and names the next one
@@ -19,14 +19,16 @@ function Set-StartStep {
 
 function Write-StartTimes {
     # one line per start: total time to the window, then every step (ms)
-    param([string]$Dir, [string]$Version)
+    param([string]$Dir, [string]$Version, [long]$VisibleMs = 0)
     try {
         if (-not $Dir) { return }
         if (-not (Test-Path $Dir)) { New-Item -ItemType Directory -Path $Dir -Force | Out-Null }
         $path = Join-Path $Dir "startup-times.log"
         $host0 = "{0} {1}" -f $PSVersionTable.PSEdition, $PSVersionTable.PSVersion
         $parts = @($script:StartSteps | ForEach-Object { "{0}={1}" -f $_.Name, $_.Ms })
-        $line = "{0} | v{1} | {2} | Fenster nach {3} ms | {4}" -f (Get-Date).ToString("yyyy-MM-dd HH:mm:ss"), $Version, $host0, [long]$script:StartWatch.ElapsedMilliseconds, ($parts -join "; ")
+        $total = [long]$script:StartWatch.ElapsedMilliseconds
+        $times = if ($VisibleMs -gt 0) { "sichtbar nach {0} ms | fertig nach {1} ms" -f $VisibleMs, $total } else { "fertig nach {0} ms" -f $total }
+        $line = "{0} | v{1} | {2} | {3} | {4}" -f (Get-Date).ToString("yyyy-MM-dd HH:mm:ss"), $Version, $host0, $times, ($parts -join "; ")
         # keep the file small: the last 200 starts
         $old = if (Test-Path $path) { @([IO.File]::ReadAllLines($path, [Text.Encoding]::UTF8)) } else { @() }
         $all = @($old | Select-Object -Last 199) + $line
