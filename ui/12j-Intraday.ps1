@@ -199,7 +199,7 @@ function Start-IntraSlowFetch {
             $d = ConvertFrom-YahooOhlc -Json $Box.Results[$Ctx.Daily]
             if ($null -ne $d) { $slot.Daily = $d } else { $slot.SlowAt = (Get-Date).AddMinutes(-58) }   # try again in 2 minutes
             $h = ConvertFrom-IntradayChart -Json $Box.Results[$Ctx.Hist]
-            if ($null -ne $h) { $slot.History = $h }
+            if ($null -ne $h) { $slot.History = $h; Save-IntraArchive -Symbol $Ctx.Sym -Chart $h }
         } catch { Write-WidgetLog "Intraday history $($Ctx.Sym): $($_.Exception.Message)" "WARN" }
         Update-IntraDerived -Symbol $Ctx.Sym
         Update-IntraViews
@@ -250,12 +250,12 @@ function Save-IntraSourceReport {
 
 # ---- chart -------------------------------------------------------------------------
 function Write-IntraChart {
-    param($G, [int]$W, [int]$H)
+    param($G, [int]$W, [int]$H, $Slot = $null)
     $c = $script:Intra
     $p = $script:Pal
     $G.Clear($p.Card)
     if ($null -eq $c) { return }
-    $slot = Get-IntraSlot (Get-IntraState).Active
+    $slot = if ($null -ne $Slot) { $Slot } else { Get-IntraSlot (Get-IntraState).Active }
     if ($null -eq $slot.Chart -or $null -eq $slot.Levels -or @($slot.Chart.Bars).Count -eq 0) {
         Write-OvText $G (Get-IntraText "Noch keine Daten" "No data yet") $fontUi $p.Muted 0 0 $W $H "Center"; return
     }
@@ -325,6 +325,14 @@ function Write-IntraChart {
                 Write-OvText $G $lbl $fontUi $p.Accent ($L + (S 2)) ([int]$yy - (S 15)) (S 300) (S 15)
             }
         }
+    }
+    # v19.0: extra lines of the replay (open practice trade)
+    foreach ($ov in @($slot.Overlay)) {
+        if ($null -eq $ov -or $ov.Price -lt $lo -or $ov.Price -gt $hi) { continue }
+        $oy = & $toY $ov.Price
+        $op2 = New-Object System.Drawing.Pen($p.Warn, [single](S 1.5)); $op2.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dash
+        $G.DrawLine($op2, [float]$L, $oy, [float]$R, $oy); $op2.Dispose()
+        Write-OvText $G ([string]$ov.Label) $fontUiBold $p.Warn ($R - (S 260)) ([int]$oy - (S 16)) (S 256) (S 15) "Right"
     }
     $gb = New-Object System.Drawing.SolidBrush($colGreen); $rb = New-Object System.Drawing.SolidBrush($colRed)
     $dimG = New-Object System.Drawing.SolidBrush((Get-MixColor -A $colGreen -B $p.Card -T 0.45)); $dimR = New-Object System.Drawing.SolidBrush((Get-MixColor -A $colRed -B $p.Card -T 0.45))
@@ -655,6 +663,8 @@ function Show-IntradayWindow {
         $script:Intra.Tabs += $b
         $x += S 136
     }
+    $rpBtn = New-V8Button $d (Get-IntraText "Replay ..." "Replay ...") $x (S 8) (S 130)
+    $rpBtn.Add_Click({ Show-IntraReplayWindow })
     $banner = New-Object System.Windows.Forms.Label
     $banner.SetBounds((S 10), (S 42), ($cw - (S 20)), (S 26)); $banner.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Left, Right"
     $banner.BackColor = $colRed; $banner.ForeColor = [System.Drawing.Color]::White; $banner.Font = $fontUiBold; $banner.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter; $banner.Visible = $false
@@ -765,5 +775,166 @@ function Show-IntraAlertSettings {
         Save-IntraState
         Update-IntraViews
     }
+    $dlg.Dispose()
+}
+
+# ---- v19.0: archive of intraday bars and replay of past days -----------------------------
+function Get-IntraArchivePath {
+    param([string]$Symbol)
+    return (Get-IntraPath ("archive-" + ($Symbol.ToUpperInvariant() -replace '[^A-Z0-9\.\-]', '_') + ".json"))
+}
+
+function Get-IntraArchive {
+    # saved days of one symbol: @{ Days = hashtable; GmtOffset; Currency }
+    param([string]$Symbol)
+    $raw = Load-JsonState -Path (Get-IntraArchivePath $Symbol) -DefaultValue $null
+    $gmt = 0; $cur = ""
+    if ($null -ne $raw) { if ($null -ne $raw.GmtOffset) { $gmt = [int]$raw.GmtOffset }; if ($null -ne $raw.Currency) { $cur = [string]$raw.Currency } }
+    return @{ Days = (ConvertFrom-IntraArchiveRaw $raw); GmtOffset = $gmt; Currency = $cur }
+}
+
+function Save-IntraArchive {
+    # every history fetch adds its days; days older than 90 days are dropped
+    param([string]$Symbol, $Chart)
+    try {
+        if ($null -eq $Chart -or @($Chart.Bars).Count -eq 0) { return }
+        $a = Get-IntraArchive $Symbol
+        $days = Merge-IntraArchiveDays -Days $a.Days -Bars @($Chart.Bars) -KeepDays 90
+        Save-JsonState -Path (Get-IntraArchivePath $Symbol) -Data (ConvertTo-IntraArchiveRaw -Symbol $Symbol -Days $days -GmtOffset ([int]$Chart.GmtOffset) -Currency ([string]$Chart.Currency))
+    } catch { Write-WidgetLog "Intraday archive ${Symbol}: $($_.Exception.Message)" "WARN" }
+}
+
+function Get-IntraReplayTrades {
+    $raw = Load-JsonState -Path (Get-IntraPath "intraday-replay.json") -DefaultValue $null
+    if ($null -eq $raw -or $null -eq $raw.Trades) { return @() }
+    return @($raw.Trades | Where-Object { $null -ne $_ -and $_.Symbol })
+}
+
+function Save-IntraReplayTrades {
+    param([array]$Trades)
+    Save-JsonState -Path (Get-IntraPath "intraday-replay.json") -Data ([PSCustomObject]@{ Trades = @($Trades) })
+}
+
+function Update-IntraReplayView {
+    $r = $script:IntraReplay
+    if ($null -eq $r) { return }
+    $s = Get-IntraState
+    $n = [int]$r.Upto
+    $chart = Get-IntraReplayChart -Base $r.Base -Bars $r.Bars -Upto $n -GmtOffset $r.Gmt -Currency $r.Currency
+    $last = if ($chart.Bars.Count -gt 0) { $chart.Bars[$chart.Bars.Count - 1] } else { $null }
+    $nowSec = if ($null -ne $last) { [long]($last.Ts / 1000) + 300 } else { 0L }
+    $levels = Get-IntradayLevels -Chart $chart -Daily $r.Daily -OpeningMinutes $s.OpeningMinutes -NowSec $nowSec
+    $scan = Get-IntradayScan -Chart $chart -Levels $levels -History $r.History
+    $overlay = @()
+    if ($null -ne $r.Open) { $overlay += @{ Price = [double]$r.Open.EntryPrice; Label = ("{0} {1:N2}" -f $r.Open.Direction, $r.Open.EntryPrice) } }
+    $r.Slot = @{ Chart = $chart; Daily = $r.Daily; History = $r.History; Levels = $levels; Scan = $scan; Overlay = $overlay }
+    $r.Panel.Invalidate()
+    $tod = if ($null -ne $last) { [int]$last.Tod } else { 0 }
+    $txt = "{0}  {1:00}:{2:00}  ({3}/{4})" -f (Format-IsoDateDe $r.Date), [int][math]::Floor($tod / 3600), [int][math]::Floor(($tod % 3600) / 60), $n, @($r.Bars).Count
+    if ($null -ne $last) { $txt += "   " + ((Get-IntraText "Kurs {0:N2}" "Price {0:N2}") -f $last.Close) }
+    if ($null -ne $r.Open -and $null -ne $last) { $res = Get-ReplayTradeResult -Direction $r.Open.Direction -Entry ([double]$r.Open.EntryPrice) -Exit ([double]$last.Close); $txt += "   " + ((Get-IntraText "Offen: {0} ab {1:N2}, jetzt {2:+0.00;-0.00;0.00} ({3:+0.00;-0.00;0.00} %)" "Open: {0} from {1:N2}, now {2:+0.00;-0.00;0.00} ({3:+0.00;-0.00;0.00} %)") -f $r.Open.Direction, $r.Open.EntryPrice, $res.Points, $res.Percent) }
+    $r.Status.Text = $txt
+    $st = Get-ReplayStats -Trades @(Get-IntraReplayTrades)
+    $r.Stats.Text = ((Get-IntraText "Replay-Trades (getrennt von Übung und echt): {0}   Trefferquote: {1}   Punkte: {2:+0.00;-0.00;0.00}   Ø {3}" "Replay trades (apart from practice and real): {0}   Win rate: {1}   Points: {2:+0.00;-0.00;0.00}   Avg {3}") -f $st.Count, (Format-IntraNumber $st.WinRate "0" " %"), $st.Points, (Format-IntraNumber $st.AvgPercent "+0.00;-0.00;0.00" " %"))
+}
+
+function Set-IntraReplayDay {
+    $r = $script:IntraReplay
+    if ($null -eq $r) { return }
+    $sym = [string]$r.SymCombo.SelectedItem; $day = [string]$r.DayCombo.SelectedItem
+    if (-not $sym -or -not $day) { return }
+    $r.Timer.Stop(); $r.Play.Text = (Tr "Start")
+    $a = Get-IntraArchive $sym
+    $slot = Get-IntraSlot $sym
+    $bars = @(Get-IntraArchiveBars -Days $a.Days -Date $day)
+    $r.Symbol = $sym; $r.Date = $day; $r.Bars = $bars; $r.Gmt = [int]$a.GmtOffset; $r.Currency = [string]$a.Currency
+    $r.Base = $slot.History
+    # earlier days only: daily bars before the day, and the archived 5-minute bars of earlier days for the volume comparison
+    $r.Daily = $slot.Daily
+    $earlier = New-Object System.Collections.Generic.List[object]
+    foreach ($d in @($a.Days.Keys | Sort-Object)) { if ([string]::CompareOrdinal($d, $day) -lt 0) { foreach ($b in (Get-IntraArchiveBars -Days $a.Days -Date $d)) { $earlier.Add($b) } } }
+    $r.History = [PSCustomObject]@{ Bars = $earlier.ToArray() }
+    $r.Open = $null
+    $firstReg = 0; for ($i = 0; $i -lt $bars.Count; $i++) { if ($bars[$i].Sess -eq "R") { $firstReg = $i; break } }
+    $r.Upto = [math]::Min($bars.Count, $firstReg + 1)
+    Update-IntraReplayView
+}
+
+function Show-IntraReplayWindow {
+    $s = Get-IntraState
+    $archived = @($s.Symbols | Where-Object { @((Get-IntraArchive $_).Days.Keys).Count -gt 0 })
+    if ($archived.Count -eq 0) {
+        [void][System.Windows.Forms.MessageBox]::Show((Get-IntraText "Noch kein Archiv: Es füllt sich, sobald das Widget die Verlaufsdaten deiner Scanner-Werte geladen hat (ca. 1 Minute nach dem Öffnen des Intraday-Fensters). Danach wächst es mit jedem Abruf bis auf 90 Tage." "No archive yet: it fills once the widget has loaded the history of your scanner symbols (about a minute after opening the Intraday window). Then it grows with every fetch up to 90 days."), "Replay")
+        return
+    }
+    $dlg = New-DialogForm -Title "Replay" -W (S 1000) -H (S 700) -Key "IntraReplay"
+    $dlg.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::Sizable
+    $script:IntraReplay = @{ Dlg = $dlg; Slot = $null; Open = $null; Bars = @(); Upto = 0 }
+    $r = $script:IntraReplay
+    $x = S 12
+    $r.SymCombo = New-V8Combo $dlg $archived $(if ($archived -contains $s.Active) { $s.Active } else { $archived[0] }) $x (S 10) (S 110); $x += S 118
+    $r.DayCombo = New-V8Combo $dlg @() "" $x (S 10) (S 130); $x += S 138
+    $r.Play = New-V8Button $dlg (Tr "Start") $x (S 8) (S 90); $x += S 96
+    $bStep = New-V8Button $dlg (Tr "Schritt") $x (S 8) (S 90); $x += S 96
+    $bBack = New-V8Button $dlg (Tr "Anfang") $x (S 8) (S 90); $x += S 96
+    $r.Speed = New-V8Combo $dlg @("1 / s", "2 / s", "5 / s", "10 / s") "2 / s" $x (S 10) (S 80); $x += S 92
+    $bLong = New-V8Button $dlg (Tr "Long") $x (S 8) (S 80); $x += S 86
+    $bShort = New-V8Button $dlg (Tr "Short") $x (S 8) (S 80); $x += S 86
+    $bClose = New-V8Button $dlg (Tr "Schließen") $x (S 8) (S 90)
+    $r.Status = New-V8Label $dlg "" (S 12) (S 44) (S 970) -Muted
+    $r.Stats = New-V8Label $dlg "" (S 12) (S 640) (S 970) -Muted
+    $r.Status.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Left, Right"; $r.Stats.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left, Right"
+    $pn = New-Object System.Windows.Forms.Panel
+    $pn.SetBounds((S 12), (S 68), (S 970), (S 566)); $pn.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left, Right"
+    Enable-DoubleBuffering -Control $pn
+    $pn.Add_Paint({ param($sender, $e) try { Write-IntraChart -G $e.Graphics -W $sender.ClientSize.Width -H $sender.ClientSize.Height -Slot $script:IntraReplay.Slot } catch { Write-WidgetLog "Replay chart: $($_.Exception.Message)" "WARN" } })
+    $pn.Add_Resize({ param($sender, $e) $sender.Invalidate() })
+    $dlg.Controls.Add($pn); $r.Panel = $pn
+    $r.Timer = New-Object System.Windows.Forms.Timer; $r.Timer.Interval = 500
+    $fillDays = {
+        $q = $script:IntraReplay; $a = Get-IntraArchive ([string]$q.SymCombo.SelectedItem)
+        $q.DayCombo.Items.Clear()
+        foreach ($d in @($a.Days.Keys | Sort-Object -Descending)) { if (@($a.Days[$d] | Where-Object { $_[7] -eq "R" }).Count -ge 10) { [void]$q.DayCombo.Items.Add($d) } }
+        if ($q.DayCombo.Items.Count -gt 0) { $q.DayCombo.SelectedIndex = 0 }
+    }
+    $script:IntraReplayFillDays = $fillDays
+    $r.SymCombo.Add_SelectedIndexChanged({ & $script:IntraReplayFillDays })
+    $r.DayCombo.Add_SelectedIndexChanged({ Set-IntraReplayDay })
+    $r.Timer.Add_Tick({
+        $q = $script:IntraReplay
+        if ($q.Upto -ge @($q.Bars).Count) { $q.Timer.Stop(); $q.Play.Text = (Tr "Start"); return }
+        $q.Upto++; Update-IntraReplayView
+    })
+    $r.Play.Add_Click({
+        $q = $script:IntraReplay
+        if ($q.Timer.Enabled) { $q.Timer.Stop(); $q.Play.Text = (Tr "Start"); return }
+        if ($q.Upto -ge @($q.Bars).Count) { return }
+        $q.Timer.Interval = [int](1000 / [double](([string]$q.Speed.SelectedItem) -replace ' .*$', '')); $q.Timer.Start(); $q.Play.Text = (Tr "Pause")
+    })
+    $r.Speed.Add_SelectedIndexChanged({ $q = $script:IntraReplay; $q.Timer.Interval = [int](1000 / [double](([string]$q.Speed.SelectedItem) -replace ' .*$', '')) })
+    $bStep.Add_Click({ $q = $script:IntraReplay; $q.Timer.Stop(); $q.Play.Text = (Tr "Start"); if ($q.Upto -lt @($q.Bars).Count) { $q.Upto++; Update-IntraReplayView } })
+    $bBack.Add_Click({ Set-IntraReplayDay })
+    $openTrade = { param([string]$Dir)
+        $q = $script:IntraReplay
+        if ($null -ne $q.Open -or $q.Upto -lt 1) { return }
+        $lastBar = $q.Bars[$q.Upto - 1]
+        $q.Open = [PSCustomObject]@{ Id = [Guid]::NewGuid().ToString("N"); Symbol = $q.Symbol; Date = $q.Date; Direction = $Dir; EntryTs = [long]$lastBar.Ts; EntryPrice = [double]$lastBar.Close; ExitTs = $null; ExitPrice = $null }
+        Update-IntraReplayView
+    }
+    $script:IntraReplayOpen = $openTrade
+    $bLong.Add_Click({ & $script:IntraReplayOpen "Long" })
+    $bShort.Add_Click({ & $script:IntraReplayOpen "Short" })
+    $bClose.Add_Click({
+        $q = $script:IntraReplay
+        if ($null -eq $q.Open -or $q.Upto -lt 1) { return }
+        $lastBar = $q.Bars[$q.Upto - 1]
+        $q.Open.ExitTs = [long]$lastBar.Ts; $q.Open.ExitPrice = [double]$lastBar.Close
+        Save-IntraReplayTrades -Trades (@(Get-IntraReplayTrades) + $q.Open)
+        $q.Open = $null
+        Update-IntraReplayView
+    })
+    $dlg.Add_FormClosed({ try { $script:IntraReplay.Timer.Stop(); $script:IntraReplay.Timer.Dispose() } catch { }; $script:IntraReplay = $null })
+    & $fillDays
+    [void]$dlg.ShowDialog($script:Intra.Form)
     $dlg.Dispose()
 }

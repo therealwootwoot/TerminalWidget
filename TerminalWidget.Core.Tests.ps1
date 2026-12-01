@@ -4626,3 +4626,59 @@ Describe "Intraday: review (19.0)" {
         $sp.ByWeekday[0].Name | Should -Be "0"
     }
 }
+
+Describe "Intraday: archive and replay (19.0)" {
+    BeforeAll {
+        function New-ArBar { param($Date, $Tod, $O, $H, $L, $C, $Sess = "R")
+            [PSCustomObject]@{ Ts = [long](1796000000 + $Tod) * 1000; Date = $Date; Tod = $Tod; Sess = $Sess; Ext = ($Sess -ne "R"); Open = $O; High = $H; Low = $L; Close = $C; Volume = 100.0 } }
+        $script:ar = @((New-ArBar "2026-12-01" 34200 10 11 9.5 10.5), (New-ArBar "2026-12-01" 34500 10.5 12 10 11.5), (New-ArBar "2026-12-01" 34800 11.5 11.6 8 9), (New-ArBar "2026-12-01" 35100 9 30 9 29))
+    }
+    It "stores days and keeps the longer version of a day" {
+        $d = Merge-IntraArchiveDays -Days $null -Bars $script:ar -KeepDays 90
+        @($d["2026-12-01"]).Count | Should -Be 4
+        $d2 = Merge-IntraArchiveDays -Days $d -Bars @($script:ar[0]) -KeepDays 90
+        @($d2["2026-12-01"]).Count | Should -Be 4
+    }
+    It "drops days older than the keep time" {
+        $d = Merge-IntraArchiveDays -Days $null -Bars $script:ar -KeepDays 90
+        $d2 = Merge-IntraArchiveDays -Days $d -Bars @(New-ArBar "2026-08-01" 34200 1 1 1 1) -KeepDays 90
+        $d2.ContainsKey("2026-08-01") | Should -BeFalse
+        $d2.ContainsKey("2026-12-01") | Should -BeTrue
+    }
+    It "survives a JSON round trip" {
+        $d = Merge-IntraArchiveDays -Days $null -Bars $script:ar -KeepDays 90
+        $json = ConvertTo-Json -InputObject (ConvertTo-IntraArchiveRaw -Symbol "A" -Days $d -GmtOffset 3600 -Currency "USD") -Depth 8
+        $back = ConvertFrom-IntraArchiveRaw ($json | ConvertFrom-Json)
+        $bars = @(Get-IntraArchiveBars -Days $back -Date "2026-12-01")
+        $bars.Count | Should -Be 4
+        $bars[0].Close | Should -Be 10.5
+        $bars[3].Sess | Should -Be "R"
+    }
+    It "replay shows no later bars in chart, levels or price" {
+        $d = Merge-IntraArchiveDays -Days $null -Bars $script:ar -KeepDays 90
+        $bars = @(Get-IntraArchiveBars -Days $d -Date "2026-12-01")
+        $c2 = Get-IntraReplayChart -Base $null -Bars $bars -Upto 2
+        @($c2.Bars).Count | Should -Be 2
+        $c2.Price | Should -Be 11.5
+        $l2 = Get-IntradayLevels -Chart $c2 -Daily $null -OpeningMinutes 5 -NowSec 0
+        $l2.Values.DayHigh | Should -Be 12
+        $l2.Values.DayLow | Should -Be 9.5
+        $lf = Get-IntradayLevels -Chart (Get-IntraReplayChart -Base $null -Bars $bars -Upto 4) -Daily $null -OpeningMinutes 5 -NowSec 0
+        $lf.Values.DayHigh | Should -Be 30
+        # changing a later bar must not change the earlier view
+        $bars2 = @($bars[0], $bars[1], $bars[2], [PSCustomObject]@{ Ts = $bars[3].Ts; Date = $bars[3].Date; Tod = $bars[3].Tod; Sess = "R"; Ext = $false; Open = 9; High = 999; Low = 1; Close = 500; Volume = 1.0 })
+        $l2b = Get-IntradayLevels -Chart (Get-IntraReplayChart -Base $null -Bars $bars2 -Upto 2) -Daily $null -OpeningMinutes 5 -NowSec 0
+        $l2b.Values.DayHigh | Should -Be $l2.Values.DayHigh
+        $l2b.Values.DayLow | Should -Be $l2.Values.DayLow
+    }
+    It "counts replay trades apart and handles long and short" {
+        $st = Get-ReplayStats -Trades @(
+            [PSCustomObject]@{ Direction = "Long"; EntryPrice = 10; ExitPrice = 11 },
+            [PSCustomObject]@{ Direction = "Short"; EntryPrice = 10; ExitPrice = 11 },
+            [PSCustomObject]@{ Direction = "Long"; EntryPrice = 10; ExitPrice = $null })
+        $st.Count | Should -Be 2
+        $st.Wins | Should -Be 1
+        $st.Points | Should -Be 0
+        (Get-ReplayTradeResult -Direction "Short" -Entry 10 -Exit 9).Points | Should -Be 1
+    }
+}

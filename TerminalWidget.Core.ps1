@@ -10028,3 +10028,95 @@ function Get-JournalSplits {
         ByWeekday = & $mk { $x = [DateTime]::MinValue; if ([DateTime]::TryParseExact([string]$_.Date, "yyyy-MM-dd", [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$x)) { "{0}" -f ((([int]$x.DayOfWeek) + 6) % 7) } else { "-" } }
     }
 }
+
+# ---- v19.0: intraday archive (grows with every history fetch) and replay -------------------
+# Archive of one symbol: Days = hashtable "yyyy-MM-dd" -> list of compact bars
+# [Ts(ms), Tod, Open, High, Low, Close, Volume, Sess]; kept for KeepDays days.
+function Merge-IntraArchiveDays {
+    param($Days, $Bars, [int]$KeepDays = 90)
+    $out = @{}
+    if ($null -ne $Days) { foreach ($k in @($Days.Keys)) { $out[[string]$k] = @($Days[$k]) } }
+    $by = @{}
+    foreach ($b in @($Bars)) {
+        if ($null -eq $b -or -not $b.Date) { continue }
+        if (-not $by.ContainsKey($b.Date)) { $by[$b.Date] = New-Object System.Collections.Generic.List[object] }
+        $by[$b.Date].Add(@([long]$b.Ts, [int]$b.Tod, [math]::Round([double]$b.Open, 4), [math]::Round([double]$b.High, 4), [math]::Round([double]$b.Low, 4), [math]::Round([double]$b.Close, 4), [double]$b.Volume, [string]$b.Sess))
+    }
+    foreach ($d in @($by.Keys)) {
+        # a day that is still forming is replaced by the later, longer version; a shorter one never replaces a longer one
+        if (-not $out.ContainsKey($d) -or $by[$d].Count -ge @($out[$d]).Count) { $out[$d] = @($by[$d].ToArray()) }
+    }
+    if ($out.Count -gt 0) {
+        $newest = @($out.Keys | Sort-Object)[-1]
+        $cut = [DateTime]::ParseExact($newest, "yyyy-MM-dd", [System.Globalization.CultureInfo]::InvariantCulture).AddDays(-$KeepDays).ToString("yyyy-MM-dd")
+        foreach ($d in @($out.Keys)) { if ([string]::CompareOrdinal($d, $cut) -lt 0) { $out.Remove($d) } }
+    }
+    return $out
+}
+
+function ConvertFrom-IntraArchiveRaw {
+    # saved JSON (Days as an object with one property per day) -> hashtable of days
+    param($Raw)
+    $days = @{}
+    if ($null -eq $Raw -or $null -eq $Raw.Days) { return $days }
+    foreach ($p in $Raw.Days.PSObject.Properties) {
+        if ([string]$p.Name -notmatch '^\d{4}-\d{2}-\d{2}$') { continue }
+        $rows = @()
+        foreach ($r in @($p.Value)) { $a = @($r); if ($a.Count -ge 8) { $rows += , $a } }
+        if ($rows.Count) { $days[[string]$p.Name] = $rows }
+    }
+    return $days
+}
+
+function ConvertTo-IntraArchiveRaw {
+    param([string]$Symbol, $Days, [int]$GmtOffset = 0, [string]$Currency = "")
+    $o = [ordered]@{}
+    foreach ($k in @($Days.Keys | Sort-Object)) { $o[$k] = @($Days[$k]) }
+    return [PSCustomObject]@{ Version = 1; Symbol = $Symbol; GmtOffset = $GmtOffset; Currency = $Currency; Days = [PSCustomObject]$o }
+}
+
+function Get-IntraArchiveBars {
+    # compact bars of one day -> bar objects like those of ConvertFrom-IntradayChart
+    param($Days, [string]$Date)
+    $out = New-Object System.Collections.Generic.List[object]
+    if ($null -eq $Days -or -not $Days.ContainsKey($Date)) { return @() }
+    foreach ($a in @($Days[$Date])) {
+        $out.Add([PSCustomObject]@{ Ts = [long]$a[0]; Date = $Date; Tod = [int]$a[1]; Sess = [string]$a[7]; Ext = ([string]$a[7] -ne "R"); Open = [double]$a[2]; High = [double]$a[3]; Low = [double]$a[4]; Close = [double]$a[5]; Volume = [double]$a[6] })
+    }
+    return @($out.ToArray() | Sort-Object Ts)
+}
+
+function Get-IntraReplayChart {
+    # the chart as it looked after the first Upto bars of a day: nothing later is in it.
+    # Base supplies Tp, GmtOffset and Currency (Tp may be $null).
+    param($Base, [array]$Bars, [int]$Upto, [int]$GmtOffset = 0, [string]$Currency = "")
+    $n = [math]::Max(0, [math]::Min([int]$Upto, @($Bars).Count))
+    $vis = if ($n -gt 0) { @(@($Bars)[0..($n - 1)]) } else { @() }
+    $last = if ($n -gt 0) { $vis[$n - 1] } else { $null }
+    return [PSCustomObject]@{
+        Bars = $vis; Price = $(if ($null -ne $last) { [double]$last.Close } else { 0.0 }); PriceTs = $(if ($null -ne $last) { [long]($last.Ts / 1000) } else { 0L })
+        Tp = $(if ($null -ne $Base) { $Base.Tp } else { $null }); GmtOffset = $(if ($null -ne $Base) { [int]$Base.GmtOffset } else { $GmtOffset })
+        Currency = $(if ($null -ne $Base) { [string]$Base.Currency } else { $Currency })
+    }
+}
+
+function Get-ReplayTradeResult {
+    # points and percent of a practice trade in the replay (no fees, no spread)
+    param([string]$Direction, [double]$Entry, [double]$Exit)
+    $sign = if ($Direction -eq "Short") { -1.0 } else { 1.0 }
+    $pts = $sign * ($Exit - $Entry)
+    return [PSCustomObject]@{ Points = $pts; Percent = $(if ($Entry -gt 0) { 100.0 * $pts / $Entry } else { [double]::NaN }) }
+}
+
+function Get-ReplayStats {
+    # replay trades are counted apart from practice and real trades
+    param([array]$Trades)
+    $closed = @(@($Trades) | Where-Object { $null -ne $_ -and $null -ne $_.ExitPrice })
+    $n = $closed.Count; $wins = 0; $pts = 0.0; $pct = 0.0
+    foreach ($t in $closed) {
+        $r = Get-ReplayTradeResult -Direction ([string]$t.Direction) -Entry ([double]$t.EntryPrice) -Exit ([double]$t.ExitPrice)
+        $pts += $r.Points; if (-not [double]::IsNaN($r.Percent)) { $pct += $r.Percent }
+        if ($r.Points -gt 0) { $wins++ }
+    }
+    return [PSCustomObject]@{ Count = $n; Wins = $wins; WinRate = $(if ($n) { 100.0 * $wins / $n } else { [double]::NaN }); Points = $pts; AvgPercent = $(if ($n) { $pct / $n } else { [double]::NaN }) }
+}
