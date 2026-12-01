@@ -231,11 +231,12 @@ function Receive-FeedResults {
         $body = $Box.Results[$url]
         $hostName = Get-ProviderOfUrl $url
         $code = if ($null -ne $m) { [int]$m.Code } else { 0 }
-        if ($code -eq 429) {
+        if ($code -eq 429 -or $code -eq 403) {
+            # v19.0: HTTP 403 (e.g. finanzen.ch blocks the request) pauses the host like 429 - the log no longer fills up
             $level = 1
             if ($script:FeedPause.ContainsKey($hostName)) { $level = [int]$script:FeedPause[$hostName].Level + 1 }
             $script:FeedPause[$hostName] = @{ Level = $level; Until = (Get-Date).AddSeconds((Get-FeedPauseSeconds $level)) }
-            $sum[$r.Id].Error = "zu viele Abfragen (429), Pause bis {0:HH:mm}" -f $script:FeedPause[$hostName].Until
+            $sum[$r.Id].Error = if ($code -eq 403) { "Zugriff verweigert (403), Pause bis {0:HH:mm}" -f $script:FeedPause[$hostName].Until } else { "zu viele Abfragen (429), Pause bis {0:HH:mm}" -f $script:FeedPause[$hostName].Until }
         } elseif ($code -eq 304) {
             $sum[$r.Id].Ok++
             $script:FeedPause.Remove($hostName)

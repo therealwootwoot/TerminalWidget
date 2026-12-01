@@ -7513,7 +7513,7 @@ function Get-DueNewsSources {
 }
 
 function Get-FeedPauseSeconds {
-    # per host after HTTP 429: 2, 4, 8 ... minutes, at most one hour
+    # per host after HTTP 429 or 403: 2, 4, 8 ... minutes, at most one hour (v19.0: 403 too)
     param([int]$Level = 1)
     return [int][math]::Min(3600, 120 * [math]::Pow(2, [math]::Max(0, $Level - 1)))
 }
@@ -8862,7 +8862,8 @@ function Get-WhatsNewItems {
         @("16.2", "News: nur Depot", "Standard ist jetzt 'Depot'. Neue Quellen: finanzen.ch, cash.ch, Handelsblatt, Der Standard, ABB-Pressemitteilungen.", ""),
         @("16.4", "Tray und Kurzblick", "Tagesergebnis als farbige Pille im Tray-Symbol. Kurzblick: Breite, Inhalt, Deckkraft, Öffnen beim Darüberfahren, Block 'Börsen und Währungen'.", "Glance"),
         @("16.6", "Aufgeräumt", "Der zweite Stil 'Refined' ist entfernt, alles läuft im Stil Fresh.", ""),
-        @("18.0", "Intraday (Lernen)", "Eigenes Fenster: Kursmarken, Risikorechner, Scanner mit Alarmen und Journal. Zum Lernen, ohne Orders und ohne Signale. Menü Extras oder Befehl INTRA.", "Intraday")
+        @("18.0", "Intraday (Lernen)", "Eigenes Fenster: Kursmarken, Risikorechner, Scanner mit Alarmen und Journal. Zum Lernen, ohne Orders und ohne Signale. Menü Extras oder Befehl INTRA.", "Intraday"),
+        @("19.0", "Intraday ausgebaut", "Eigene Kursmarken (Linie, Zone, Trendlinie, Notiz) mit Alarm, Alarme für relatives Volumen und Verlustlimit, Auswertung (Wochenrückblick, Regelverstöße), Replay vergangener Tage mit Übungs-Trades.", "Intraday")
     )
     $cur = $null; $old = $null
     if (-not [version]::TryParse($Current, [ref]$cur)) { return @() }
@@ -9836,4 +9837,287 @@ function Get-JournalImportState {
         if ($null -ne $e.Qty -and $null -ne $Entry.Qty -and [math]::Abs($e.Qty - $Entry.Qty) -lt 0.000001) { return "similar" }
     }
     return "new"
+}
+
+# ==============================================================================
+# v19.0: own price marks (line, zone, trend line, note) and two more alerts
+# (relative volume, daily loss limit nearing). Pure logic; the window is in ui\12j-Intraday.ps1.
+# ==============================================================================
+function ConvertTo-IntraMark {
+    # normalises a saved or new mark; $null when it cannot be used
+    # Type: Line (Price) | Zone (Price = lower, Price2 = upper) | Trend (Ts1/Price, Ts2/Price2) | Note (Price + Text)
+    param($Raw)
+    if ($null -eq $Raw) { return $null }
+    $has = { param($n) $null -ne $Raw.PSObject.Properties[$n] -and $null -ne $Raw.$n -and [string]$Raw.$n -ne "" }
+    $sym = if (& $has "Symbol") { ([string]$Raw.Symbol).Trim().ToUpperInvariant() } else { "" }
+    $type = if (& $has "Type") { [string]$Raw.Type } else { "Line" }
+    if (-not $sym -or @("Line", "Zone", "Trend", "Note") -notcontains $type) { return $null }
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $num = { param($n) $x = 0.0; if ((& $has $n) -and [double]::TryParse(([string]$Raw.$n).Replace(",", "."), [System.Globalization.NumberStyles]::Float, $inv, [ref]$x) -and -not [double]::IsNaN($x) -and -not [double]::IsInfinity($x)) { $x } else { [double]::NaN } }
+    $p1 = & $num "Price"; $p2 = & $num "Price2"
+    if ([double]::IsNaN($p1) -or $p1 -le 0) { return $null }
+    $ts1 = 0L; $ts2 = 0L
+    if ($type -eq "Zone" -or $type -eq "Trend") {
+        if ([double]::IsNaN($p2) -or $p2 -le 0) { return $null }
+        if ($type -eq "Zone" -and $p2 -lt $p1) { $t = $p1; $p1 = $p2; $p2 = $t }
+    }
+    if ($type -eq "Trend") {
+        if (-not (& $has "Ts1") -or -not (& $has "Ts2")) { return $null }
+        $ts1 = [long]$Raw.Ts1; $ts2 = [long]$Raw.Ts2
+        if ($ts1 -eq $ts2 -or $ts1 -le 0 -or $ts2 -le 0) { return $null }
+    }
+    $id = if (& $has "Id") { ([string]$Raw.Id) -replace '[^A-Za-z0-9_\-]', '' } else { "" }
+    if (-not $id) { $id = "m" + [Guid]::NewGuid().ToString("N").Substring(0, 8) }
+    $name = if (& $has "Name") { ([string]$Raw.Name).Trim() } else { "" }
+    if ($name.Length -gt 40) { $name = $name.Substring(0, 40) }
+    $text = if (& $has "Text") { ([string]$Raw.Text).Trim() } else { "" }
+    if ($text.Length -gt 200) { $text = $text.Substring(0, 200) }
+    $alert = if (& $has "Alert") { [bool]$Raw.Alert } else { $false }
+    if ($type -eq "Note") { $alert = $false }
+    return [PSCustomObject]@{ Id = $id; Symbol = $sym; Type = $type; Name = $name; Price = $p1; Price2 = $(if ($type -eq "Line" -or $type -eq "Note") { [double]::NaN } else { $p2 }); Ts1 = $ts1; Ts2 = $ts2; Text = $text; Alert = $alert }
+}
+
+function Get-IntraMarkList {
+    # saved marks -> list of valid ones (at most 40 per symbol, no duplicate ids)
+    param($Items)
+    $out = New-Object System.Collections.Generic.List[object]
+    $ids = @{}; $count = @{}
+    foreach ($x in @($Items)) {
+        $m = ConvertTo-IntraMark $x
+        if ($null -eq $m -or $ids.ContainsKey($m.Id)) { continue }
+        if ([int]$count[$m.Symbol] -ge 40) { continue }
+        $ids[$m.Id] = $true; $count[$m.Symbol] = [int]$count[$m.Symbol] + 1
+        $out.Add($m)
+    }
+    return @($out.ToArray())
+}
+
+function Get-IntraMarkPrice {
+    # price of a trend line at a time (straight line through its two points, extended)
+    param($Mark, [long]$AtSec)
+    if ($null -eq $Mark -or $Mark.Type -ne "Trend" -or $Mark.Ts1 -eq $Mark.Ts2) { return [double]::NaN }
+    $slope = ($Mark.Price2 - $Mark.Price) / [double]($Mark.Ts2 - $Mark.Ts1)
+    return [double]($Mark.Price + $slope * [double]($AtSec - $Mark.Ts1))
+}
+
+function Get-IntraMarkLevels {
+    # levels that can raise an alert: Key (unique per mark and edge), Name, Level
+    param([array]$Marks, [string]$Symbol, [long]$NowSec = 0)
+    $out = @()
+    foreach ($m in @($Marks)) {
+        if ($null -eq $m -or $m.Symbol -ne $Symbol.ToUpperInvariant() -or -not $m.Alert) { continue }
+        $nm = if ($m.Name) { $m.Name } else { $m.Type }
+        switch ($m.Type) {
+            "Line"  { $out += [PSCustomObject]@{ Key = "M:" + $m.Id; Name = $nm; Level = [double]$m.Price } }
+            "Zone"  { $out += [PSCustomObject]@{ Key = "M:" + $m.Id + ":Lo"; Name = "$nm (unten)"; Level = [double]$m.Price }
+                      $out += [PSCustomObject]@{ Key = "M:" + $m.Id + ":Hi"; Name = "$nm (oben)"; Level = [double]$m.Price2 } }
+            "Trend" { if ($NowSec -gt 0) { $lv = Get-IntraMarkPrice -Mark $m -AtSec $NowSec; if (-not [double]::IsNaN($lv) -and $lv -gt 0) { $out += [PSCustomObject]@{ Key = "M:" + $m.Id; Name = $nm; Level = $lv } } } }
+        }
+    }
+    return $out
+}
+
+function Get-IntraMarkCrossAlerts {
+    # same rule as Get-LevelCrossAlerts: from one side to the level or through it, once per level and day
+    param([array]$Marks, [string]$Symbol, [string]$SessionDate, [double]$PrevPrice, [double]$Price, [long]$NowSec, [hashtable]$Fired)
+    $out = @()
+    if ([double]::IsNaN($PrevPrice) -or [double]::IsNaN($Price) -or $PrevPrice -le 0 -or $Price -le 0 -or -not $SessionDate) { return $out }
+    foreach ($l in Get-IntraMarkLevels -Marks $Marks -Symbol $Symbol -NowSec $NowSec) {
+        $up = ($PrevPrice -lt $l.Level -and $Price -ge $l.Level)
+        $down = ($PrevPrice -gt $l.Level -and $Price -le $l.Level)
+        if (-not ($up -or $down)) { continue }
+        $key = "{0}|{1}|{2}" -f $Symbol.ToUpperInvariant(), $SessionDate, $l.Key
+        if ($Fired.ContainsKey($key)) { continue }
+        $Fired[$key] = $true
+        $out += [PSCustomObject]@{ Symbol = $Symbol.ToUpperInvariant(); Key = $l.Key; Name = $l.Name; Level = $l.Level; Up = $up; Price = $Price }
+    }
+    return $out
+}
+
+function Get-RelVolAlert {
+    # relative volume reaches the threshold: once per symbol and day
+    param([string]$Symbol, [string]$SessionDate, [double]$RelVol, [double]$Threshold, [hashtable]$Fired)
+    if ($Threshold -le 0 -or [double]::IsNaN($RelVol) -or $RelVol -lt $Threshold -or -not $SessionDate) { return $null }
+    $key = "{0}|{1}|RVOL" -f $Symbol.ToUpperInvariant(), $SessionDate
+    if ($Fired.ContainsKey($key)) { return $null }
+    $Fired[$key] = $true
+    return [PSCustomObject]@{ Symbol = $Symbol.ToUpperInvariant(); Key = "RVOL"; RelVol = $RelVol; Threshold = $Threshold }
+}
+
+function Get-DailyLossState {
+    # "Reached" at the limit (as Test-DailyLossReached), "Near" from Fraction of the limit on, else ""
+    param([double]$DayResult, [double]$Limit, [double]$Fraction = 0.8)
+    if ($Limit -le 0) { return "" }
+    if (Test-DailyLossReached -DayResult $DayResult -Limit $Limit) { return "Reached" }
+    if ($DayResult -le (-1.0 * $Limit * $Fraction)) { return "Near" }
+    return ""
+}
+
+function ConvertTo-IntraTimeSec {
+    # "HH:mm" exchange time on a session day -> unix seconds (0 when not valid); GmtOffset in seconds
+    param([string]$Hm, [string]$Date, [int]$GmtOffset = 0)
+    if ($Hm -notmatch '^\s*(\d{1,2}):(\d{2})\s*$') { return 0L }
+    $h = [int]$Matches[1]; $mi = [int]$Matches[2]
+    if ($h -gt 23 -or $mi -gt 59) { return 0L }
+    $d = [DateTime]::MinValue
+    if (-not [DateTime]::TryParseExact($Date, "yyyy-MM-dd", [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$d)) { return 0L }
+    $mid = ([DateTimeOffset]::new([DateTime]::SpecifyKind($d, [DateTimeKind]::Utc))).ToUnixTimeSeconds()
+    return [long]($mid + $h * 3600 + $mi * 60 - $GmtOffset)
+}
+
+# ---- v19.0: review - rule breaks, week, more splits ------------------------------------
+function Get-JournalRuleBreaks {
+    # closed trades of one mode and account currency; a trade can break several rules:
+    # NoStop (no stop price), NoRisk (no risk amount), LowRR (planned reward/risk below the minimum),
+    # AfterLimit (entered after the day's closed result had already reached the daily loss limit)
+    param([array]$Entries, [bool]$Practice, [string]$AccountCurrency = "EUR", [double]$MinRewardRisk = 0.0, [double]$DailyLossLimit = 0.0)
+    $mine = @(@($Entries) | Where-Object { $null -ne $_ -and [bool]$_.Practice -eq $Practice -and [string]$_.AccountCurrency -eq $AccountCurrency -and $null -ne $_.Result })
+    $out = @()
+    foreach ($e in $mine) {
+        $b = @()
+        if ($null -eq $e.Stop) { $b += "NoStop" }
+        if ($null -eq $e.RiskAmount -or [double]$e.RiskAmount -le 0) { $b += "NoRisk" }
+        if ($MinRewardRisk -gt 0 -and $null -ne $e.Stop -and $null -ne $e.Target -and $null -ne $e.Entry) {
+            $risk = [math]::Abs([double]$e.Entry - [double]$e.Stop); $gain = [math]::Abs([double]$e.Target - [double]$e.Entry)
+            if ($risk -gt 0 -and ($gain / $risk) -lt ($MinRewardRisk - 0.0001)) { $b += "LowRR" }
+        }
+        if ($DailyLossLimit -gt 0 -and $e.Date -and $e.Time) {
+            $before = 0.0
+            foreach ($o in $mine) {
+                if ($o.Id -eq $e.Id) { continue }
+                $od = if ($o.ExitDate) { [string]$o.ExitDate } else { [string]$o.Date }
+                $ot = if ($o.ExitTime) { [string]$o.ExitTime } else { [string]$o.Time }
+                if ($od -eq [string]$e.Date -and $ot -and [string]::CompareOrdinal($ot, [string]$e.Time) -le 0) { $before += [double]$o.Result }
+            }
+            if (Test-DailyLossReached -DayResult $before -Limit $DailyLossLimit) { $b += "AfterLimit" }
+        }
+        if ($b.Count -gt 0) { $out += [PSCustomObject]@{ Id = $e.Id; Date = $e.Date; Time = $e.Time; Symbol = $e.Symbol; Breaks = $b; Result = [double]$e.Result } }
+    }
+    return @($out | Sort-Object Date, Time)
+}
+
+function Get-JournalWeek {
+    # review of the calendar week (Monday to Sunday) that contains Date; trades count on their closing day
+    param([array]$Entries, [string]$Date, [bool]$Practice, [string]$AccountCurrency = "EUR")
+    $d = [DateTime]::ParseExact($Date, "yyyy-MM-dd", [System.Globalization.CultureInfo]::InvariantCulture)
+    $mon = $d.AddDays(-((([int]$d.DayOfWeek) + 6) % 7))
+    $from = $mon.ToString("yyyy-MM-dd"); $to = $mon.AddDays(6).ToString("yyyy-MM-dd")
+    $items = @(@($Entries) | Where-Object {
+        if ($null -eq $_ -or $null -eq $_.Result -or [bool]$_.Practice -ne $Practice -or [string]$_.AccountCurrency -ne $AccountCurrency) { return $false }
+        $day = if ($_.ExitDate) { [string]$_.ExitDate } else { [string]$_.Date }
+        return ([string]::CompareOrdinal($day, $from) -ge 0 -and [string]::CompareOrdinal($day, $to) -le 0)
+    })
+    $g = Get-JournalGroup -Items $items -Name ("{0} - {1}" -f $from, $to)
+    $days = @()
+    for ($i = 0; $i -lt 7; $i++) {
+        $dd = $mon.AddDays($i).ToString("yyyy-MM-dd")
+        $days += [PSCustomObject]@{ Date = $dd; Result = (Get-JournalDayResult -Entries $items -Date $dd -Practice $Practice -AccountCurrency $AccountCurrency) }
+    }
+    $best = $null; $worst = $null
+    foreach ($e in $items) { if ($null -eq $best -or [double]$e.Result -gt [double]$best.Result) { $best = $e }; if ($null -eq $worst -or [double]$e.Result -lt [double]$worst.Result) { $worst = $e } }
+    return [PSCustomObject]@{ From = $from; To = $to; Group = $g; Days = $days; Best = $best; Worst = $worst }
+}
+
+function Get-JournalSplits {
+    # more splits of the closed trades: by instrument type, direction and weekday of the entry
+    param([array]$Entries, [bool]$Practice, [string]$AccountCurrency = "EUR")
+    $closed = @(@($Entries) | Where-Object { $null -ne $_ -and [bool]$_.Practice -eq $Practice -and [string]$_.AccountCurrency -eq $AccountCurrency -and $null -ne $_.Result })
+    $mk = { param($key) @($closed | Group-Object -Property $key | Sort-Object Name | ForEach-Object { Get-JournalGroup -Items @($_.Group) -Name $_.Name }) }
+    return [PSCustomObject]@{
+        ByInstrument = & $mk { if ($_.Instrument) { $_.Instrument } else { "-" } }
+        ByDirection = & $mk { if ($_.Direction) { $_.Direction } else { "-" } }
+        ByWeekday = & $mk { $x = [DateTime]::MinValue; if ([DateTime]::TryParseExact([string]$_.Date, "yyyy-MM-dd", [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$x)) { "{0}" -f ((([int]$x.DayOfWeek) + 6) % 7) } else { "-" } }
+    }
+}
+
+# ---- v19.0: intraday archive (grows with every history fetch) and replay -------------------
+# Archive of one symbol: Days = hashtable "yyyy-MM-dd" -> list of compact bars
+# [Ts(ms), Tod, Open, High, Low, Close, Volume, Sess]; kept for KeepDays days.
+function Merge-IntraArchiveDays {
+    param($Days, $Bars, [int]$KeepDays = 90)
+    $out = @{}
+    if ($null -ne $Days) { foreach ($k in @($Days.Keys)) { $out[[string]$k] = @($Days[$k]) } }
+    $by = @{}
+    foreach ($b in @($Bars)) {
+        if ($null -eq $b -or -not $b.Date) { continue }
+        if (-not $by.ContainsKey($b.Date)) { $by[$b.Date] = New-Object System.Collections.Generic.List[object] }
+        $by[$b.Date].Add(@([long]$b.Ts, [int]$b.Tod, [math]::Round([double]$b.Open, 4), [math]::Round([double]$b.High, 4), [math]::Round([double]$b.Low, 4), [math]::Round([double]$b.Close, 4), [double]$b.Volume, [string]$b.Sess))
+    }
+    foreach ($d in @($by.Keys)) {
+        # a day that is still forming is replaced by the later, longer version; a shorter one never replaces a longer one
+        if (-not $out.ContainsKey($d) -or $by[$d].Count -ge @($out[$d]).Count) { $out[$d] = @($by[$d].ToArray()) }
+    }
+    if ($out.Count -gt 0) {
+        $newest = @($out.Keys | Sort-Object)[-1]
+        $cut = [DateTime]::ParseExact($newest, "yyyy-MM-dd", [System.Globalization.CultureInfo]::InvariantCulture).AddDays(-$KeepDays).ToString("yyyy-MM-dd")
+        foreach ($d in @($out.Keys)) { if ([string]::CompareOrdinal($d, $cut) -lt 0) { $out.Remove($d) } }
+    }
+    return $out
+}
+
+function ConvertFrom-IntraArchiveRaw {
+    # saved JSON (Days as an object with one property per day) -> hashtable of days
+    param($Raw)
+    $days = @{}
+    if ($null -eq $Raw -or $null -eq $Raw.Days) { return $days }
+    foreach ($p in $Raw.Days.PSObject.Properties) {
+        if ([string]$p.Name -notmatch '^\d{4}-\d{2}-\d{2}$') { continue }
+        $rows = @()
+        foreach ($r in @($p.Value)) { $a = @($r); if ($a.Count -ge 8) { $rows += , $a } }
+        if ($rows.Count) { $days[[string]$p.Name] = $rows }
+    }
+    return $days
+}
+
+function ConvertTo-IntraArchiveRaw {
+    param([string]$Symbol, $Days, [int]$GmtOffset = 0, [string]$Currency = "")
+    $o = [ordered]@{}
+    foreach ($k in @($Days.Keys | Sort-Object)) { $o[$k] = @($Days[$k]) }
+    return [PSCustomObject]@{ Version = 1; Symbol = $Symbol; GmtOffset = $GmtOffset; Currency = $Currency; Days = [PSCustomObject]$o }
+}
+
+function Get-IntraArchiveBars {
+    # compact bars of one day -> bar objects like those of ConvertFrom-IntradayChart
+    param($Days, [string]$Date)
+    $out = New-Object System.Collections.Generic.List[object]
+    if ($null -eq $Days -or -not $Days.ContainsKey($Date)) { return @() }
+    foreach ($a in @($Days[$Date])) {
+        $out.Add([PSCustomObject]@{ Ts = [long]$a[0]; Date = $Date; Tod = [int]$a[1]; Sess = [string]$a[7]; Ext = ([string]$a[7] -ne "R"); Open = [double]$a[2]; High = [double]$a[3]; Low = [double]$a[4]; Close = [double]$a[5]; Volume = [double]$a[6] })
+    }
+    return @($out.ToArray() | Sort-Object Ts)
+}
+
+function Get-IntraReplayChart {
+    # the chart as it looked after the first Upto bars of a day: nothing later is in it.
+    # Base supplies Tp, GmtOffset and Currency (Tp may be $null).
+    param($Base, [array]$Bars, [int]$Upto, [int]$GmtOffset = 0, [string]$Currency = "")
+    $n = [math]::Max(0, [math]::Min([int]$Upto, @($Bars).Count))
+    $vis = if ($n -gt 0) { @(@($Bars)[0..($n - 1)]) } else { @() }
+    $last = if ($n -gt 0) { $vis[$n - 1] } else { $null }
+    return [PSCustomObject]@{
+        Bars = $vis; Price = $(if ($null -ne $last) { [double]$last.Close } else { 0.0 }); PriceTs = $(if ($null -ne $last) { [long]($last.Ts / 1000) } else { 0L })
+        Tp = $(if ($null -ne $Base) { $Base.Tp } else { $null }); GmtOffset = $(if ($null -ne $Base) { [int]$Base.GmtOffset } else { $GmtOffset })
+        Currency = $(if ($null -ne $Base) { [string]$Base.Currency } else { $Currency })
+    }
+}
+
+function Get-ReplayTradeResult {
+    # points and percent of a practice trade in the replay (no fees, no spread)
+    param([string]$Direction, [double]$Entry, [double]$Exit)
+    $sign = if ($Direction -eq "Short") { -1.0 } else { 1.0 }
+    $pts = $sign * ($Exit - $Entry)
+    return [PSCustomObject]@{ Points = $pts; Percent = $(if ($Entry -gt 0) { 100.0 * $pts / $Entry } else { [double]::NaN }) }
+}
+
+function Get-ReplayStats {
+    # replay trades are counted apart from practice and real trades
+    param([array]$Trades)
+    $closed = @(@($Trades) | Where-Object { $null -ne $_ -and $null -ne $_.ExitPrice })
+    $n = $closed.Count; $wins = 0; $pts = 0.0; $pct = 0.0
+    foreach ($t in $closed) {
+        $r = Get-ReplayTradeResult -Direction ([string]$t.Direction) -Entry ([double]$t.EntryPrice) -Exit ([double]$t.ExitPrice)
+        $pts += $r.Points; if (-not [double]::IsNaN($r.Percent)) { $pct += $r.Percent }
+        if ($r.Points -gt 0) { $wins++ }
+    }
+    return [PSCustomObject]@{ Count = $n; Wins = $wins; WinRate = $(if ($n) { 100.0 * $wins / $n } else { [double]::NaN }); Points = $pts; AvgPercent = $(if ($n) { $pct / $n } else { [double]::NaN }) }
 }

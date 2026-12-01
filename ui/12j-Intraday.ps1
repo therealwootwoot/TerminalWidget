@@ -32,6 +32,7 @@ function Get-IntraState {
         AccountCurrency = [string](& $val "AccountCurrency" "EUR"); MinRewardRisk = [double](& $val "MinRewardRisk" 2.0); DailyLossLimit = [double](& $val "DailyLossLimit" 0.0)
         Practice = [bool](& $val "Practice" $true); Instrument = [string](& $val "Instrument" "CFD")
         ProfileByType = @{}; Checklist = $list; Fired = $fired
+        Marks = @(Get-IntraMarkList @(& $val "Marks" @())); RelVolThreshold = [double](& $val "RelVolThreshold" 2.0); LossNear = [bool](& $val "LossNear" $true)
     }
     if (& $has "ProfileByType") { foreach ($pp in $raw.ProfileByType.PSObject.Properties) { $script:IntraState.ProfileByType[$pp.Name] = [string]$pp.Value } }
     if (@(5, 15, 30) -notcontains $script:IntraState.OpeningMinutes) { $script:IntraState.OpeningMinutes = 15 }
@@ -46,6 +47,8 @@ function Save-IntraState {
         FeeProfiles = @($s.FeeProfiles); RiskMode = $s.RiskMode; RiskValue = $s.RiskValue; AccountSize = $s.AccountSize; AccountCurrency = $s.AccountCurrency
         MinRewardRisk = $s.MinRewardRisk; DailyLossLimit = $s.DailyLossLimit; Practice = $s.Practice; Instrument = $s.Instrument
         ProfileByType = [PSCustomObject]$s.ProfileByType; Checklist = @($s.Checklist); Fired = @($s.Fired.Keys)
+        RelVolThreshold = $s.RelVolThreshold; LossNear = $s.LossNear
+        Marks = @($s.Marks | ForEach-Object { [PSCustomObject]@{ Id = $_.Id; Symbol = $_.Symbol; Type = $_.Type; Name = $_.Name; Price = $_.Price; Price2 = $(if ([double]::IsNaN($_.Price2)) { $null } else { $_.Price2 }); Ts1 = $_.Ts1; Ts2 = $_.Ts2; Text = $_.Text; Alert = $_.Alert } })
     })
 }
 
@@ -144,18 +147,30 @@ function Update-IntraDerived {
         if (-not $slot.Levels.OrComplete) { $keys = @($keys | Where-Object { $_ -ne "OrHigh" -and $_ -ne "OrLow" }) }
         $hits = @(Get-LevelCrossAlerts -Symbol $Symbol -SessionDate $slot.Levels.SessionDate -PrevPrice $slot.PrevPrice -Price $price -Values $slot.Levels.Values -EnabledKeys $keys -Fired $s.Fired)
         foreach ($h in $hits) { Send-IntraAlert $h }
-        if ($hits.Count -gt 0) { Save-IntraState }
+        # v19.0: own marks and relative volume
+        $nowSec = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        $mhits = @(Get-IntraMarkCrossAlerts -Marks $s.Marks -Symbol $Symbol -SessionDate $slot.Levels.SessionDate -PrevPrice $slot.PrevPrice -Price $price -NowSec $nowSec -Fired $s.Fired)
+        foreach ($h in $mhits) { Send-IntraAlert $h }
+        $rv = Get-RelVolAlert -Symbol $Symbol -SessionDate $slot.Levels.SessionDate -RelVol $slot.Scan.RelVol -Threshold $s.RelVolThreshold -Fired $s.Fired
+        if ($null -ne $rv) { Send-IntraAlert $rv }
+        if ($hits.Count -gt 0 -or $mhits.Count -gt 0 -or $null -ne $rv) { Save-IntraState }
     }
     $slot.PrevPrice = $price; $slot.PrevAt = Get-Date
 }
 
 function Send-IntraAlert {
     param($Hit)
-    $def = Get-IntradayLevelDefs | Where-Object { $_.Key -eq $Hit.Key } | Select-Object -First 1
-    $msg = "{0}: {1} {2:N2} {3} ({4} {5:N2})" -f $Hit.Symbol, (Get-IntraText $def.De $def.En), $Hit.Level,
-        $(if ($Hit.Up) { Get-IntraText "von unten erreicht" "reached from below" } else { Get-IntraText "von oben erreicht" "reached from above" }), (Get-IntraText "Kurs" "price"), $Hit.Price
+    $title = Get-IntraText "Kursmarke" "Price level"
+    if ($Hit.Key -eq "RVOL") {
+        $title = Get-IntraText "Relatives Volumen" "Relative volume"
+        $msg = "{0}: {1} {2:N1}x ({3} {4:N1}x)" -f $Hit.Symbol, (Get-IntraText "relatives Volumen" "relative volume"), $Hit.RelVol, (Get-IntraText "Schwelle" "threshold"), $Hit.Threshold
+    } else {
+        $label = if ([string]$Hit.Key -like "M:*") { [string]$Hit.Name } else { $def = Get-IntradayLevelDefs | Where-Object { $_.Key -eq $Hit.Key } | Select-Object -First 1; Get-IntraText $def.De $def.En }
+        $msg = "{0}: {1} {2:N2} {3} ({4} {5:N2})" -f $Hit.Symbol, $label, $Hit.Level,
+            $(if ($Hit.Up) { Get-IntraText "von unten erreicht" "reached from below" } else { Get-IntraText "von oben erreicht" "reached from above" }), (Get-IntraText "Kurs" "price"), $Hit.Price
+    }
     $kind = if ((Get-IntraState).Sound) { "Alert" } else { "Level" }
-    [void](Send-WidgetNotification -Title (Get-IntraText "Kursmarke" "Price level") -Message $msg -Kind $kind -AllowPush $false)
+    [void](Send-WidgetNotification -Title $title -Message $msg -Kind $kind -AllowPush $false)
     Write-WidgetLog "Intraday level: $msg"
     if ($null -ne $script:Intra) {
         $script:Intra.AlertLines.Insert(0, ("{0:HH:mm:ss}  {1}" -f (Get-Date), $msg))
@@ -184,7 +199,7 @@ function Start-IntraSlowFetch {
             $d = ConvertFrom-YahooOhlc -Json $Box.Results[$Ctx.Daily]
             if ($null -ne $d) { $slot.Daily = $d } else { $slot.SlowAt = (Get-Date).AddMinutes(-58) }   # try again in 2 minutes
             $h = ConvertFrom-IntradayChart -Json $Box.Results[$Ctx.Hist]
-            if ($null -ne $h) { $slot.History = $h }
+            if ($null -ne $h) { $slot.History = $h; Save-IntraArchive -Symbol $Ctx.Sym -Chart $h }
         } catch { Write-WidgetLog "Intraday history $($Ctx.Sym): $($_.Exception.Message)" "WARN" }
         Update-IntraDerived -Symbol $Ctx.Sym
         Update-IntraViews
@@ -235,12 +250,12 @@ function Save-IntraSourceReport {
 
 # ---- chart -------------------------------------------------------------------------
 function Write-IntraChart {
-    param($G, [int]$W, [int]$H)
+    param($G, [int]$W, [int]$H, $Slot = $null)
     $c = $script:Intra
     $p = $script:Pal
     $G.Clear($p.Card)
     if ($null -eq $c) { return }
-    $slot = Get-IntraSlot (Get-IntraState).Active
+    $slot = if ($null -ne $Slot) { $Slot } else { Get-IntraSlot (Get-IntraState).Active }
     if ($null -eq $slot.Chart -or $null -eq $slot.Levels -or @($slot.Chart.Bars).Count -eq 0) {
         Write-OvText $G (Get-IntraText "Noch keine Daten" "No data yet") $fontUi $p.Muted 0 0 $W $H "Center"; return
     }
@@ -281,6 +296,43 @@ function Write-IntraChart {
         $k = 0; while ($k -lt 2 -and ([int]$y - $lastY[$k]) -lt (S 15)) { $k++ }
         $lastY[$k] = [int]$y
         Write-OvText $G (Get-IntraText $x.Def.De $x.Def.En) $fontUi $col ($L + (S 2) + $k * (S 160)) ([int]$y - (S 15)) (S 156) (S 15)
+    }
+    # v19.0: own marks (line, zone, trend line, note) of the shown symbol
+    $stM = Get-IntraState
+    foreach ($mk in @($stM.Marks | Where-Object { $_.Symbol -eq $stM.Active })) {
+        $nm = if ($mk.Name) { $mk.Name } else { Get-IntraMarkTypeText $mk.Type }
+        switch ($mk.Type) {
+            "Zone" {
+                $y1 = [math]::Max($top, [math]::Min($bottom, (& $toY $mk.Price2))); $y2 = [math]::Max($top, [math]::Min($bottom, (& $toY $mk.Price)))
+                if ($y2 -gt $y1) { $zb = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(45, $p.Accent)); $G.FillRectangle($zb, [float]$L, [float]$y1, [float]($R - $L), [float]($y2 - $y1)); $zb.Dispose() }
+                Write-OvText $G $nm $fontUi $p.Accent ($L + (S 2)) ([int]$y1) (S 200) (S 15)
+            }
+            "Trend" {
+                $bFirst = $bars[0]; $bLast = $bars[$bars.Count - 1]
+                $pa = Get-IntraMarkPrice -Mark $mk -AtSec ([long]($bFirst.Ts / 1000)); $pb = Get-IntraMarkPrice -Mark $mk -AtSec ([long]($bLast.Ts / 1000))
+                if (-not [double]::IsNaN($pa) -and -not [double]::IsNaN($pb)) {
+                    $tp = New-Object System.Drawing.Pen($p.Accent, [single](S 2))
+                    $G.DrawLine($tp, [float]($L + $slotW * 0.5), [float][math]::Max($top - 40, [math]::Min($bottom + 40, (& $toY $pa))), [float]($L + $slotW * ($bars.Count - 0.5)), [float][math]::Max($top - 40, [math]::Min($bottom + 40, (& $toY $pb)))); $tp.Dispose()
+                    Write-OvText $G $nm $fontUi $p.Accent ($L + (S 2)) ([int][math]::Max($top, [math]::Min($bottom - (S 15), (& $toY $pa))) - (S 15)) (S 200) (S 15)
+                }
+            }
+            default {
+                if ($mk.Price -lt $lo -or $mk.Price -gt $hi) { continue }
+                $yy = & $toY $mk.Price
+                $mp = New-Object System.Drawing.Pen($p.Accent, 1); if ($mk.Type -eq "Note") { $mp.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dot }
+                $G.DrawLine($mp, [float]$L, $yy, [float]$R, $yy); $mp.Dispose()
+                $lbl = if ($mk.Type -eq "Note" -and $mk.Text) { $mk.Text } else { $nm }
+                Write-OvText $G $lbl $fontUi $p.Accent ($L + (S 2)) ([int]$yy - (S 15)) (S 300) (S 15)
+            }
+        }
+    }
+    # v19.0: extra lines of the replay (open practice trade)
+    foreach ($ov in @($slot.Overlay)) {
+        if ($null -eq $ov -or $ov.Price -lt $lo -or $ov.Price -gt $hi) { continue }
+        $oy = & $toY $ov.Price
+        $op2 = New-Object System.Drawing.Pen($p.Warn, [single](S 1.5)); $op2.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dash
+        $G.DrawLine($op2, [float]$L, $oy, [float]$R, $oy); $op2.Dispose()
+        Write-OvText $G ([string]$ov.Label) $fontUiBold $p.Warn ($R - (S 260)) ([int]$oy - (S 16)) (S 256) (S 15) "Right"
     }
     $gb = New-Object System.Drawing.SolidBrush($colGreen); $rb = New-Object System.Drawing.SolidBrush($colRed)
     $dimG = New-Object System.Drawing.SolidBrush((Get-MixColor -A $colGreen -B $p.Card -T 0.45)); $dimR = New-Object System.Drawing.SolidBrush((Get-MixColor -A $colRed -B $p.Card -T 0.45))
@@ -342,9 +394,19 @@ function Update-IntraBanner {
     if ($null -eq $c) { return }
     $s = Get-IntraState
     $day = Get-JournalDayResult -Entries (Get-IntraJournal) -Date (Get-Date).ToString("yyyy-MM-dd") -Practice $s.Practice -AccountCurrency $s.AccountCurrency
-    $on = Test-DailyLossReached -DayResult $day -Limit $s.DailyLossLimit
-    $c.Banner.Visible = $on
-    if ($on) { $c.Banner.Text = (Get-IntraText "Tagesverlustlimit erreicht ({0}): heute {1:N2} {2}, Limit {3:N2}. Nur ein Hinweis, nichts wird gesperrt." "Daily loss limit reached ({0}): today {1:N2} {2}, limit {3:N2}. A warning only, nothing is blocked.") -f $(if ($s.Practice) { Get-IntraText "Übung" "practice" } else { Get-IntraText "echt" "real" }), $day, $s.AccountCurrency, $s.DailyLossLimit }
+    $st = Get-DailyLossState -DayResult $day -Limit $s.DailyLossLimit
+    if ($st -eq "Near" -and -not $s.LossNear) { $st = "" }
+    $c.Banner.Visible = ($st -ne "")
+    if ($st -eq "") { return }
+    $mode = if ($s.Practice) { Get-IntraText "Übung" "practice" } else { Get-IntraText "echt" "real" }
+    $c.Banner.BackColor = if ($st -eq "Near") { $script:Pal.Warn } else { $colRed }
+    if ($st -eq "Near") { $c.Banner.Text = (Get-IntraText "Tagesverlustlimit nähert sich ({0}): heute {1:N2} {2}, Limit {3:N2}. Nur ein Hinweis, nichts wird gesperrt." "Daily loss limit nearing ({0}): today {1:N2} {2}, limit {3:N2}. A warning only, nothing is blocked.") -f $mode, $day, $s.AccountCurrency, $s.DailyLossLimit }
+    else { $c.Banner.Text = (Get-IntraText "Tagesverlustlimit erreicht ({0}): heute {1:N2} {2}, Limit {3:N2}. Nur ein Hinweis, nichts wird gesperrt." "Daily loss limit reached ({0}): today {1:N2} {2}, limit {3:N2}. A warning only, nothing is blocked.") -f $mode, $day, $s.AccountCurrency, $s.DailyLossLimit }
+}
+
+function Get-IntraMarkTypeText {
+    param([string]$Type)
+    switch ($Type) { "Line" { return (Get-IntraText "Linie" "Line") } "Zone" { return "Zone" } "Trend" { return (Get-IntraText "Trendlinie" "Trend line") } default { return (Get-IntraText "Notiz" "Note") } }
 }
 
 function Update-IntraLevelGrid {
@@ -356,17 +418,35 @@ function Update-IntraLevelGrid {
     try {
         $g = $c.LevelGrid
         $defs = @(Get-IntradayLevelDefs)
-        if ($g.Rows.Count -ne $defs.Count) {
+        $marks = @($s.Marks | Where-Object { $_.Symbol -eq $s.Active })
+        $want = (@($defs | ForEach-Object { $_.Key }) + @($marks | ForEach-Object { "M:" + $_.Id })) -join ","
+        $have = (@($g.Rows | ForEach-Object { [string]$_.Tag }) -join ",")
+        if ($want -ne $have) {
             $g.Rows.Clear()
             foreach ($d in $defs) {
                 $i = $g.Rows.Add(); $g.Rows[$i].Tag = $d.Key
                 $g.Rows[$i].Cells["Name"].Value = Get-IntraText $d.De $d.En
                 if (-not $d.CanAlert) { $g.Rows[$i].Cells["Alert"].ReadOnly = $true }
             }
+            foreach ($mk in $marks) {
+                $i = $g.Rows.Add(); $g.Rows[$i].Tag = "M:" + $mk.Id
+                $g.Rows[$i].Cells["Name"].Value = ("{0}: {1}" -f (Get-IntraMarkTypeText $mk.Type), $(if ($mk.Name) { $mk.Name } elseif ($mk.Text) { $mk.Text } else { "-" }))
+                if ($mk.Type -eq "Note") { $g.Rows[$i].Cells["Alert"].ReadOnly = $true }
+            }
         }
         $price = if ($null -ne $slot -and $null -ne $slot.Scan) { $slot.Scan.Price } else { [double]::NaN }
+        $nowSec = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
         foreach ($row in $g.Rows) {
             $key = [string]$row.Tag
+            if ($key -like "M:*") {
+                $mk = @($marks | Where-Object { "M:" + $_.Id -eq $key }) | Select-Object -First 1
+                if ($null -eq $mk) { continue }
+                $v = if ($mk.Type -eq "Trend") { Get-IntraMarkPrice -Mark $mk -AtSec $nowSec } else { [double]$mk.Price }
+                $row.Cells["Alert"].Value = [bool]$mk.Alert
+                $row.Cells["Level"].Value = if ($mk.Type -eq "Zone") { "{0:N2} - {1:N2}" -f $mk.Price, $mk.Price2 } else { Format-IntraNumber $v }
+                $row.Cells["Dist"].Value = if (-not [double]::IsNaN($v) -and -not [double]::IsNaN($price) -and $price -gt 0) { Format-IntraPct (($v / $price - 1.0) * 100.0) } else { "-" }
+                continue
+            }
             $v = if ($null -ne $slot -and $null -ne $slot.Levels) { [double]$slot.Levels.Values[$key] } else { [double]::NaN }
             $row.Cells["Alert"].Value = ($s.AlertKeys -contains $key)
             $txt = Format-IntraNumber $v
@@ -488,7 +568,7 @@ function New-IntraLevelPage {
     $del = New-V8Button $Page (Tr "Entfernen") 0 ($H - (S 32)) (S 120); $del.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
     $del.Add_Click({ Remove-IntraSymbol })
 
-    $g = New-V8Grid $Page (S 128) 0 (S 402) ($H - (S 32)) -Editable
+    $g = New-V8Grid $Page (S 128) 0 (S 402) ($H - (S 68)) -Editable
     $g.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left"
     Add-V8Column $g "Alert" "Alarm" 44 "check"
     Add-V8Column $g "Name" "Marke" 156 -ReadOnly
@@ -500,12 +580,23 @@ function New-IntraLevelPage {
         if ($null -eq $script:Intra -or $script:Intra.Filling -or $e.RowIndex -lt 0 -or $sender.Columns[$e.ColumnIndex].Name -ne "Alert") { return }
         $s = Get-IntraState
         $key = [string]$sender.Rows[$e.RowIndex].Tag
+        if ($key -like "M:*") {
+            $mk = @($s.Marks | Where-Object { "M:" + $_.Id -eq $key }) | Select-Object -First 1
+            if ($null -ne $mk) { $mk.Alert = [bool]$sender.Rows[$e.RowIndex].Cells["Alert"].Value; Save-IntraState }
+            return
+        }
         $keys = @($s.AlertKeys | Where-Object { $_ -ne $key })
         if ([bool]$sender.Rows[$e.RowIndex].Cells["Alert"].Value) { $keys += $key }
         $s.AlertKeys = $keys
         Save-IntraState
     })
     $c.LevelGrid = $g
+    $bAdd = New-V8Button $Page (Tr "Marke +") (S 128) ($H - (S 64)) (S 130); $bAdd.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
+    $bAdd.Add_Click({ Show-IntraMarkDialog })
+    $bDel = New-V8Button $Page (Tr "Marke löschen") (S 262) ($H - (S 64)) (S 130); $bDel.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
+    $bDel.Add_Click({ Remove-IntraMark })
+    $bAl = New-V8Button $Page (Tr "Alarme ...") (S 396) ($H - (S 64)) (S 130); $bAl.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
+    $bAl.Add_Click({ Show-IntraAlertSettings })
     [void](New-V8Label $Page (Tr "Eröffnungsspanne:") (S 128) ($H - (S 24)) (S 130) -Muted)
     $page0 = $Page.Controls[$Page.Controls.Count - 1]; $page0.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
     $or = New-Object System.Windows.Forms.ComboBox
@@ -572,6 +663,8 @@ function Show-IntradayWindow {
         $script:Intra.Tabs += $b
         $x += S 136
     }
+    $rpBtn = New-V8Button $d (Get-IntraText "Replay ..." "Replay ...") $x (S 8) (S 130)
+    $rpBtn.Add_Click({ Show-IntraReplayWindow })
     $banner = New-Object System.Windows.Forms.Label
     $banner.SetBounds((S 10), (S 42), ($cw - (S 20)), (S 26)); $banner.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Left, Right"
     $banner.BackColor = $colRed; $banner.ForeColor = [System.Drawing.Color]::White; $banner.Font = $fontUiBold; $banner.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter; $banner.Visible = $false
@@ -613,3 +706,235 @@ foreach ($pair in @(
     @('Abstand', 'Distance'), @('Eröffnungsspanne:', 'Opening range:'), @('Tag', 'Day'), @('Rel. Volumen', 'Rel. volume'), @('Abstand VWAP', 'From VWAP'), @('Kursalter', 'Price age'),
     @('Alarme, wenn der Kurs eine angehakte Marke erreicht (nur bei offenem Fenster, je Marke einmal am Tag)', 'Alerts when the price reaches a ticked level (only while the window is open, once per level and day)'), @('mit Ton', 'with sound'), @('Quellentest speichern ...', 'Save source test ...')
 )) { if (-not $script:EnText.ContainsKey($pair[0])) { $script:EnText[$pair[0]] = $pair[1] } }
+
+# ---- v19.0: own marks and alert settings ----------------------------------------------
+function Remove-IntraMark {
+    $c = $script:Intra
+    if ($null -eq $c -or $null -eq $c.LevelGrid.CurrentRow) { return }
+    $key = [string]$c.LevelGrid.CurrentRow.Tag
+    if ($key -notlike "M:*") { return }
+    $s = Get-IntraState
+    $s.Marks = @($s.Marks | Where-Object { "M:" + $_.Id -ne $key })
+    Save-IntraState
+    Update-IntraViews
+}
+
+function Show-IntraMarkDialog {
+    $s = Get-IntraState
+    if (-not $s.Active) { return }
+    $slot = Get-IntraSlot $s.Active
+    $day = if ($null -ne $slot.Levels -and $slot.Levels.SessionDate) { [string]$slot.Levels.SessionDate } else { (Get-Date).ToString("yyyy-MM-dd") }
+    $gmt = if ($null -ne $slot.Chart) { [int]$slot.Chart.GmtOffset } else { 0 }
+    $dlg = New-DialogForm -Title "Neue Marke" -W (S 420) -H (S 420) -Key "IntraMark"
+    $typeKeys = @("Line", "Zone", "Trend", "Note")
+    $typeTexts = @($typeKeys | ForEach-Object { Get-IntraMarkTypeText $_ })
+    $y = S 12
+    [void](New-V8Label $dlg (Tr "Art") (S 12) $y (S 130)); $cbType = New-V8Combo $dlg $typeTexts $typeTexts[0] (S 150) $y (S 250); $y += S 34
+    [void](New-V8Label $dlg (Tr "Name") (S 12) $y (S 130)); $tbName = New-V8Text $dlg "" (S 150) $y (S 250); $y += S 34
+    [void](New-V8Label $dlg (Tr "Kurs (Zone: unten)") (S 12) $y (S 138)); $tbP1 = New-V8Text $dlg "" (S 150) $y (S 250); $y += S 34
+    [void](New-V8Label $dlg (Tr "Kurs 2 (Zone: oben)") (S 12) $y (S 138)); $tbP2 = New-V8Text $dlg "" (S 150) $y (S 250); $y += S 34
+    [void](New-V8Label $dlg (Tr "Trend: Zeit 1 (HH:mm)") (S 12) $y (S 138)); $tbT1 = New-V8Text $dlg "" (S 150) $y (S 250); $y += S 34
+    [void](New-V8Label $dlg (Tr "Trend: Zeit 2 (HH:mm)") (S 12) $y (S 138)); $tbT2 = New-V8Text $dlg "" (S 150) $y (S 250); $y += S 34
+    [void](New-V8Label $dlg (Tr "Notiz") (S 12) $y (S 130)); $tbNote = New-V8Text $dlg "" (S 150) $y (S 250); $y += S 34
+    $cbAlert = New-Object System.Windows.Forms.CheckBox
+    $cbAlert.SetBounds((S 150), $y, (S 250), (S 24)); $cbAlert.Text = (Tr "Alarm bei Berührung"); $cbAlert.Checked = $true; $cbAlert.ForeColor = $script:Pal.Text
+    $dlg.Controls.Add($cbAlert); $y += S 40
+    $lblErr = New-V8Label $dlg "" (S 12) $y (S 388) -Muted
+    # event handlers do not reliably see the locals of this function: everything they need is in one $script: value
+    $script:IntraMarkDlg = @{ Dlg = $dlg; Type = $cbType; Keys = $typeKeys; Name = $tbName; P1 = $tbP1; P2 = $tbP2; T1 = $tbT1; T2 = $tbT2; Note = $tbNote; Alert = $cbAlert; Err = $lblErr; Day = $day; Gmt = $gmt }
+    $ok = New-V8Button $dlg (Tr "Speichern") (S 300) ($y + (S 24)) (S 100); $dlg.AcceptButton = $ok
+    $ok.Add_Click({
+        $f = $script:IntraMarkDlg; $st = Get-IntraState
+        $p1 = ConvertFrom-UserNumber $f.P1.Text; $p2 = ConvertFrom-UserNumber $f.P2.Text
+        $raw = [PSCustomObject]@{ Symbol = $st.Active; Type = $f.Keys[[math]::Max(0, $f.Type.SelectedIndex)]; Name = $f.Name.Text; Price = $(if ([double]::IsNaN($p1)) { $null } else { $p1 }); Price2 = $(if ([double]::IsNaN($p2)) { $null } else { $p2 })
+            Ts1 = (ConvertTo-IntraTimeSec $f.T1.Text $f.Day $f.Gmt); Ts2 = (ConvertTo-IntraTimeSec $f.T2.Text $f.Day $f.Gmt); Text = $f.Note.Text; Alert = $f.Alert.Checked }
+        $new = ConvertTo-IntraMark $raw
+        if ($null -eq $new) { $f.Err.Text = (Get-IntraText "Eingaben unvollständig: Kurs (bei Zone/Trend auch Kurs 2, bei Trend zwei Zeiten) nötig." "Incomplete: price (zone/trend also need price 2, trend two times)."); return }
+        $st.Marks = @(Get-IntraMarkList (@($st.Marks) + $new))
+        Save-IntraState
+        $f.Dlg.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    })
+    [void]$dlg.ShowDialog($script:Intra.Form)
+    $dlg.Dispose()
+    Update-IntraViews
+}
+
+function Show-IntraAlertSettings {
+    $s = Get-IntraState
+    $dlg = New-DialogForm -Title "Alarme" -W (S 440) -H (S 230) -Key "IntraAlerts"
+    [void](New-V8Label $dlg (Tr "Relatives Volumen ab (0 = aus)") (S 12) (S 16) (S 230)); $tbRv = New-V8Text $dlg ("{0:0.#}" -f $s.RelVolThreshold) (S 250) (S 14) (S 100)
+    $cbNear = New-Object System.Windows.Forms.CheckBox
+    $cbNear.SetBounds((S 12), (S 56), (S 410), (S 24)); $cbNear.Text = (Tr "Warnen, wenn das Tagesverlustlimit zu 80 % erreicht ist"); $cbNear.Checked = $s.LossNear; $cbNear.ForeColor = $script:Pal.Text
+    $dlg.Controls.Add($cbNear)
+    [void](New-V8Label $dlg (Tr "VWAP und Eröffnungsspanne stellst du in der Tabelle mit dem Haken Alarm ein.") (S 12) (S 92) (S 410) (S 40) -Muted)
+    $ok = New-V8Button $dlg (Tr "Speichern") (S 322) (S 150) (S 100); $ok.DialogResult = [System.Windows.Forms.DialogResult]::OK; $dlg.AcceptButton = $ok
+    if ($dlg.ShowDialog($script:Intra.Form) -eq [System.Windows.Forms.DialogResult]::OK) {
+        $rv = ConvertFrom-UserNumber $tbRv.Text
+        if (-not [double]::IsNaN($rv) -and $rv -ge 0 -and $rv -le 100) { $s.RelVolThreshold = $rv }
+        $s.LossNear = $cbNear.Checked
+        Save-IntraState
+        Update-IntraViews
+    }
+    $dlg.Dispose()
+}
+
+# ---- v19.0: archive of intraday bars and replay of past days -----------------------------
+function Get-IntraArchivePath {
+    param([string]$Symbol)
+    return (Get-IntraPath ("archive-" + ($Symbol.ToUpperInvariant() -replace '[^A-Z0-9\.\-]', '_') + ".json"))
+}
+
+function Get-IntraArchive {
+    # saved days of one symbol: @{ Days = hashtable; GmtOffset; Currency }
+    param([string]$Symbol)
+    $raw = Load-JsonState -Path (Get-IntraArchivePath $Symbol) -DefaultValue $null
+    $gmt = 0; $cur = ""
+    if ($null -ne $raw) { if ($null -ne $raw.GmtOffset) { $gmt = [int]$raw.GmtOffset }; if ($null -ne $raw.Currency) { $cur = [string]$raw.Currency } }
+    return @{ Days = (ConvertFrom-IntraArchiveRaw $raw); GmtOffset = $gmt; Currency = $cur }
+}
+
+function Save-IntraArchive {
+    # every history fetch adds its days; days older than 90 days are dropped
+    param([string]$Symbol, $Chart)
+    try {
+        if ($null -eq $Chart -or @($Chart.Bars).Count -eq 0) { return }
+        $a = Get-IntraArchive $Symbol
+        $days = Merge-IntraArchiveDays -Days $a.Days -Bars @($Chart.Bars) -KeepDays 90
+        Save-JsonState -Path (Get-IntraArchivePath $Symbol) -Data (ConvertTo-IntraArchiveRaw -Symbol $Symbol -Days $days -GmtOffset ([int]$Chart.GmtOffset) -Currency ([string]$Chart.Currency))
+    } catch { Write-WidgetLog "Intraday archive ${Symbol}: $($_.Exception.Message)" "WARN" }
+}
+
+function Get-IntraReplayTrades {
+    $raw = Load-JsonState -Path (Get-IntraPath "intraday-replay.json") -DefaultValue $null
+    if ($null -eq $raw -or $null -eq $raw.Trades) { return @() }
+    return @($raw.Trades | Where-Object { $null -ne $_ -and $_.Symbol })
+}
+
+function Save-IntraReplayTrades {
+    param([array]$Trades)
+    Save-JsonState -Path (Get-IntraPath "intraday-replay.json") -Data ([PSCustomObject]@{ Trades = @($Trades) })
+}
+
+function Update-IntraReplayView {
+    $r = $script:IntraReplay
+    if ($null -eq $r) { return }
+    $s = Get-IntraState
+    $n = [int]$r.Upto
+    $chart = Get-IntraReplayChart -Base $r.Base -Bars $r.Bars -Upto $n -GmtOffset $r.Gmt -Currency $r.Currency
+    $last = if ($chart.Bars.Count -gt 0) { $chart.Bars[$chart.Bars.Count - 1] } else { $null }
+    $nowSec = if ($null -ne $last) { [long]($last.Ts / 1000) + 300 } else { 0L }
+    $levels = Get-IntradayLevels -Chart $chart -Daily $r.Daily -OpeningMinutes $s.OpeningMinutes -NowSec $nowSec
+    $scan = Get-IntradayScan -Chart $chart -Levels $levels -History $r.History
+    $overlay = @()
+    if ($null -ne $r.Open) { $overlay += @{ Price = [double]$r.Open.EntryPrice; Label = ("{0} {1:N2}" -f $r.Open.Direction, $r.Open.EntryPrice) } }
+    $r.Slot = @{ Chart = $chart; Daily = $r.Daily; History = $r.History; Levels = $levels; Scan = $scan; Overlay = $overlay }
+    $r.Panel.Invalidate()
+    $tod = if ($null -ne $last) { [int]$last.Tod } else { 0 }
+    $txt = "{0}  {1:00}:{2:00}  ({3}/{4})" -f (Format-IsoDateDe $r.Date), [int][math]::Floor($tod / 3600), [int][math]::Floor(($tod % 3600) / 60), $n, @($r.Bars).Count
+    if ($null -ne $last) { $txt += "   " + ((Get-IntraText "Kurs {0:N2}" "Price {0:N2}") -f $last.Close) }
+    if ($null -ne $r.Open -and $null -ne $last) { $res = Get-ReplayTradeResult -Direction $r.Open.Direction -Entry ([double]$r.Open.EntryPrice) -Exit ([double]$last.Close); $txt += "   " + ((Get-IntraText "Offen: {0} ab {1:N2}, jetzt {2:+0.00;-0.00;0.00} ({3:+0.00;-0.00;0.00} %)" "Open: {0} from {1:N2}, now {2:+0.00;-0.00;0.00} ({3:+0.00;-0.00;0.00} %)") -f $r.Open.Direction, $r.Open.EntryPrice, $res.Points, $res.Percent) }
+    $r.Status.Text = $txt
+    $st = Get-ReplayStats -Trades @(Get-IntraReplayTrades)
+    $r.Stats.Text = ((Get-IntraText "Replay-Trades (getrennt von Übung und echt): {0}   Trefferquote: {1}   Punkte: {2:+0.00;-0.00;0.00}   Ø {3}" "Replay trades (apart from practice and real): {0}   Win rate: {1}   Points: {2:+0.00;-0.00;0.00}   Avg {3}") -f $st.Count, (Format-IntraNumber $st.WinRate "0" " %"), $st.Points, (Format-IntraNumber $st.AvgPercent "+0.00;-0.00;0.00" " %"))
+}
+
+function Set-IntraReplayDay {
+    $r = $script:IntraReplay
+    if ($null -eq $r) { return }
+    $sym = [string]$r.SymCombo.SelectedItem; $day = [string]$r.DayCombo.SelectedItem
+    if (-not $sym -or -not $day) { return }
+    $r.Timer.Stop(); $r.Play.Text = (Tr "Start")
+    $a = Get-IntraArchive $sym
+    $slot = Get-IntraSlot $sym
+    $bars = @(Get-IntraArchiveBars -Days $a.Days -Date $day)
+    $r.Symbol = $sym; $r.Date = $day; $r.Bars = $bars; $r.Gmt = [int]$a.GmtOffset; $r.Currency = [string]$a.Currency
+    $r.Base = $slot.History
+    # earlier days only: daily bars before the day, and the archived 5-minute bars of earlier days for the volume comparison
+    $r.Daily = $slot.Daily
+    $earlier = New-Object System.Collections.Generic.List[object]
+    foreach ($d in @($a.Days.Keys | Sort-Object)) { if ([string]::CompareOrdinal($d, $day) -lt 0) { foreach ($b in (Get-IntraArchiveBars -Days $a.Days -Date $d)) { $earlier.Add($b) } } }
+    $r.History = [PSCustomObject]@{ Bars = $earlier.ToArray() }
+    $r.Open = $null
+    $firstReg = 0; for ($i = 0; $i -lt $bars.Count; $i++) { if ($bars[$i].Sess -eq "R") { $firstReg = $i; break } }
+    $r.Upto = [math]::Min($bars.Count, $firstReg + 1)
+    Update-IntraReplayView
+}
+
+function Show-IntraReplayWindow {
+    $s = Get-IntraState
+    $archived = @($s.Symbols | Where-Object { @((Get-IntraArchive $_).Days.Keys).Count -gt 0 })
+    if ($archived.Count -eq 0) {
+        [void][System.Windows.Forms.MessageBox]::Show((Get-IntraText "Noch kein Archiv: Es füllt sich, sobald das Widget die Verlaufsdaten deiner Scanner-Werte geladen hat (ca. 1 Minute nach dem Öffnen des Intraday-Fensters). Danach wächst es mit jedem Abruf bis auf 90 Tage." "No archive yet: it fills once the widget has loaded the history of your scanner symbols (about a minute after opening the Intraday window). Then it grows with every fetch up to 90 days."), "Replay")
+        return
+    }
+    $dlg = New-DialogForm -Title "Replay" -W (S 1000) -H (S 700) -Key "IntraReplay"
+    $dlg.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::Sizable
+    $script:IntraReplay = @{ Dlg = $dlg; Slot = $null; Open = $null; Bars = @(); Upto = 0 }
+    $r = $script:IntraReplay
+    $x = S 12
+    $r.SymCombo = New-V8Combo $dlg $archived $(if ($archived -contains $s.Active) { $s.Active } else { $archived[0] }) $x (S 10) (S 110); $x += S 118
+    $r.DayCombo = New-V8Combo $dlg @() "" $x (S 10) (S 130); $x += S 138
+    $r.Play = New-V8Button $dlg (Tr "Start") $x (S 8) (S 90); $x += S 96
+    $bStep = New-V8Button $dlg (Tr "Schritt") $x (S 8) (S 90); $x += S 96
+    $bBack = New-V8Button $dlg (Tr "Anfang") $x (S 8) (S 90); $x += S 96
+    $r.Speed = New-V8Combo $dlg @("1 / s", "2 / s", "5 / s", "10 / s") "2 / s" $x (S 10) (S 80); $x += S 92
+    $bLong = New-V8Button $dlg (Tr "Long") $x (S 8) (S 80); $x += S 86
+    $bShort = New-V8Button $dlg (Tr "Short") $x (S 8) (S 80); $x += S 86
+    $bClose = New-V8Button $dlg (Tr "Schließen") $x (S 8) (S 90)
+    $r.Status = New-V8Label $dlg "" (S 12) (S 44) (S 970) -Muted
+    $r.Stats = New-V8Label $dlg "" (S 12) (S 640) (S 970) -Muted
+    $r.Status.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Left, Right"; $r.Stats.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left, Right"
+    $pn = New-Object System.Windows.Forms.Panel
+    $pn.SetBounds((S 12), (S 68), (S 970), (S 566)); $pn.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left, Right"
+    Enable-DoubleBuffering -Control $pn
+    $pn.Add_Paint({ param($sender, $e) try { Write-IntraChart -G $e.Graphics -W $sender.ClientSize.Width -H $sender.ClientSize.Height -Slot $script:IntraReplay.Slot } catch { Write-WidgetLog "Replay chart: $($_.Exception.Message)" "WARN" } })
+    $pn.Add_Resize({ param($sender, $e) $sender.Invalidate() })
+    $dlg.Controls.Add($pn); $r.Panel = $pn
+    $r.Timer = New-Object System.Windows.Forms.Timer; $r.Timer.Interval = 500
+    $fillDays = {
+        $q = $script:IntraReplay; $a = Get-IntraArchive ([string]$q.SymCombo.SelectedItem)
+        $q.DayCombo.Items.Clear()
+        foreach ($d in @($a.Days.Keys | Sort-Object -Descending)) { if (@($a.Days[$d] | Where-Object { $_[7] -eq "R" }).Count -ge 10) { [void]$q.DayCombo.Items.Add($d) } }
+        if ($q.DayCombo.Items.Count -gt 0) { $q.DayCombo.SelectedIndex = 0 }
+    }
+    $script:IntraReplayFillDays = $fillDays
+    $r.SymCombo.Add_SelectedIndexChanged({ & $script:IntraReplayFillDays })
+    $r.DayCombo.Add_SelectedIndexChanged({ Set-IntraReplayDay })
+    $r.Timer.Add_Tick({
+        $q = $script:IntraReplay
+        if ($q.Upto -ge @($q.Bars).Count) { $q.Timer.Stop(); $q.Play.Text = (Tr "Start"); return }
+        $q.Upto++; Update-IntraReplayView
+    })
+    $r.Play.Add_Click({
+        $q = $script:IntraReplay
+        if ($q.Timer.Enabled) { $q.Timer.Stop(); $q.Play.Text = (Tr "Start"); return }
+        if ($q.Upto -ge @($q.Bars).Count) { return }
+        $q.Timer.Interval = [int](1000 / [double](([string]$q.Speed.SelectedItem) -replace ' .*$', '')); $q.Timer.Start(); $q.Play.Text = (Tr "Pause")
+    })
+    $r.Speed.Add_SelectedIndexChanged({ $q = $script:IntraReplay; $q.Timer.Interval = [int](1000 / [double](([string]$q.Speed.SelectedItem) -replace ' .*$', '')) })
+    $bStep.Add_Click({ $q = $script:IntraReplay; $q.Timer.Stop(); $q.Play.Text = (Tr "Start"); if ($q.Upto -lt @($q.Bars).Count) { $q.Upto++; Update-IntraReplayView } })
+    $bBack.Add_Click({ Set-IntraReplayDay })
+    $openTrade = { param([string]$Dir)
+        $q = $script:IntraReplay
+        if ($null -ne $q.Open -or $q.Upto -lt 1) { return }
+        $lastBar = $q.Bars[$q.Upto - 1]
+        $q.Open = [PSCustomObject]@{ Id = [Guid]::NewGuid().ToString("N"); Symbol = $q.Symbol; Date = $q.Date; Direction = $Dir; EntryTs = [long]$lastBar.Ts; EntryPrice = [double]$lastBar.Close; ExitTs = $null; ExitPrice = $null }
+        Update-IntraReplayView
+    }
+    $script:IntraReplayOpen = $openTrade
+    $bLong.Add_Click({ & $script:IntraReplayOpen "Long" })
+    $bShort.Add_Click({ & $script:IntraReplayOpen "Short" })
+    $bClose.Add_Click({
+        $q = $script:IntraReplay
+        if ($null -eq $q.Open -or $q.Upto -lt 1) { return }
+        $lastBar = $q.Bars[$q.Upto - 1]
+        $q.Open.ExitTs = [long]$lastBar.Ts; $q.Open.ExitPrice = [double]$lastBar.Close
+        Save-IntraReplayTrades -Trades (@(Get-IntraReplayTrades) + $q.Open)
+        $q.Open = $null
+        Update-IntraReplayView
+    })
+    $dlg.Add_FormClosed({ try { $script:IntraReplay.Timer.Stop(); $script:IntraReplay.Timer.Dispose() } catch { }; $script:IntraReplay = $null })
+    & $fillDays
+    [void]$dlg.ShowDialog($script:Intra.Form)
+    $dlg.Dispose()
+}

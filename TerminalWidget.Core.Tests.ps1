@@ -4535,3 +4535,150 @@ Describe "Intraday: journal CSV import (18.0)" {
         (ConvertFrom-JournalCsv -Text "").Error | Should -Be "empty"
     }
 }
+
+Describe "Intraday: own marks and extra alerts (19.0)" {
+    It "keeps valid marks and drops unusable ones" {
+        $m = @(Get-IntraMarkList @(
+            [PSCustomObject]@{ Symbol = "nvda"; Type = "Line"; Price = "123,5"; Name = "R"; Alert = $true; Id = "a1" },
+            [PSCustomObject]@{ Symbol = "nvda"; Type = "Zone"; Price = 130; Price2 = 125; Alert = $true; Id = "z1" },
+            [PSCustomObject]@{ Symbol = "nvda"; Type = "Trend"; Price = 100; Price2 = 110; Ts1 = 1000; Ts2 = 2000; Alert = $true; Id = "t1" },
+            [PSCustomObject]@{ Symbol = "nvda"; Type = "Note"; Price = 99; Text = "x"; Alert = $true; Id = "n1" },
+            [PSCustomObject]@{ Symbol = ""; Type = "Line"; Price = 1 },
+            [PSCustomObject]@{ Symbol = "x"; Type = "Trend"; Price = 1; Price2 = 2; Ts1 = 5; Ts2 = 5 },
+            [PSCustomObject]@{ Symbol = "x"; Type = "Line"; Price = 0 }))
+        $m.Count | Should -Be 4
+        $m[0].Price | Should -Be 123.5
+        $m[1].Price | Should -Be 125
+        $m[1].Price2 | Should -Be 130
+        $m[3].Alert | Should -BeFalse
+    }
+    It "computes a trend line price by straight extension" {
+        $m = ConvertTo-IntraMark ([PSCustomObject]@{ Symbol = "A"; Type = "Trend"; Price = 100; Price2 = 110; Ts1 = 1000; Ts2 = 2000 })
+        Get-IntraMarkPrice -Mark $m -AtSec 3000 | Should -Be 120
+        Get-IntraMarkPrice -Mark $m -AtSec 500 | Should -Be 95
+    }
+    It "alerts once per mark edge and day" {
+        $m = @(Get-IntraMarkList @([PSCustomObject]@{ Symbol = "NVDA"; Type = "Zone"; Price = 125; Price2 = 130; Alert = $true; Id = "z1" }))
+        $f = @{}
+        $h = @(Get-IntraMarkCrossAlerts -Marks $m -Symbol "NVDA" -SessionDate "2026-12-01" -PrevPrice 120 -Price 126 -NowSec 3000 -Fired $f)
+        $h.Count | Should -Be 1
+        $h[0].Key | Should -Be "M:z1:Lo"
+        @(Get-IntraMarkCrossAlerts -Marks $m -Symbol "NVDA" -SessionDate "2026-12-01" -PrevPrice 120 -Price 126 -NowSec 3000 -Fired $f).Count | Should -Be 0
+    }
+    It "does not alert for marks without the alarm flag or for notes" {
+        $m = @(Get-IntraMarkList @([PSCustomObject]@{ Symbol = "A"; Type = "Line"; Price = 10; Alert = $false; Id = "l1" }, [PSCustomObject]@{ Symbol = "A"; Type = "Note"; Price = 10; Alert = $true; Id = "n1" }))
+        @(Get-IntraMarkCrossAlerts -Marks $m -Symbol "A" -SessionDate "2026-12-01" -PrevPrice 9 -Price 11 -NowSec 1 -Fired @{}).Count | Should -Be 0
+    }
+    It "alerts for relative volume once a day" {
+        $f = @{}
+        (Get-RelVolAlert -Symbol "A" -SessionDate "2026-12-01" -RelVol 2.5 -Threshold 2.0 -Fired $f).Key | Should -Be "RVOL"
+        Get-RelVolAlert -Symbol "A" -SessionDate "2026-12-01" -RelVol 3.0 -Threshold 2.0 -Fired $f | Should -BeNullOrEmpty
+        Get-RelVolAlert -Symbol "B" -SessionDate "2026-12-01" -RelVol 1.5 -Threshold 2.0 -Fired @{} | Should -BeNullOrEmpty
+        Get-RelVolAlert -Symbol "B" -SessionDate "2026-12-01" -RelVol 9 -Threshold 0 -Fired @{} | Should -BeNullOrEmpty
+    }
+    It "tells when the daily loss limit is near or reached" {
+        Get-DailyLossState -DayResult -80 -Limit 100 | Should -Be "Near"
+        Get-DailyLossState -DayResult -100 -Limit 100 | Should -Be "Reached"
+        Get-DailyLossState -DayResult -10 -Limit 100 | Should -Be ""
+        Get-DailyLossState -DayResult -50 -Limit 0 | Should -Be ""
+    }
+    It "converts an exchange time on a day to unix seconds" {
+        ConvertTo-IntraTimeSec -Hm "09:30" -Date "2026-12-01" -GmtOffset -18000 | Should -Be 1796135400
+        ConvertTo-IntraTimeSec -Hm "25:00" -Date "2026-12-01" | Should -Be 0
+        ConvertTo-IntraTimeSec -Hm "abc" -Date "2026-12-01" | Should -Be 0
+    }
+}
+
+Describe "Intraday: review (19.0)" {
+    BeforeAll {
+        function New-RvEntry { param($Id, $Date, $Time, $Result, $Stop, $Risk, $Entry, $Target, $ExitDate = "", $ExitTime = "")
+            ConvertTo-JournalEntry ([PSCustomObject]@{ Id = $Id; Date = $Date; Time = $Time; ExitDate = $ExitDate; ExitTime = $ExitTime; Symbol = "A"; Practice = $false; Result = $Result; Stop = $Stop; RiskAmount = $Risk; Entry = $Entry; Target = $Target; AccountCurrency = "EUR"; Instrument = "CFD"; Direction = "Long" }) }
+        $script:rv = @(
+            (New-RvEntry 1 "2026-11-30" "10:00" -100 9 100 10 11.5 "2026-11-30" "10:30"),
+            (New-RvEntry 2 "2026-11-30" "11:00" -30 $null $null 10 12 "2026-11-30" "11:20"),
+            (New-RvEntry 3 "2026-11-30" "11:30" 50 9 50 10 13 "2026-11-30" "11:50"))
+    }
+    It "finds rule breaks" {
+        $b = @(Get-JournalRuleBreaks -Entries $script:rv -Practice $false -MinRewardRisk 2 -DailyLossLimit 100)
+        $b.Count | Should -Be 3
+        ($b | Where-Object Id -eq "1").Breaks | Should -Be @("LowRR")
+        ($b | Where-Object Id -eq "2").Breaks | Should -Contain "NoStop"
+        ($b | Where-Object Id -eq "2").Breaks | Should -Contain "AfterLimit"
+        ($b | Where-Object Id -eq "3").Breaks | Should -Be @("AfterLimit")
+    }
+    It "reports no breaks without limits and with complete trades" {
+        @(Get-JournalRuleBreaks -Entries @($script:rv[2]) -Practice $false -MinRewardRisk 2 -DailyLossLimit 0).Count | Should -Be 0
+    }
+    It "sums the week Monday to Sunday" {
+        $w = Get-JournalWeek -Entries $script:rv -Date "2026-12-02" -Practice $false
+        $w.From | Should -Be "2026-11-30"
+        $w.To | Should -Be "2026-12-06"
+        $w.Group.Count | Should -Be 3
+        $w.Group.Total | Should -Be -80
+        $w.Best.Id | Should -Be "3"
+        $w.Worst.Id | Should -Be "1"
+        $w.Days[0].Result | Should -Be -80
+    }
+    It "splits by instrument, direction and weekday" {
+        $sp = Get-JournalSplits -Entries $script:rv -Practice $false
+        $sp.ByInstrument[0].Name | Should -Be "CFD"
+        $sp.ByInstrument[0].Count | Should -Be 3
+        $sp.ByWeekday[0].Name | Should -Be "0"
+    }
+}
+
+Describe "Intraday: archive and replay (19.0)" {
+    BeforeAll {
+        function New-ArBar { param($Date, $Tod, $O, $H, $L, $C, $Sess = "R")
+            [PSCustomObject]@{ Ts = [long](1796000000 + $Tod) * 1000; Date = $Date; Tod = $Tod; Sess = $Sess; Ext = ($Sess -ne "R"); Open = $O; High = $H; Low = $L; Close = $C; Volume = 100.0 } }
+        $script:ar = @((New-ArBar "2026-12-01" 34200 10 11 9.5 10.5), (New-ArBar "2026-12-01" 34500 10.5 12 10 11.5), (New-ArBar "2026-12-01" 34800 11.5 11.6 8 9), (New-ArBar "2026-12-01" 35100 9 30 9 29))
+    }
+    It "stores days and keeps the longer version of a day" {
+        $d = Merge-IntraArchiveDays -Days $null -Bars $script:ar -KeepDays 90
+        @($d["2026-12-01"]).Count | Should -Be 4
+        $d2 = Merge-IntraArchiveDays -Days $d -Bars @($script:ar[0]) -KeepDays 90
+        @($d2["2026-12-01"]).Count | Should -Be 4
+    }
+    It "drops days older than the keep time" {
+        $d = Merge-IntraArchiveDays -Days $null -Bars $script:ar -KeepDays 90
+        $d2 = Merge-IntraArchiveDays -Days $d -Bars @(New-ArBar "2026-08-01" 34200 1 1 1 1) -KeepDays 90
+        $d2.ContainsKey("2026-08-01") | Should -BeFalse
+        $d2.ContainsKey("2026-12-01") | Should -BeTrue
+    }
+    It "survives a JSON round trip" {
+        $d = Merge-IntraArchiveDays -Days $null -Bars $script:ar -KeepDays 90
+        $json = ConvertTo-Json -InputObject (ConvertTo-IntraArchiveRaw -Symbol "A" -Days $d -GmtOffset 3600 -Currency "USD") -Depth 8
+        $back = ConvertFrom-IntraArchiveRaw ($json | ConvertFrom-Json)
+        $bars = @(Get-IntraArchiveBars -Days $back -Date "2026-12-01")
+        $bars.Count | Should -Be 4
+        $bars[0].Close | Should -Be 10.5
+        $bars[3].Sess | Should -Be "R"
+    }
+    It "replay shows no later bars in chart, levels or price" {
+        $d = Merge-IntraArchiveDays -Days $null -Bars $script:ar -KeepDays 90
+        $bars = @(Get-IntraArchiveBars -Days $d -Date "2026-12-01")
+        $c2 = Get-IntraReplayChart -Base $null -Bars $bars -Upto 2
+        @($c2.Bars).Count | Should -Be 2
+        $c2.Price | Should -Be 11.5
+        $l2 = Get-IntradayLevels -Chart $c2 -Daily $null -OpeningMinutes 5 -NowSec 0
+        $l2.Values.DayHigh | Should -Be 12
+        $l2.Values.DayLow | Should -Be 9.5
+        $lf = Get-IntradayLevels -Chart (Get-IntraReplayChart -Base $null -Bars $bars -Upto 4) -Daily $null -OpeningMinutes 5 -NowSec 0
+        $lf.Values.DayHigh | Should -Be 30
+        # changing a later bar must not change the earlier view
+        $bars2 = @($bars[0], $bars[1], $bars[2], [PSCustomObject]@{ Ts = $bars[3].Ts; Date = $bars[3].Date; Tod = $bars[3].Tod; Sess = "R"; Ext = $false; Open = 9; High = 999; Low = 1; Close = 500; Volume = 1.0 })
+        $l2b = Get-IntradayLevels -Chart (Get-IntraReplayChart -Base $null -Bars $bars2 -Upto 2) -Daily $null -OpeningMinutes 5 -NowSec 0
+        $l2b.Values.DayHigh | Should -Be $l2.Values.DayHigh
+        $l2b.Values.DayLow | Should -Be $l2.Values.DayLow
+    }
+    It "counts replay trades apart and handles long and short" {
+        $st = Get-ReplayStats -Trades @(
+            [PSCustomObject]@{ Direction = "Long"; EntryPrice = 10; ExitPrice = 11 },
+            [PSCustomObject]@{ Direction = "Short"; EntryPrice = 10; ExitPrice = 11 },
+            [PSCustomObject]@{ Direction = "Long"; EntryPrice = 10; ExitPrice = $null })
+        $st.Count | Should -Be 2
+        $st.Wins | Should -Be 1
+        $st.Points | Should -Be 0
+        (Get-ReplayTradeResult -Direction "Short" -Entry 10 -Exit 9).Points | Should -Be 1
+    }
+}

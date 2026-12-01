@@ -67,6 +67,31 @@ jobs:
           $cfg.TestResult.OutputPath = 'testResults-${{ matrix.shell }}.xml'
           Invoke-Pester -Configuration $cfg
 
+      - name: Short screenshot run (a few minutes; the long click test stays off)
+        # v19.0: only the main pictures (main window styles, ticker analysis, dashboard, intraday window).
+        # Without pictures the CI cannot see layout errors. Never fails the build: it only produces pictures.
+        if: always() && matrix.shell == 'powershell'
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP ('tw_short_' + [Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          $shots = Join-Path (Get-Location) 'shots'
+          New-Item -ItemType Directory -Path $shots -Force | Out-Null
+          $utf8 = New-Object System.Text.UTF8Encoding($false)
+          [IO.File]::WriteAllText((Join-Path $dir 'config.json'), '{"FirstRunDone": true, "Layout": "Standard", "Watchlist": ["NVDA", "MSFT", "SAP.DE"], "ActiveTicker": "NVDA"}', $utf8)
+          [IO.File]::WriteAllText((Join-Path $dir 'portfolio.json'), '{"NVDA": {"Ticker": "NVDA", "Shares": 10, "AvgPrice": 100, "Currency": "USD", "BuyAmount": 0, "TargetAvg": 0}, "MSFT": {"Ticker": "MSFT", "Shares": 5, "AvgPrice": 300, "Currency": "USD", "BuyAmount": 0, "TargetAvg": 0}}', $utf8)
+          $report = Join-Path $dir 'smoke-report.json'
+          $env:TW_SMOKE_TEST = $report; $env:TW_SMOKE_DIR = $dir; $env:TW_SMOKE_SHOTS = $shots; $env:TW_SMOKE_SHORT = '1'
+          $exe = (Get-Process -Id $PID).Path
+          $p = Start-Process -FilePath $exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path (Get-Location) 'TerminalWidget.ps1')) -PassThru
+          if (-not $p.WaitForExit(480000)) { try { $p.Kill() } catch { }; Write-Host 'short run: timeout' }
+          if (Test-Path $report) {
+            $rep = Get-Content $report -Raw | ConvertFrom-Json
+            foreach ($st in @($rep.Steps)) { Write-Host ('{0,-28} {1,-5} {2,6} ms {3}' -f $st.Name, $(if ($st.Ok) { 'ok' } else { 'FAIL' }), $st.Ms, $st.Error) }
+            foreach ($f in @($rep.Failures)) { Write-Host "::warning::short run: $f" }
+          } else { Write-Host '::warning::short run: no report written' }
+
       - name: Screenshot report and contact sheet
         if: always()
         continue-on-error: true

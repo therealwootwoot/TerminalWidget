@@ -624,6 +624,7 @@ function New-IntraJournalPage {
     $edit = New-V8Button $Page (Tr "Bearbeiten / schließen ...") (S 316) 0 (S 190); $edit.Add_Click({ Edit-IntraSelectedEntry })
     $del = New-V8Button $Page (Tr "Löschen") (S 512) 0 (S 100); $del.Add_Click({ Remove-IntraSelectedEntry })
     $imp = New-V8Button $Page (Get-IntraText "CSV importieren ..." "Import CSV ...") (S 618) 0 (S 160); $imp.Add_Click({ Show-IntraImportDialog })
+    $rev = New-V8Button $Page (Tr "Auswertung ...") (S 784) 0 (S 140); $rev.Add_Click({ Show-IntraReviewDialog })
     $topH = [int](($H - (S 62)) * 0.5)
     $g = New-V8Grid $Page 0 (S 34) $W $topH
     $g.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Left, Right"
@@ -708,3 +709,59 @@ foreach ($pair in @(
     @('Ich handle nach Plan, nicht um Verluste zurückzuholen.', 'I trade my plan, not to win back losses.'),
     @('Neuer Eintrag ...', 'New entry ...'), @('Bearbeiten / schließen ...', 'Edit / close ...'), @('Art', 'Type'), @('Ausstieg', 'Exit'), @('Stunde', 'Hour'), @('Trefferquote', 'Win rate'), @('Begriff', 'Term'), @('Erklärung', 'Explanation'), @('Checkliste (ein Punkt je Zeile):', 'Checklist (one item per line):'), @('Checkliste speichern', 'Save checklist')
 )) { if (-not $script:EnText.ContainsKey($pair[0])) { $script:EnText[$pair[0]] = $pair[1] } }
+
+# ---- v19.0: review window (rule breaks, week, more splits) ---------------------------------
+function Get-IntraReviewText {
+    param([string]$Date = "")
+    $s = Get-IntraState
+    $practice = if ($null -ne $script:Intra -and $null -ne $script:Intra.Journal) { ((Get-IntraComboKey $script:Intra.Journal.Mode) -eq "P") } else { [bool]$s.Practice }
+    $acc = $s.AccountCurrency
+    if (-not $Date) { $Date = (Get-Date).ToString("yyyy-MM-dd") }
+    $all = @(Get-IntraJournal)
+    $mode = if ($practice) { Get-IntraText "Übung" "practice" } else { Get-IntraText "echt" "real" }
+    $t = New-Object System.Collections.Generic.List[string]
+    $w = Get-JournalWeek -Entries $all -Date $Date -Practice $practice -AccountCurrency $acc
+    $t.Add(("{0} ({1})  {2} - {3}" -f (Get-IntraText "WOCHENRÜCKBLICK" "WEEK REVIEW"), $mode, (Format-IsoDateDe $w.From), (Format-IsoDateDe $w.To)))
+    $g = $w.Group
+    if ($g.Count -eq 0) { $t.Add((Get-IntraText "Keine abgeschlossenen Trades in dieser Woche." "No closed trades this week.")) }
+    else {
+        $t.Add(((Get-IntraText "Trades: {0}   Trefferquote: {1}   Ergebnis: {2:N2} {3}   Ø R: {4}" "Trades: {0}   Win rate: {1}   Result: {2:N2} {3}   Avg R: {4}") -f $g.Count, (Format-IntraNumber $g.WinRate "0" " %"), $g.Total, $acc, (Format-IntraNumber $g.AvgR "+0.00;-0.00;0.00")))
+        $names = @(Get-IntraText "Mo" "Mon"; Get-IntraText "Di" "Tue"; Get-IntraText "Mi" "Wed"; Get-IntraText "Do" "Thu"; Get-IntraText "Fr" "Fri"; Get-IntraText "Sa" "Sat"; Get-IntraText "So" "Sun")
+        $dl = @(); for ($i = 0; $i -lt 7; $i++) { if ($i -lt 5 -or [math]::Abs($w.Days[$i].Result) -gt 0) { $dl += ("{0} {1:+0.00;-0.00;0.00}" -f $names[$i], $w.Days[$i].Result) } }
+        $t.Add($dl -join "   ")
+        if ($null -ne $w.Best) { $t.Add(((Get-IntraText "Bester Trade: {0} {1:+0.00;-0.00;0.00}   Schlechtester: {2} {3:+0.00;-0.00;0.00}" "Best trade: {0} {1:+0.00;-0.00;0.00}   Worst: {2} {3:+0.00;-0.00;0.00}") -f $w.Best.Symbol, $w.Best.Result, $w.Worst.Symbol, $w.Worst.Result)) }
+    }
+    $t.Add("")
+    $t.Add((Get-IntraText "REGELVERSTÖSSE (alle abgeschlossenen Trades)" "RULE BREAKS (all closed trades)"))
+    $texts = @{ NoStop = (Get-IntraText "kein Stop" "no stop"); NoRisk = (Get-IntraText "kein Risikobetrag" "no risk amount"); LowRR = (Get-IntraText "Chance/Risiko unter dem Minimum" "reward/risk below the minimum"); AfterLimit = (Get-IntraText "nach erreichtem Tagesverlustlimit eröffnet" "opened after the daily loss limit was reached") }
+    $rb = @(Get-JournalRuleBreaks -Entries $all -Practice $practice -AccountCurrency $acc -MinRewardRisk $s.MinRewardRisk -DailyLossLimit $s.DailyLossLimit)
+    if ($rb.Count -eq 0) { $t.Add((Get-IntraText "Keine Verstöße." "No breaks.")) }
+    else {
+        $t.Add(((Get-IntraText "{0} Trade(s) mit Verstoß, Ergebnis dieser Trades {1:N2} {2}" "{0} trade(s) with a break, result of these trades {1:N2} {2}") -f $rb.Count, (($rb | Measure-Object -Property Result -Sum).Sum), $acc))
+        foreach ($r in ($rb | Select-Object -Last 30)) { $t.Add(("  {0} {1}  {2}  {3:+0.00;-0.00;0.00}  {4}" -f (Format-IsoDateDe $r.Date), $r.Time, $r.Symbol, $r.Result, (@($r.Breaks | ForEach-Object { $texts[$_] }) -join ", "))) }
+    }
+    $t.Add("")
+    $sp = Get-JournalSplits -Entries $all -Practice $practice -AccountCurrency $acc
+    $wdn = @(Get-IntraText "Montag" "Monday"; Get-IntraText "Dienstag" "Tuesday"; Get-IntraText "Mittwoch" "Wednesday"; Get-IntraText "Donnerstag" "Thursday"; Get-IntraText "Freitag" "Friday"; Get-IntraText "Samstag" "Saturday"; Get-IntraText "Sonntag" "Sunday")
+    $types = @{}; foreach ($ty in Get-IntraTypeItems) { $types[$ty[0]] = $ty[1] }
+    foreach ($blk in @(@((Get-IntraText "NACH INSTRUMENT" "BY INSTRUMENT"), $sp.ByInstrument, { param($n) if ($types.ContainsKey($n)) { $types[$n] } else { $n } }), @((Get-IntraText "NACH RICHTUNG" "BY DIRECTION"), $sp.ByDirection, { param($n) $n }), @((Get-IntraText "NACH WOCHENTAG DER ERÖFFNUNG" "BY WEEKDAY OF ENTRY"), $sp.ByWeekday, { param($n) if ($n -match '^[0-6]$') { $wdn[[int]$n] } else { $n } }))) {
+        $t.Add($blk[0])
+        if (@($blk[1]).Count -eq 0) { $t.Add("  -") }
+        foreach ($grp in @($blk[1])) { $t.Add(("  {0,-16} {1,3} Trades   {2,5}   {3,10:N2}   Ø R {4}" -f (& $blk[2] $grp.Name), $grp.Count, (Format-IntraNumber $grp.WinRate "0" " %"), $grp.Total, (Format-IntraNumber $grp.AvgR "+0.00;-0.00;0.00"))) }
+        $t.Add("")
+    }
+    return ($t -join "`r`n")
+}
+
+function Show-IntraReviewDialog {
+    $dlg = New-DialogForm -Title "Auswertung" -W (S 760) -H (S 640) -Key "IntraReview"
+    $tb = New-Object System.Windows.Forms.TextBox
+    $tb.Multiline = $true; $tb.ReadOnly = $true; $tb.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical; $tb.WordWrap = $false
+    $tb.SetBounds((S 12), (S 12), (S 730), (S 540)); $tb.Font = New-Object System.Drawing.Font("Consolas", 9.5)
+    $tb.BackColor = $script:Pal.Input; $tb.ForeColor = $script:Pal.Text; $tb.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $tb.Text = Get-IntraReviewText
+    $dlg.Controls.Add($tb)
+    $ok = New-V8Button $dlg (Tr "Schließen") (S 642) (S 566) (S 100); $ok.DialogResult = [System.Windows.Forms.DialogResult]::OK; $dlg.AcceptButton = $ok
+    [void]$dlg.ShowDialog($script:Intra.Form)
+    $dlg.Dispose()
+}
