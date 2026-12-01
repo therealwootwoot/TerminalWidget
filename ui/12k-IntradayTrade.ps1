@@ -71,7 +71,7 @@ function Update-IntraCalcFieldStates {
     $isOpt = ($type -eq "Option")
     $c.Labels.Entry.Text = if ($isOpt) { Get-IntraText "Prämie Einstieg" "Premium paid" } else { Tr "Einstieg" }
     $c.Labels.Stop.Text = if ($isOpt) { Get-IntraText "Prämie Stop" "Premium stop" } else { "Stop" }
-    $c.Labels.Target.Text = if ($isOpt) { Get-IntraText "Prämie Ziel" "Premium target" } else { Tr "Ziel" }
+    $c.Labels.Target.Text = if ($isOpt) { Get-IntraText "Prämie Ziel" "Premium target" } else { Get-IntraText "Ziel" "Target" }
 }
 
 function Set-IntraProfileItems {
@@ -229,10 +229,10 @@ function Show-IntraFeeDialog {
     $dlg = New-DialogForm -Title "Gebührenprofile" -W (S 1000) -H (S 440) -Key "IntraFees"
     [void](New-V8Label $dlg (Tr "Beträge in der Währung des Instruments, Sätze in Prozent; + Order / + Stück = Zusatzkosten. Bitte mit der Preisliste deines Brokers vergleichen.") (S 12) (S 10) (S 976) -Muted)
     $g = New-V8Grid $dlg (S 12) (S 34) (S 976) (S 350) -Editable
-    Add-V8Column $g "Name" "Profil" 270 -ReadOnly
+    Add-V8Column $g "Name" "Profil" 240 -ReadOnly
     $cols = @(@("PerUnit", "je Stück"), @("Percent", "% Wert"), @("Min", "Minimum"), @("MaxPercent", "Max. %"), @("Max", "Maximum"), @("ExtraPerOrder", "+ Order"), @("ExtraPerUnit", "+ Stück"), @("FxValuePct", "FX % Wert"), @("FxResultPct", "FX % G/V"))
     foreach ($col in $cols) { Add-V8Column $g $col[0] $col[1] 70 }
-    Add-V8Column $g "Checked" "Geprüft am" 80
+    Add-V8Column $g "Checked" "Geprüft am" 112
     $fill = {
         param($grid, $profiles)
         $grid.Rows.Clear()
@@ -358,7 +358,8 @@ function Show-IntraEntryDialog {
     )
     foreach ($d in $defs) {
         $x = S ($d[2] * 310); $y = S ($d[3] * 32)
-        [void](New-V8Label $body (Tr $d[1]) $x ($y + (S 4)) (S 160))
+        $caption = if ($d[0] -eq "Target") { Get-IntraText "Ziel" "Target" } else { Tr $d[1] }
+        [void](New-V8Label $body $caption $x ($y + (S 4)) (S 160))
         $value = & $txt $Entry.($d[0])
         if ($d[0] -eq "RiskAmount" -and -not ($Entry.RiskManual -or $IsNew)) { $value = "" }
         if (($d[0] -eq "Fees" -or $d[0] -eq "Result") -and -not $Entry.ResultManual) { $value = "" }
