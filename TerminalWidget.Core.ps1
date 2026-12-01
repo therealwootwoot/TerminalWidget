@@ -3176,7 +3176,8 @@ function Get-TerminalFunctions {
         "CASH"   = @{ Scope = "G";  Desc = "Cash-Konto des Depots (Einzahlung, Auszahlung, Kontostand)" }
         "SPAR"   = @{ Scope = "G";  Desc = "Sparpläne (monatliche Käufe automatisch buchen)" }
         "REBAL"  = @{ Scope = "G";  Desc = "Zielgewichte und Rebalancing-Vorschlag" }
-        "INTRA"  = @{ Scope = "G";  Desc = "Intraday-Lernfenster: Marken, Risikorechner, Scanner, Journal" }
+        "INTRA"  = @{ Scope = "G";  Desc = "Handel-Lernfenster (Tag, Woche, Monat): Marken, Risikorechner, Scanner, Journal, Replay" }
+        "HANDEL" = @{ Scope = "G";  Desc = "wie INTRA: das Handel-Lernfenster" }
         "RISK"   = @{ Scope = "G";  Desc = "Risiko: Drawdown, Volatilität, Sharpe, Beta, Korrelation" }
         "IBKR"   = @{ Scope = "G";  Desc = "IBKR-Import: Trades, Dividenden und Positionen per Flex-Bericht holen (nur lesen)" }
         "FXE"    = @{ Scope = "G";  Desc = "Währungseffekt: welcher Teil des Ergebnisses kommt vom Kurs, welcher vom Wechselkurs" }
@@ -8864,6 +8865,7 @@ function Get-WhatsNewItems {
         @("16.6", "Aufgeräumt", "Der zweite Stil 'Refined' ist entfernt, alles läuft im Stil Fresh.", ""),
         @("18.0", "Intraday (Lernen)", "Eigenes Fenster: Kursmarken, Risikorechner, Scanner mit Alarmen und Journal. Zum Lernen, ohne Orders und ohne Signale. Menü Extras oder Befehl INTRA.", "Intraday"),
         @("19.0", "Intraday ausgebaut", "Eigene Kursmarken (Linie, Zone, Trendlinie, Notiz) mit Alarm, Alarme für relatives Volumen und Verlustlimit, Auswertung (Wochenrückblick, Regelverstöße), Replay vergangener Tage mit Übungs-Trades.", "Intraday"),
+        @("20.1.1", "Handel (Lernen): Wochen- und Monatslinien, ATR-Stop, Vorlagen", "Das Intraday-Fenster heißt jetzt Handel (Lernen, auch per Befehl HANDEL). Neu: Wochenhoch/-tief, Monatshoch/-tief und Vormonatslinien als Linien und in der Tabelle (Alarm nur für Vorperioden); Etiketten überlappen nicht mehr, Ausreißer-Kerzen werden ausgeblendet; Werte aus Depot und Beobachtung per Rechtsklick auf die Symbolliste; Stop aus ATR(14) im Rechner; Setup-Vorlagen mit eigener Checkliste; Termine (Zahlen, Ex-Tag) und eigene Trendlinien in Woche und Monat; Replay auch als Wochenansicht.", "Intraday"),
         @("20.0", "Woche und Monat im Intraday-Chart", "Im Intraday-Fenster schaltet 'Tag / Woche / Monat' den Chart um: 5 Handelstage in 5-Minuten-Kerzen oder 22 Tageskerzen, mit Wochen- und Monatshoch/-tief und denen der Vorperiode. Eigene Linien, Zonen und Notizen gelten in jedem Zeitraum.", "Intraday")
     )
     $cur = $null; $old = $null
@@ -9120,6 +9122,9 @@ function Get-IntradayLevelDefs {
         @("PrevHigh", "Vortageshoch", "Previous day high", $true), @("PrevLow", "Vortagestief", "Previous day low", $true), @("PrevClose", "Vortagesschluss", "Previous close", $true),
         @("R2", "Pivot R2", "Pivot R2", $true), @("R1", "Pivot R1", "Pivot R1", $true), @("P", "Pivot P", "Pivot P", $true), @("S1", "Pivot S1", "Pivot S1", $true), @("S2", "Pivot S2", "Pivot S2", $true),
         @("WeekHigh", "Vorwochenhoch", "Previous week high", $true), @("WeekLow", "Vorwochentief", "Previous week low", $true),
+        @("CurWeekHigh", "Wochenhoch", "Week high", $false), @("CurWeekLow", "Wochentief", "Week low", $false),
+        @("MonthHigh", "Monatshoch", "Month high", $false), @("MonthLow", "Monatstief", "Month low", $false),
+        @("PrevMonthHigh", "Vormonatshoch", "Previous month high", $true), @("PrevMonthLow", "Vormonatstief", "Previous month low", $true),
         @("PreHigh", "Vorbörse Hoch", "Pre-market high", $true), @("PreLow", "Vorbörse Tief", "Pre-market low", $true),
         @("OrHigh", "Eröffnungsspanne Hoch", "Opening range high", $true), @("OrLow", "Eröffnungsspanne Tief", "Opening range low", $true),
         @("Vwap", "VWAP", "VWAP", $true),
@@ -9187,6 +9192,27 @@ function Get-IntradayLevels {
             if ([double]::IsNaN($wl) -or $Daily.Low[$i] -lt $wl) { $wl = [double]$Daily.Low[$i] }
         }
         $v.WeekHigh = $wh; $v.WeekLow = $wl
+        # 20.1.1: this week and this / the previous month from the daily bars; today's bars (not yet in the daily data) are added
+        $tdH = $v.DayHigh; $tdL = $v.DayLow
+        if ([double]::IsNaN($tdH) -and $today.Count -gt 0) { $tdH = [double]($today | Measure-Object -Property High -Maximum).Maximum; $tdL = [double]($today | Measure-Object -Property Low -Minimum).Minimum }
+        $range = {
+            param([string]$FromIso, [string]$ToIso, [bool]$WithToday)
+            $h = [double]::NaN; $l = [double]::NaN
+            for ($i = 0; $i -lt $dates.Count; $i++) {
+                if ([string]::CompareOrdinal($dates[$i], $FromIso) -lt 0 -or [string]::CompareOrdinal($dates[$i], $ToIso) -ge 0 -or $dates[$i] -eq $day) { continue }
+                if ([double]::IsNaN($h) -or $Daily.High[$i] -gt $h) { $h = [double]$Daily.High[$i] }
+                if ([double]::IsNaN($l) -or $Daily.Low[$i] -lt $l) { $l = [double]$Daily.Low[$i] }
+            }
+            if ($WithToday -and -not [double]::IsNaN($tdH)) { if ([double]::IsNaN($h) -or $tdH -gt $h) { $h = $tdH }; if ([double]::IsNaN($l) -or $tdL -lt $l) { $l = $tdL } }
+            return @($h, $l)
+        }
+        $cw = & $range $monday.ToString("yyyy-MM-dd") "9999-12-31" $true
+        $v.CurWeekHigh = [double]$cw[0]; $v.CurWeekLow = [double]$cw[1]
+        $m0 = New-Object DateTime ($dt.Year), ($dt.Month), 1
+        $cm = & $range $m0.ToString("yyyy-MM-dd") "9999-12-31" $true
+        $v.MonthHigh = [double]$cm[0]; $v.MonthLow = [double]$cm[1]
+        $pm = & $range $m0.AddMonths(-1).ToString("yyyy-MM-dd") $m0.ToString("yyyy-MM-dd") $false
+        $v.PrevMonthHigh = [double]$pm[0]; $v.PrevMonthLow = [double]$pm[1]
     }
     return $res
 }
@@ -10150,6 +10176,11 @@ function Get-IntraPeriodView {
         }
         $bars = @($all.Values | Sort-Object { [long]$_.Ts })
         if ($bars.Count -eq 0) { return $null }
+        # a single bar without volume whose range is far above the typical one is a bad tick: not drawn, not counted
+        $ranges = @($bars | ForEach-Object { [double]$_.High - [double]$_.Low } | Sort-Object)
+        $med = [double]$ranges[[int][math]::Floor($ranges.Count / 2)]
+        if ($med -gt 0) { $bars = @($bars | Where-Object { -not ([double]$_.Volume -le 0 -and ([double]$_.High - [double]$_.Low) -gt 6 * $med) }) }
+        if ($bars.Count -eq 0) { return $null }
         $dates = @($bars | ForEach-Object { [string]$_.Date } | Select-Object -Unique | Sort-Object | Select-Object -Last 5)
         $bars = @($bars | Where-Object { $dates -contains [string]$_.Date })
         $lvl += @(New-IntraPeriodLevel -Key "WeekHigh" -De "Wochenhoch" -En "Week high" -Value (([double]($bars | Measure-Object -Property High -Maximum).Maximum)))
@@ -10179,6 +10210,18 @@ function Get-IntraPeriodView {
             $rows.Add([PSCustomObject]@{ Ts = $ts; Date = $ds; Tod = 0; Sess = "R"; Ext = $false; Open = [double]$Daily.Open[$i]; High = [double]$Daily.High[$i]; Low = [double]$Daily.Low[$i]; Close = [double]$Daily.Close[$i]; Volume = [double]$Daily.Volume[$i] })
         }
         if ($rows.Count -eq 0) { return $null }
+        # today's daily bar is incomplete or missing: build it from the live 5-minute bars of the session day
+        $todayBars = if ($null -ne $Chart) { @($Chart.Bars | Where-Object { $_.Sess -eq "R" -and [string]$_.Date -eq $SessionDate }) } else { @() }
+        if ($todayBars.Count -gt 0) {
+            $t0 = [long]([DateTimeOffset]::new($sd, [TimeSpan]::Zero).ToUnixTimeSeconds()) * 1000
+            $tb = [PSCustomObject]@{ Ts = $t0; Date = $SessionDate; Tod = 0; Sess = "R"; Ext = $false; Open = [double]$todayBars[0].Open
+                High = [double]($todayBars | Measure-Object -Property High -Maximum).Maximum; Low = [double]($todayBars | Measure-Object -Property Low -Minimum).Minimum
+                Close = [double]$todayBars[$todayBars.Count - 1].Close; Volume = [double]($todayBars | Measure-Object -Property Volume -Sum).Sum }
+            $keep = @($rows | Where-Object { $_.Date -ne $SessionDate })
+            $rows = New-Object System.Collections.Generic.List[object]
+            foreach ($r0 in $keep) { $rows.Add($r0) }
+            $rows.Add($tb)
+        }
         $bars = @($rows | Select-Object -Last 22)
         $cur = @($rows | Where-Object { $_.Date.Substring(0, 7) -eq $sd.ToString("yyyy-MM") })
         $prevKey = $sd.AddMonths(-1).ToString("yyyy-MM")
@@ -10194,4 +10237,59 @@ function Get-IntraPeriodView {
         return [PSCustomObject]@{ View = "Month"; Bars = $bars; Levels = $lvl; Dates = @($bars | ForEach-Object { $_.Date }) }
     }
     return $null
+}
+
+# ------------------------------------------------------------------------------
+# v20.1.1: ATR (average daily range) for the stop distance, setup statistics
+# ------------------------------------------------------------------------------
+function Get-AtrFromDaily {
+    # simple average of the true range of the last Period completed days; days from BeforeDate on (today, incomplete) are left out
+    param($Daily, [int]$Period = 14, [string]$BeforeDate = "")
+    if ($null -eq $Daily -or @($Daily.Dates).Count -lt 2) { return [double]::NaN }
+    $tr = New-Object System.Collections.Generic.List[double]
+    for ($i = 1; $i -lt @($Daily.Dates).Count; $i++) {
+        if ($BeforeDate -and [string]::CompareOrdinal([string]$Daily.Dates[$i], $BeforeDate) -ge 0) { break }
+        $h = [double]$Daily.High[$i]; $l = [double]$Daily.Low[$i]; $pc = [double]$Daily.Close[$i - 1]
+        $tr.Add([math]::Max($h - $l, [math]::Max([math]::Abs($h - $pc), [math]::Abs($l - $pc))))
+    }
+    if ($tr.Count -eq 0) { return [double]::NaN }
+    $take = [math]::Min($Period, $tr.Count)
+    $sum = 0.0; for ($k = $tr.Count - $take; $k -lt $tr.Count; $k++) { $sum += $tr[$k] }
+    return $sum / $take
+}
+
+function Get-AtrStopPrice {
+    param([string]$Direction, [double]$Entry, [double]$Atr, [double]$Multiple)
+    if ([double]::IsNaN($Atr) -or $Atr -le 0 -or $Entry -le 0 -or $Multiple -le 0) { return [double]::NaN }
+    $d = $Atr * $Multiple
+    if ($Direction -eq "Short") { return $Entry + $d }
+    return [math]::Max(0.0, $Entry - $d)
+}
+
+function Get-IntraEventMarkers {
+    # earnings / ex-dividend / payment dates of one symbol that fall into [FromDate, ToDate] (yyyy-MM-dd); Events = the widget's event store
+    param($Events, [string]$Symbol, [string]$FromDate, [string]$ToDate)
+    $out = @()
+    if ($null -eq $Events -or -not $Symbol) { return $out }
+    $e = $Events[$Symbol.ToUpperInvariant()]
+    if ($null -eq $e) { return $out }
+    foreach ($pair in @(@("EarningsDate", "Zahlen", "Earnings"), @("ExDividendDate", "Ex-Tag", "Ex-div"), @("DividendDate", "Zahltag", "Pay date"))) {
+        $v = [string]$e.($pair[0])
+        if ($v.Length -lt 10) { continue }
+        $v = $v.Substring(0, 10)
+        if ([string]::CompareOrdinal($v, $FromDate) -lt 0 -or [string]::CompareOrdinal($v, $ToDate) -gt 0) { continue }
+        $out += [PSCustomObject]@{ Date = $v; De = $pair[1]; En = $pair[2] }
+    }
+    return $out
+}
+
+function Get-IntraSetupTemplates {
+    # setup name + extra checklist points that come on top of the general checklist
+    return @(
+        [PSCustomObject]@{ Key = "Breakout"; De = "Ausbruch"; En = "Breakout"; De2 = @("Ausbruch über eine klare Marke (Tageshoch, Eröffnungsspanne, Wochenhoch)", "Volumen höher als sonst um diese Uhrzeit", "Stop unter der durchbrochenen Marke"); En2 = @("Break above a clear level (day high, opening range, week high)", "Volume above normal for this time of day", "Stop below the broken level") },
+        [PSCustomObject]@{ Key = "Pullback"; De = "Rücksetzer"; En = "Pullback"; De2 = @("Trend vorher klar (höhere Hochs und Tiefs)", "Rücksetzer an VWAP, Pivot oder bekannte Marke", "Abnehmendes Volumen im Rücksetzer"); En2 = @("Clear trend before (higher highs and lows)", "Pullback to VWAP, pivot or a known level", "Volume fading in the pullback") },
+        [PSCustomObject]@{ Key = "GapGo"; De = "Gap und weiter"; En = "Gap and go"; De2 = @("Gap über 2 % mit Anlass (Nachricht, Zahlen)", "Kurs hält über der Eröffnungsspanne", "Relatives Volumen über 2"); En2 = @("Gap above 2 % with a reason (news, earnings)", "Price holds above the opening range", "Relative volume above 2") },
+        [PSCustomObject]@{ Key = "VwapReclaim"; De = "VWAP zurückerobert"; En = "VWAP reclaim"; De2 = @("Kurs war unter dem VWAP und schließt wieder darüber", "Stop unter dem letzten Tief", "Kein Termin in der nächsten Stunde"); En2 = @("Price was below VWAP and closes back above", "Stop below the last low", "No event in the next hour") },
+        [PSCustomObject]@{ Key = "Reversal"; De = "Umkehr"; En = "Reversal"; De2 = @("Starker Lauf in eine Richtung, dann Gegenkerze mit Volumen", "Marke aus Woche oder Monat in der Nähe", "Kleiner Stop, Ziel mindestens das Doppelte"); En2 = @("Strong run in one direction, then a counter bar with volume", "Week or month level nearby", "Small stop, target at least twice that") }
+    )
 }

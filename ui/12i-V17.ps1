@@ -283,6 +283,8 @@ foreach ($pair in @(
     @("Es gibt schon eine ähnliche Buchung: {0} {1} {2:N4} Stück am {3}.`r`n`r`nTrotzdem buchen?", "There is already a similar booking: {0} {1} {2:N4} shares on {3}.`r`n`r`nBook anyway?"),
     @('Doppelte Buchung?', 'Duplicate booking?'),
     @('Intraday (Lernen) ...', 'Intraday (learning) ...'),
+    @('Handel (Lernen) ...', 'Trading (learning) ...'),
+    @('Handel (Lernen)', 'Trading (learning)'),
     @('Intraday (Lernen)', 'Intraday (learning)'),
     @('Eigenes Fenster: Kursmarken, Risikorechner, Scanner mit Alarmen und Journal. Zum Lernen, ohne Orders und ohne Signale. Menü Extras oder Befehl INTRA.', 'Own window: price levels, risk calculator, scanner with alerts and journal. For learning, no orders and no signals. Extras menu or command INTRA.'),
     @('Noch zu wenig Verlauf für Jahreswerte (unter 3 Monaten): diese Zeilen sind ausgeblendet.', 'Not enough history for yearly values yet (under 3 months): these rows are hidden.')

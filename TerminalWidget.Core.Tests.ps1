@@ -4721,3 +4721,88 @@ Describe "Trading window: week and month view (20.0)" {
         Get-IntraPeriodView -Chart $null -History $null -Daily $null -View Week -SessionDate "2026-11-27" | Should -BeNullOrEmpty
     }
 }
+
+Describe "Trading window: levels, bad ticks, today's bar (20.1.1)" {
+    BeforeAll {
+        $script:LvMk = { param($d, $tod, $o, $h, $l, $v)
+            [pscustomobject]@{ Ts = ([DateTimeOffset]([datetime]$d).AddSeconds($tod)).ToUnixTimeSeconds() * 1000; Date = $d; Tod = $tod; Sess = "R"; Ext = $false; Open = $o; High = $h; Low = $l; Close = $o; Volume = $v }
+        }
+        $ds = @(); $day = [datetime]"2026-10-01"
+        while ($day -le [datetime]"2026-11-26") { if ($day.DayOfWeek -notin "Saturday", "Sunday") { $ds += $day.ToString("yyyy-MM-dd") }; $day = $day.AddDays(1) }
+        $n = $ds.Count
+        $script:LvDaily = [pscustomobject]@{ Dates = $ds; Open = @(1..$n | ForEach-Object { 100 }); High = @(1..$n | ForEach-Object { 110 + $_ }); Low = @(1..$n | ForEach-Object { 90 + $_ }); Close = @(1..$n | ForEach-Object { 100 }); Volume = @(1..$n | ForEach-Object { 5 }) }
+        $script:LvBars = @(34200, 34500, 34800 | ForEach-Object { & $script:LvMk "2026-11-27" $_ 150 200 140 10 })
+        $script:LvChart = [pscustomobject]@{ Bars = $script:LvBars; Tp = $null; GmtOffset = 0; Price = 151 }
+    }
+    It "knows this week, this month and the previous month" {
+        $r = Get-IntradayLevels -Chart $script:LvChart -Daily $script:LvDaily -OpeningMinutes 15 -NowSec 0
+        $r.Values.CurWeekHigh | Should -Be 200
+        $r.Values.CurWeekLow | Should -Be 128
+        $r.Values.MonthLow | Should -Be 113
+        $r.Values.PrevMonthHigh | Should -Be 132
+        $r.Values.PrevMonthLow | Should -Be 91
+        $r.Values.WeekHigh | Should -Be 147
+    }
+    It "only the previous month and previous week lines can alert" {
+        $d = Get-IntradayLevelDefs
+        ($d | Where-Object Key -eq "PrevMonthHigh").CanAlert | Should -BeTrue
+        ($d | Where-Object Key -eq "MonthHigh").CanAlert | Should -BeFalse
+    }
+    It "week view drops a bad tick (no volume, huge range)" {
+        $b = @(); $day = [datetime]"2026-11-23"; $k = 0
+        while ($day -le [datetime]"2026-11-27") { foreach ($t in 34200, 34500, 34800) { $b += & $script:LvMk $day.ToString("yyyy-MM-dd") $t (100 + $k) (101 + $k) (99 + $k) 100 }; $day = $day.AddDays(1); $k++ }
+        $bad = & $script:LvMk "2026-11-23" 34000 100 400 99 0
+        $w = Get-IntraPeriodView -Chart $null -History ([pscustomobject]@{ Bars = (@($bad) + $b) }) -Daily $null -View Week -SessionDate "2026-11-27"
+        @($w.Bars).Count | Should -Be 15
+        ($w.Levels | Where-Object Key -eq "WeekHigh").Value | Should -Be 105
+    }
+    It "month view builds today's bar from the live bars" {
+        $m = Get-IntraPeriodView -Chart $script:LvChart -History $null -Daily $script:LvDaily -View Month -SessionDate "2026-11-27"
+        $last = @($m.Bars)[-1]
+        $last.Date | Should -Be "2026-11-27"
+        $last.High | Should -Be 200
+        $last.Low | Should -Be 140
+        ($m.Levels | Where-Object Key -eq "MonthHigh").Value | Should -Be 200
+    }
+}
+
+Describe "Trading window: ATR stop (20.1.1)" {
+    BeforeAll {
+        $ds = @(1..20 | ForEach-Object { ([datetime]"2026-11-01").AddDays($_).ToString("yyyy-MM-dd") })
+        $script:AtrDaily = [pscustomobject]@{ Dates = $ds; Open = @(1..20 | ForEach-Object { 100 }); High = @(1..20 | ForEach-Object { 104 }); Low = @(1..20 | ForEach-Object { 100 }); Close = @(1..20 | ForEach-Object { 102 }); Volume = @(1..20 | ForEach-Object { 1 }) }
+    }
+    It "ATR is the mean true range of the last 14 days" {
+        Get-AtrFromDaily -Daily $script:AtrDaily -Period 14 | Should -Be 4
+    }
+    It "leaves out the incomplete day" {
+        $d = [pscustomobject]@{ Dates = @("2026-11-01", "2026-11-02", "2026-11-03"); Open = @(1, 1, 1); High = @(104, 104, 190); Low = @(100, 100, 100); Close = @(102, 102, 150); Volume = @(1, 1, 1) }
+        Get-AtrFromDaily -Daily $d -Period 14 -BeforeDate "2026-11-03" | Should -Be 4
+
+        [double]::IsNaN((Get-AtrFromDaily -Daily $null)) | Should -BeTrue
+    }
+    It "stop is below the entry for long and above for short" {
+        Get-AtrStopPrice -Direction Long -Entry 100 -Atr 4 -Multiple 1.5 | Should -Be 94
+        Get-AtrStopPrice -Direction Short -Entry 100 -Atr 4 -Multiple 1.5 | Should -Be 106
+        [double]::IsNaN((Get-AtrStopPrice -Direction Long -Entry 0 -Atr 4 -Multiple 1.5)) | Should -BeTrue
+    }
+}
+
+Describe "Trading window: events and setup templates (20.1.1)" {
+    It "finds earnings and dividend dates inside the shown period only" {
+        $ev = @{ "AAPL" = [PSCustomObject]@{ EarningsDate = "2026-11-05"; ExDividendDate = "2026-10-01"; DividendDate = "" } }
+        $m = @(Get-IntraEventMarkers -Events $ev -Symbol "aapl" -FromDate "2026-10-25" -ToDate "2026-11-30")
+        $m.Count | Should -Be 1
+        $m[0].Date | Should -Be "2026-11-05"
+        $m[0].De | Should -Be "Zahlen"
+    }
+    It "returns nothing for unknown symbols or an empty store" {
+        @(Get-IntraEventMarkers -Events @{} -Symbol "X" -FromDate "2026-01-01" -ToDate "2026-12-31").Count | Should -Be 0
+        @(Get-IntraEventMarkers -Events $null -Symbol "X" -FromDate "2026-01-01" -ToDate "2026-12-31").Count | Should -Be 0
+    }
+    It "has setup templates with German and English checklist points" {
+        $t = @(Get-IntraSetupTemplates)
+        ($t.Count -gt 3) | Should -BeTrue
+        foreach ($x in $t) { @($x.De2).Count | Should -Be @($x.En2).Count; (@($x.De2).Count -gt 1) | Should -BeTrue }
+    }
+}
+

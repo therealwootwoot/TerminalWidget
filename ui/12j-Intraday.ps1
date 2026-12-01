@@ -249,6 +249,20 @@ function Save-IntraSourceReport {
 }
 
 # ---- chart -------------------------------------------------------------------------
+function Write-IntraLabelQueue {
+    # level labels are drawn after the candles, on a card-colored backing, so candles and grid lines do not cut through the text
+    param($G, $Queue)
+    $p = $script:Pal
+    $back = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(205, $p.Card))
+    foreach ($q in @($Queue)) {
+        $tw = [int][math]::Ceiling($G.MeasureString([string]$q.Text, $fontUi).Width) + (S 2)
+        $tw = [math]::Min($tw, [int]$q.W)
+        $G.FillRectangle($back, [float]$q.X, [float]($q.Y + (S 1)), [float]$tw, [float]($q.H - (S 2)))
+        Write-OvText $G ([string]$q.Text) $fontUi $q.Color ([int]$q.X) ([int]$q.Y) ([int]$q.W) ([int]$q.H)
+    }
+    $back.Dispose()
+}
+
 function Write-IntraChart {
     param($G, [int]$W, [int]$H, $Slot = $null)
     $c = $script:Intra
@@ -260,6 +274,7 @@ function Write-IntraChart {
     $slot = if ($isReplay) { $Slot } else { Get-IntraSlot (Get-IntraState).Active }
     # v20.0: week / month view (main window only; the replay always shows the day)
     if (-not $isReplay -and [string]$c.View -in @("Week", "Month")) { Write-IntraRangeChart -G $G -W $W -H $H -Slot $slot -View ([string]$c.View); return }
+    if ($isReplay -and [string]$Slot.View -eq "Week") { Write-IntraRangeChart -G $G -W $W -H $H -Slot $slot -View "Week"; return }
     if ($null -eq $slot.Chart -or $null -eq $slot.Levels -or @($slot.Chart.Bars).Count -eq 0) {
         Write-OvText $G (Get-IntraText "Noch keine Daten" "No data yet") $fontUi $p.Muted 0 0 $W $H "Center"; return
     }
@@ -273,7 +288,7 @@ function Write-IntraChart {
     $shown = @()
     $lowEdge = $lo - $span * 0.6; $highEdge = $hi + $span * 0.6
     foreach ($d in Get-IntradayLevelDefs) {
-        if ($d.Key -in @("Open", "DayHigh", "DayLow", "Vwap")) { continue }
+        if ($d.Key -in @("Open", "DayHigh", "DayLow", "Vwap", "CurWeekHigh", "CurWeekLow", "MonthHigh", "MonthLow")) { continue }
         $v = [double]$slot.Levels.Values[$d.Key]
         if (-not [double]::IsNaN($v) -and $v -ge $lowEdge -and $v -le $highEdge) { $shown += [PSCustomObject]@{ Def = $d; Value = $v } }
     }
@@ -291,15 +306,16 @@ function Write-IntraChart {
     }
     $gridPen.Dispose()
     # level lines with labels; labels that would overlap alternate between three columns
-    $lastY = @(-1000, -1000, -1000)
+    $lastY = @(-1000, -1000, -1000, -1000, -1000)
+    $labelQueue = @()
     foreach ($x in @($shown | Sort-Object Value -Descending)) {
         $y = & $toY $x.Value
         $col = if ($x.Def.Key -like "Prev*") { $p.Warn } elseif ($x.Def.Key -like "Or*") { $p.Accent } else { $p.Muted }
         $pen = New-Object System.Drawing.Pen($col, 1); $pen.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dash
         $G.DrawLine($pen, [float]$L, $y, [float]$R, $y); $pen.Dispose()
-        $k = 0; while ($k -lt 2 -and ([int]$y - $lastY[$k]) -lt (S 15)) { $k++ }
+        $k = 0; while ($k -lt 4 -and ([int]$y - $lastY[$k]) -lt (S 15)) { $k++ }
         $lastY[$k] = [int]$y
-        Write-OvText $G (Get-IntraText $x.Def.De $x.Def.En) $fontUi $col ($L + (S 2) + $k * (S 160)) ([int]$y - (S 15)) (S 156) (S 15)
+        $labelQueue += [PSCustomObject]@{ Text = (Get-IntraText $x.Def.De $x.Def.En); Color = $col; X = ($L + (S 2) + $k * (S 128)); Y = ([int]$y - (S 15)); W = (S 126); H = (S 15) }
     }
     # v19.0: own marks (line, zone, trend line, note) of the shown symbol
     $stM = Get-IntraState
@@ -368,6 +384,7 @@ function Write-IntraChart {
             Write-OvText $G "VWAP" $fontUiBold $p.Text ([int]$pts[$pts.Count - 1].X - (S 40)) ([int]$pts[$pts.Count - 1].Y + (S 2)) (S 48) (S 16) "Right"
         }
     }
+    Write-IntraLabelQueue -G $G -Queue $labelQueue
     $every = [math]::Max(1, [int][math]::Ceiling((S 56) / $slotW))
     for ($i = 0; $i -lt $bars.Count; $i += $every) {
         $tod = [int]$bars[$i].Tod
@@ -391,7 +408,7 @@ function Write-IntraRangeChart {
     $hi = [double]($bars | Measure-Object -Property High -Maximum).Maximum
     $span = [math]::Max($hi * 0.002, $hi - $lo)
     $shown = @()
-    foreach ($lv in @($pv.Levels)) { if ($lv.Value -ge ($lo - $span * 0.6) -and $lv.Value -le ($hi + $span * 0.6)) { $shown += $lv } }
+    foreach ($lv in @($pv.Levels)) { if ($lv.Value -ge ($lo - $span * 0.25) -and $lv.Value -le ($hi + $span * 0.25)) { $shown += $lv } }
     foreach ($x in $shown) { if ($x.Value -lt $lo) { $lo = $x.Value }; if ($x.Value -gt $hi) { $hi = $x.Value } }
     $pad = [math]::Max($hi * 0.001, ($hi - $lo) * 0.06); $lo -= $pad; $hi += $pad
     $L = S 10; $R = $W - (S 62); $top = S 26; $bottom = $H - (S 24)
@@ -405,21 +422,31 @@ function Write-IntraRangeChart {
         Write-OvText $G ("{0:N2}" -f $v) $fontUi $p.Muted ($R + (S 4)) ([int]$y - (S 9)) (S 58) (S 18)
     }
     $gridPen.Dispose()
-    $lastY = @(-1000, -1000, -1000)
+    $lastY = @(-1000, -1000, -1000, -1000, -1000)
+    $labelQueue = @()
     foreach ($x in @($shown | Sort-Object Value -Descending)) {
         $y = & $toY $x.Value
         $col = if ($x.Key -like "Prev*") { $p.Warn } else { $p.Muted }
         $pen = New-Object System.Drawing.Pen($col, 1); $pen.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dash
         $G.DrawLine($pen, [float]$L, $y, [float]$R, $y); $pen.Dispose()
-        $k = 0; while ($k -lt 2 -and ([int]$y - $lastY[$k]) -lt (S 15)) { $k++ }
+        $k = 0; while ($k -lt 4 -and ([int]$y - $lastY[$k]) -lt (S 15)) { $k++ }
         $lastY[$k] = [int]$y
-        Write-OvText $G (Get-IntraText $x.De $x.En) $fontUi $col ($L + (S 2) + $k * (S 160)) ([int]$y - (S 15)) (S 156) (S 15)
+        $labelQueue += [PSCustomObject]@{ Text = (Get-IntraText $x.De $x.En); Color = $col; X = ($L + (S 2) + $k * (S 128)); Y = ([int]$y - (S 15)); W = (S 126); H = (S 15) }
     }
     # own marks: lines, notes and zones apply to every period (trend lines belong to the day chart)
     $stM = Get-IntraState
-    foreach ($mk in @($stM.Marks | Where-Object { $_.Symbol -eq $stM.Active -and $_.Type -ne "Trend" })) {
+    $symR = if ($Slot.Symbol) { [string]$Slot.Symbol } else { [string]$stM.Active }
+    foreach ($mk in @($stM.Marks | Where-Object { $_.Symbol -eq $symR })) {
         $nm = if ($mk.Name) { $mk.Name } else { Get-IntraMarkTypeText $mk.Type }
-        if ($mk.Type -eq "Zone") {
+        if ($mk.Type -eq "Trend") {
+            $pa = Get-IntraMarkPrice -Mark $mk -AtSec ([long]($bars[0].Ts / 1000)); $pb = Get-IntraMarkPrice -Mark $mk -AtSec ([long]($bars[$bars.Count - 1].Ts / 1000))
+            if (-not [double]::IsNaN($pa) -and -not [double]::IsNaN($pb)) {
+                $tp = New-Object System.Drawing.Pen($p.Accent, [single](S 2))
+                $G.DrawLine($tp, [float]($L + $slotW * 0.5), [float][math]::Max($top - 40, [math]::Min($bottom + 40, (& $toY $pa))), [float]($L + $slotW * ($bars.Count - 0.5)), [float][math]::Max($top - 40, [math]::Min($bottom + 40, (& $toY $pb))))
+                $tp.Dispose()
+                $labelQueue += [PSCustomObject]@{ Text = $nm; Color = $p.Accent; X = ($L + (S 2)); Y = ([int][math]::Max($top, [math]::Min($bottom - (S 15), (& $toY $pa))) - (S 15)); W = (S 200); H = (S 15) }
+            }
+        } elseif ($mk.Type -eq "Zone") {
             $y1 = [math]::Max($top, [math]::Min($bottom, (& $toY $mk.Price2))); $y2 = [math]::Max($top, [math]::Min($bottom, (& $toY $mk.Price)))
             if ($y2 -gt $y1) { $zb = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(45, $p.Accent)); $G.FillRectangle($zb, [float]$L, [float]$y1, [float]($R - $L), [float]($y2 - $y1)); $zb.Dispose() }
             Write-OvText $G $nm $fontUi $p.Accent ($L + (S 2)) ([int]$y1) (S 200) (S 15)
@@ -430,6 +457,23 @@ function Write-IntraRangeChart {
             $lbl = if ($mk.Type -eq "Note" -and $mk.Text) { $mk.Text } else { $nm }
             Write-OvText $G $lbl $fontUi $p.Accent ($L + (S 2)) ([int]$yy - (S 15)) (S 300) (S 15)
         }
+    }
+    foreach ($ov in @($Slot.Overlay)) {
+        if ($null -eq $ov -or $ov.Price -lt $lo -or $ov.Price -gt $hi) { continue }
+        $oy = & $toY $ov.Price
+        $op2 = New-Object System.Drawing.Pen($p.Warn, [single](S 1.5)); $op2.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dash
+        $G.DrawLine($op2, [float]$L, $oy, [float]$R, $oy); $op2.Dispose()
+        $labelQueue += [PSCustomObject]@{ Text = [string]$ov.Label; Color = $p.Warn; X = ($R - (S 130)); Y = ([int]$oy - (S 15)); W = (S 128); H = (S 15) }
+    }
+    # 20.1.1: dates of earnings and dividends as dotted vertical lines
+    $evMarks = @(Get-IntraEventMarkers -Events $script:Events -Symbol $symR -FromDate ([string]$bars[0].Date) -ToDate ([string]$bars[$bars.Count - 1].Date))
+    foreach ($em in $evMarks) {
+        $ix = -1; for ($i = 0; $i -lt $bars.Count; $i++) { if ([string]$bars[$i].Date -eq $em.Date) { $ix = $i; break } }
+        if ($ix -lt 0) { continue }
+        $evx = [float]($L + $slotW * $ix)
+        $evp = New-Object System.Drawing.Pen($p.Warn, 1); $evp.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dot
+        $G.DrawLine($evp, $evx, [float]$top, $evx, [float]$bottom); $evp.Dispose()
+        $labelQueue += [PSCustomObject]@{ Text = (Get-IntraText $em.De $em.En); Color = $p.Warn; X = [int]$evx + (S 3); Y = ($top + (S 2)); W = (S 90); H = (S 15) }
     }
     $gb = New-Object System.Drawing.SolidBrush($colGreen); $rb = New-Object System.Drawing.SolidBrush($colRed)
     $bw = [float][math]::Max(1.0, $slotW * 0.65)
@@ -453,6 +497,7 @@ function Write-IntraRangeChart {
         $prevDate = [string]$b.Date
     }
     $sepPen.Dispose(); $gb.Dispose(); $rb.Dispose()
+    Write-IntraLabelQueue -G $G -Queue $labelQueue
     $ttl = if ($View -eq "Week") { Get-IntraText "Woche (5 Handelstage, 5-Min-Kerzen, nur reguläre Zeit)" "Week (5 sessions, 5-minute bars, regular hours only)" } else { Get-IntraText "Monat (Tageskerzen)" "Month (daily bars)" }
     Write-OvText $G ("{0}  {1}  ({2})" -f (Get-IntraState).Active, $Slot.Chart.Currency, $ttl) $fontUi $p.Muted $L (S 4) ($R - $L) (S 18)
 }
@@ -657,6 +702,10 @@ function New-IntraLevelPage {
     $list.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle; $list.IntegralHeight = $false; $list.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left"
     $list.Add_SelectedIndexChanged({ if ($null -ne $script:Intra -and -not $script:Intra.Filling -and $null -ne $script:Intra.SymbolList.SelectedItem) { (Get-IntraState).Active = [string]$script:Intra.SymbolList.SelectedItem; Update-IntraViews } })
     $Page.Controls.Add($list); $c.SymbolList = $list
+    # 20.1.1: any value of the depot or the watchlist can be added from a menu
+    $cmsList = New-Object System.Windows.Forms.ContextMenuStrip
+    [void]$cmsList.Items.Add((Get-IntraText "Aus Depot / Beobachtung hinzufügen ..." "Add from depot / watchlist ..."), $null, { Show-IntraPickDialog })
+    $list.ContextMenuStrip = $cmsList
     $box = New-V8Text $Page "" 0 ($H - (S 94)) (S 120)
     $box.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
     $box.Add_KeyDown({ param($sender, $e) if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Enter) { $e.SuppressKeyPress = $true; Add-IntraSymbols $sender.Text; $sender.Text = "" } })
@@ -747,7 +796,7 @@ function Show-IntradayWindow {
     $s = Get-IntraState
     $W = 1180; $H = 740
     $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-    $d = New-DialogForm -Title "Intraday (Lernen)" -W ([math]::Min((S $W), $wa.Width - (S 20))) -H ([math]::Min((S $H), $wa.Height - (S 50))) -Key "Intraday"
+    $d = New-DialogForm -Title (Tr "Handel (Lernen)") -W ([math]::Min((S $W), $wa.Width - (S 20))) -H ([math]::Min((S $H), $wa.Height - (S 50))) -Key "Intraday"
     $d.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::Sizable
     $d.MaximizeBox = $true; $d.MinimizeBox = $true; $d.ShowInTaskbar = $true
     $d.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
@@ -811,7 +860,7 @@ function Show-IntradayWindow {
 
 foreach ($pair in @(
     @('Intraday (Lernen)', 'Intraday (learning)'), @('Intraday (Lernen) ...', 'Intraday (learning) ...'), @('Marken', 'Levels'), @('Marke', 'Level'), @('Risikorechner', 'Risk calculator'), @('Lernen', 'Learn'), @('Hinzufügen', 'Add'), @('Entfernen', 'Remove'),
-    @('Abstand', 'Distance'), @('Eröffnungsspanne:', 'Opening range:'), @('Tag', 'Day'), @('Woche', 'Week'), @('Monat', 'Month'), @('Rel. Volumen', 'Rel. volume'), @('Abstand VWAP', 'From VWAP'), @('Kursalter', 'Price age'),
+    @('Abstand', 'Distance'), @('Eröffnungsspanne:', 'Opening range:'), @('Tag', 'Day'), @('Stop aus ATR setzen', 'Set stop from ATR'), @('Stop-Abstand in ATR', 'Stop distance in ATR'), @('Woche', 'Week'), @('Monat', 'Month'), @('Rel. Volumen', 'Rel. volume'), @('Abstand VWAP', 'From VWAP'), @('Kursalter', 'Price age'),
     @('Alarme, wenn der Kurs eine angehakte Marke erreicht (nur bei offenem Fenster, je Marke einmal am Tag)', 'Alerts when the price reaches a ticked level (only while the window is open, once per level and day)'), @('mit Ton', 'with sound'), @('Quellentest speichern ...', 'Save source test ...')
 )) { if (-not $script:EnText.ContainsKey($pair[0])) { $script:EnText[$pair[0]] = $pair[1] } }
 
@@ -886,6 +935,28 @@ function Show-IntraAlertSettings {
     $dlg.Dispose()
 }
 
+# ---- 20.1.1: add values from the depot / watchlist -----------------------------------------
+function Show-IntraPickDialog {
+    $s = Get-IntraState
+    $have = @($s.Symbols)
+    $cands = @(@($script:Portfolio.Keys) + @($script:Config.Watchlist) | ForEach-Object { ([string]$_).Trim().ToUpperInvariant() } | Where-Object { $_ -and $have -notcontains $_ } | Select-Object -Unique)
+    $room = 10 - $have.Count
+    if ($cands.Count -eq 0 -or $room -le 0) { Set-TransientStatus $(if ($room -le 0) { Get-IntraText "Die Liste ist voll (10 Werte)." "The list is full (10 symbols)." } else { Get-IntraText "Alle Werte aus Depot und Beobachtung sind schon in der Liste." "All depot and watchlist symbols are already in the list." }); return }
+    $dlg = New-DialogForm -Title (Get-IntraText "Aus Depot / Beobachtung" "From depot / watchlist") -W (S 380) -H (S 420) -Key "IntraPick"
+    [void](New-V8Label $dlg ((Get-IntraText "Wähle bis zu {0} Werte:" "Pick up to {0} symbols:") -f $room) (S 12) (S 10) (S 340))
+    $cl = New-Object System.Windows.Forms.CheckedListBox
+    $cl.SetBounds((S 12), (S 36), (S 340), (S 290)); $cl.CheckOnClick = $true; $cl.IntegralHeight = $false
+    $cl.BackColor = $script:Pal.Input; $cl.ForeColor = $script:Pal.Text; $cl.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    foreach ($x in $cands) { [void]$cl.Items.Add($x) }
+    $dlg.Controls.Add($cl)
+    $ok = New-V8Button $dlg (Tr "Hinzufügen") (S 252) (S 338) (S 100); $ok.DialogResult = [System.Windows.Forms.DialogResult]::OK; $dlg.AcceptButton = $ok
+    if ($dlg.ShowDialog($script:Intra.Form) -eq [System.Windows.Forms.DialogResult]::OK) {
+        $pick = @($cl.CheckedItems | ForEach-Object { [string]$_ } | Select-Object -First $room)
+        if ($pick.Count -gt 0) { Add-IntraSymbols ($pick -join " ") }
+    }
+    $dlg.Dispose()
+}
+
 # ---- v19.0: archive of intraday bars and replay of past days -----------------------------
 function Get-IntraArchivePath {
     param([string]$Symbol)
@@ -935,7 +1006,8 @@ function Update-IntraReplayView {
     $scan = Get-IntradayScan -Chart $chart -Levels $levels -History $r.History
     $overlay = @()
     if ($null -ne $r.Open) { $overlay += @{ Price = [double]$r.Open.EntryPrice; Label = ("{0} {1:N2}" -f $r.Open.Direction, $r.Open.EntryPrice) } }
-    $r.Slot = @{ Chart = $chart; Daily = $r.Daily; History = $r.History; Levels = $levels; Scan = $scan; Overlay = $overlay }
+    $r.Slot = @{ Chart = $chart; Daily = $r.Daily; History = $null; Levels = $levels; Scan = $scan; Overlay = $overlay; Symbol = $r.Symbol; View = $(if ($r.WeekMode) { "Week" } else { "Day" }) }
+    if (-not $r.WeekMode) { $r.Slot.History = $r.History }
     $r.Panel.Invalidate()
     $tod = if ($null -ne $last) { [int]$last.Tod } else { 0 }
     $txt = "{0}  {1:00}:{2:00}  ({3}/{4})" -f (Format-IsoDateDe $r.Date), [int][math]::Floor($tod / 3600), [int][math]::Floor(($tod % 3600) / 60), $n, @($r.Bars).Count
@@ -955,6 +1027,16 @@ function Set-IntraReplayDay {
     $a = Get-IntraArchive $sym
     $slot = Get-IntraSlot $sym
     $bars = @(Get-IntraArchiveBars -Days $a.Days -Date $day)
+    # 20.1.1: week view = the four sessions before the day are shown complete, the chosen day is replayed bar by bar
+    $r.WeekMode = ([string]$r.ViewCombo.SelectedItem -eq "Woche")
+    $offset = 0
+    if ($r.WeekMode) {
+        $pre = New-Object System.Collections.Generic.List[object]
+        foreach ($d in @($a.Days.Keys | Where-Object { [string]::CompareOrdinal($_, $day) -lt 0 } | Sort-Object | Select-Object -Last 4)) { foreach ($b in (Get-IntraArchiveBars -Days $a.Days -Date $d)) { $pre.Add($b) } }
+        $offset = $pre.Count
+        foreach ($b in $bars) { $pre.Add($b) }
+        $bars = $pre.ToArray()
+    }
     $r.Symbol = $sym; $r.Date = $day; $r.Bars = $bars; $r.Gmt = [int]$a.GmtOffset; $r.Currency = [string]$a.Currency
     $r.Base = $slot.History
     # earlier days only: daily bars before the day, and the archived 5-minute bars of earlier days for the volume comparison
@@ -963,7 +1045,7 @@ function Set-IntraReplayDay {
     foreach ($d in @($a.Days.Keys | Sort-Object)) { if ([string]::CompareOrdinal($d, $day) -lt 0) { foreach ($b in (Get-IntraArchiveBars -Days $a.Days -Date $d)) { $earlier.Add($b) } } }
     $r.History = [PSCustomObject]@{ Bars = $earlier.ToArray() }
     $r.Open = $null
-    $firstReg = 0; for ($i = 0; $i -lt $bars.Count; $i++) { if ($bars[$i].Sess -eq "R") { $firstReg = $i; break } }
+    $firstReg = $offset; for ($i = $offset; $i -lt $bars.Count; $i++) { if ($bars[$i].Sess -eq "R") { $firstReg = $i; break } }
     $r.Upto = [math]::Min($bars.Count, $firstReg + 1)
     Update-IntraReplayView
 }
@@ -975,13 +1057,14 @@ function Show-IntraReplayWindow {
         [void][System.Windows.Forms.MessageBox]::Show((Get-IntraText "Noch kein Archiv: Es füllt sich, sobald das Widget die Verlaufsdaten deiner Scanner-Werte geladen hat (ca. 1 Minute nach dem Öffnen des Intraday-Fensters). Danach wächst es mit jedem Abruf bis auf 90 Tage." "No archive yet: it fills once the widget has loaded the history of your scanner symbols (about a minute after opening the Intraday window). Then it grows with every fetch up to 90 days."), "Replay")
         return
     }
-    $dlg = New-DialogForm -Title "Replay" -W (S 1000) -H (S 700) -Key "IntraReplay"
+    $dlg = New-DialogForm -Title "Replay" -W (S 1090) -H (S 700) -Key "IntraReplay"
     $dlg.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::Sizable
     $script:IntraReplay = @{ Dlg = $dlg; Slot = $null; Open = $null; Bars = @(); Upto = 0 }
     $r = $script:IntraReplay
     $x = S 12
     $r.SymCombo = New-V8Combo $dlg $archived $(if ($archived -contains $s.Active) { $s.Active } else { $archived[0] }) $x (S 10) (S 110); $x += S 118
     $r.DayCombo = New-V8Combo $dlg @() "" $x (S 10) (S 130); $x += S 138
+    $r.ViewCombo = New-V8Combo $dlg @("Tag", "Woche") "Tag" $x (S 10) (S 80); $x += S 88
     $r.Play = New-V8Button $dlg (Tr "Start") $x (S 8) (S 90); $x += S 96
     $bStep = New-V8Button $dlg (Tr "Schritt") $x (S 8) (S 90); $x += S 96
     $bBack = New-V8Button $dlg (Tr "Anfang") $x (S 8) (S 90); $x += S 96
@@ -989,11 +1072,11 @@ function Show-IntraReplayWindow {
     $bLong = New-V8Button $dlg (Tr "Long") $x (S 8) (S 80); $x += S 86
     $bShort = New-V8Button $dlg (Tr "Short") $x (S 8) (S 80); $x += S 86
     $bClose = New-V8Button $dlg (Tr "Schließen") $x (S 8) (S 90)
-    $r.Status = New-V8Label $dlg "" (S 12) (S 44) (S 970) -Muted
-    $r.Stats = New-V8Label $dlg "" (S 12) (S 640) (S 970) -Muted
+    $r.Status = New-V8Label $dlg "" (S 12) (S 44) (S 1060) -Muted
+    $r.Stats = New-V8Label $dlg "" (S 12) (S 640) (S 1060) -Muted
     $r.Status.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Left, Right"; $r.Stats.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left, Right"
     $pn = New-Object System.Windows.Forms.Panel
-    $pn.SetBounds((S 12), (S 68), (S 970), (S 566)); $pn.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left, Right"
+    $pn.SetBounds((S 12), (S 68), (S 1060), (S 566)); $pn.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left, Right"
     Enable-DoubleBuffering -Control $pn
     $pn.Add_Paint({ param($sender, $e) try { Write-IntraChart -G $e.Graphics -W $sender.ClientSize.Width -H $sender.ClientSize.Height -Slot $script:IntraReplay.Slot } catch { Write-WidgetLog "Replay chart: $($_.Exception.Message)" "WARN" } })
     $pn.Add_Resize({ param($sender, $e) $sender.Invalidate() })
@@ -1008,6 +1091,7 @@ function Show-IntraReplayWindow {
     $script:IntraReplayFillDays = $fillDays
     $r.SymCombo.Add_SelectedIndexChanged({ & $script:IntraReplayFillDays })
     $r.DayCombo.Add_SelectedIndexChanged({ Set-IntraReplayDay })
+    $r.ViewCombo.Add_SelectedIndexChanged({ Set-IntraReplayDay })
     $r.Timer.Add_Tick({
         $q = $script:IntraReplay
         if ($q.Upto -ge @($q.Bars).Count) { $q.Timer.Stop(); $q.Play.Text = (Tr "Start"); return }

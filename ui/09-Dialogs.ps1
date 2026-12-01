@@ -2077,6 +2077,7 @@ function Invoke-TerminalCommand {
             "REBAL"  { Show-AnalysisDialog -Page "Target" }
             "RISK"   { Show-AnalysisDialog -Page "Risk" }
             "INTRA"  { Show-IntradayWindow }
+            "HANDEL" { Show-IntradayWindow }
             "HEAT"   { Show-AnalysisDialog -Page "Heat" }
             "FXE"    { $script:AnaWantFx = $true; Show-AnalysisDialog -Page "Ret"; $script:AnaWantFx = $false }
             "TRADES" { Show-AnalysisDialog -Page "Trades" }
