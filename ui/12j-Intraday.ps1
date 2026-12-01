@@ -461,6 +461,7 @@ function Set-IntraPage {
     }
     if ($Page -eq "Calc") { Update-IntraCalc }
     elseif ($Page -eq "Journal") { Update-IntraJournalView }
+    elseif ($Page -eq "Learn") { $c.LearnGrid.AutoResizeRows(); $c.LearnGrid.ClearSelection() }
     Update-IntraViews
 }
 

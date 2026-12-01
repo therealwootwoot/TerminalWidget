@@ -227,10 +227,10 @@ function New-IntraEntryFromCalc {
 function Show-IntraFeeDialog {
     $s = Get-IntraState
     $dlg = New-DialogForm -Title "Gebührenprofile" -W (S 1000) -H (S 440) -Key "IntraFees"
-    [void](New-V8Label $dlg (Tr "Beträge in der Währung des Instruments, Sätze in Prozent. Bitte mit der Preisliste deines Brokers vergleichen.") (S 12) (S 10) (S 976) -Muted)
+    [void](New-V8Label $dlg (Tr "Beträge in der Währung des Instruments, Sätze in Prozent; + Order / + Stück = Zusatzkosten. Bitte mit der Preisliste deines Brokers vergleichen.") (S 12) (S 10) (S 976) -Muted)
     $g = New-V8Grid $dlg (S 12) (S 34) (S 976) (S 350) -Editable
-    Add-V8Column $g "Name" "Profil" 190 -ReadOnly
-    $cols = @(@("PerUnit", "je Stück"), @("Percent", "% Wert"), @("Min", "Minimum"), @("MaxPercent", "Max. %"), @("Max", "Maximum"), @("ExtraPerOrder", "Zusatz je Order"), @("ExtraPerUnit", "Zusatz je Stück"), @("FxValuePct", "FX % Wert"), @("FxResultPct", "FX % Ergebnis"))
+    Add-V8Column $g "Name" "Profil" 270 -ReadOnly
+    $cols = @(@("PerUnit", "je Stück"), @("Percent", "% Wert"), @("Min", "Minimum"), @("MaxPercent", "Max. %"), @("Max", "Maximum"), @("ExtraPerOrder", "+ Order"), @("ExtraPerUnit", "+ Stück"), @("FxValuePct", "FX % Wert"), @("FxResultPct", "FX % G/V"))
     foreach ($col in $cols) { Add-V8Column $g $col[0] $col[1] 70 }
     Add-V8Column $g "Checked" "Geprüft am" 80
     $fill = {
@@ -549,7 +549,8 @@ function New-IntraLearnPage {
     $g = New-V8Grid $Page 0 0 ($W - (S 390)) $H
     $g.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left, Right"
     Add-V8Column $g "Term" "Begriff" 70; Add-V8Column $g "Text" "Erklärung" 300
-    $g.DefaultCellStyle.WrapMode = [System.Windows.Forms.DataGridViewTriState]::True
+    $g.Columns["Text"].DefaultCellStyle.WrapMode = [System.Windows.Forms.DataGridViewTriState]::True
+    $script:Intra.LearnGrid = $g
     $g.AutoSizeRowsMode = [System.Windows.Forms.DataGridViewAutoSizeRowsMode]::AllCells
     foreach ($x in Get-IntradayGlossary) { [void]$g.Rows.Add($x.Term, (Get-IntraText $x.De $x.En)) }
     $lab = New-V8Label $Page (Tr "Checkliste (ein Punkt je Zeile):") ($W - (S 380)) 0 (S 380)
@@ -572,16 +573,16 @@ foreach ($pair in @(
     @('Multiplikator je Stück', 'Multiplier per unit'), @('Tickgröße (Future)', 'Tick size (future)'), @('Tickwert (Future)', 'Tick value (future)'), @('Margin je Kontrakt', 'Margin per contract'), @('Kurswährung', 'Price currency'), @('Kontowährung', 'Account currency'), @('1 Kurswährung = Konto', '1 price cur. = account'),
     @('Gebührenprofil', 'Fee profile'), @('Risiko als', 'Risk as'), @('Maximales Risiko', 'Maximum risk'), @('Kontogröße', 'Account size'), @('Mindest-Chance/Risiko', 'Minimum reward/risk'), @('Tagesverlustlimit', 'Daily loss limit'), @('Übung', 'Practice'), @('Setup (Schlagwort)', 'Setup (tag)'),
     @('Kurs aus der Liste übernehmen', 'Take price from the list'), @('Gebührenprofile bearbeiten ...', 'Edit fee profiles ...'), @('Checkliste vor dem Trade:', 'Pre-trade checklist:'), @('Ins Journal übernehmen ...', 'Add to journal ...'), @('Gebührenprofile', 'Fee profiles'),
-    @('Beträge in der Währung des Instruments, Sätze in Prozent. Bitte mit der Preisliste deines Brokers vergleichen.', 'Amounts in the currency of the instrument, rates in percent. Please compare with your broker''s price list.'), @('Profil', 'Profile'), @('je Stück', 'per unit'), @('% Wert', '% of value'), @('Max. %', 'Max. %'), @('Maximum', 'Maximum'), @('Zusatz je Order', 'Extra per order'), @('Zusatz je Stück', 'Extra per unit'), @('FX % Wert', 'FX % of value'), @('FX % Ergebnis', 'FX % of result'), @('Geprüft am', 'Checked on'), @('Standardwerte', 'Defaults'),
+    @('Beträge in der Währung des Instruments, Sätze in Prozent; + Order / + Stück = Zusatzkosten. Bitte mit der Preisliste deines Brokers vergleichen.', 'Amounts in the currency of the instrument, rates in percent; + per order / + per unit = extra costs. Please compare with your broker''s price list.'), @('Profil', 'Profile'), @('je Stück', 'per unit'), @('% Wert', '% of value'), @('Max. %', 'Max. %'), @('Maximum', 'Maximum'), @('+ Order', '+ per order'), @('+ Stück', '+ per unit'), @('FX % Wert', 'FX % of value'), @('FX % G/V', 'FX % of P/L'), @('Geprüft am', 'Checked on'), @('Standardwerte', 'Defaults'),
     @('Datum (JJJJ-MM-TT)', 'Date (YYYY-MM-DD)'), @('Uhrzeit Einstieg', 'Entry time'), @('Menge', 'Quantity'), @('Multiplikator', 'Multiplier'), @('Wechselkurs zum Konto', 'Rate to account'), @('Ausstieg (leer = offen)', 'Exit (empty = open)'), @('Datum Ausstieg', 'Exit date'), @('Uhrzeit Ausstieg', 'Exit time'), @('Risiko (leer = berechnet)', 'Risk (empty = calculated)'), @('Kosten (leer = berechnet)', 'Costs (empty = calculated)'), @('Ergebnis (leer = berechnet)', 'Result (empty = calculated)'), @('Übungs-Trade', 'Practice trade'),
     @('Spread und Übernachtzinsen kommen dazu (laut App je Produkt).', 'Spread and overnight interest are extra (per product, see the app).'),
     @('Britische IBKR-Seite; Spread, Finanzierung und Währungstausch nicht enthalten.', 'UK IBKR page; spread, financing and currency conversion not included.'),
     @('Steuern und Börsenabgaben je Markt nicht enthalten.', 'Taxes and exchange charges per market not included.'),
     @('Währungstausch nicht enthalten.', 'Currency conversion not included.'),
-    @('Börsen-, Clearing- und Abgaben kommen dazu (Felder ''Zusatz'').', 'Exchange, clearing and regulatory fees are extra (fields ''Extra'').'),
-    @('Börsen- und Clearingentgelte kommen dazu (Felder ''Zusatz'').', 'Exchange and clearing fees are extra (fields ''Extra'').'),
+    @('Börsen-, Clearing- und Abgaben kommen dazu (Felder ''Zusatz'').', 'Exchange, clearing and regulatory fees are extra (fields ''+ per order'' / ''+ per unit'').'),
+    @('Börsen- und Clearingentgelte kommen dazu (Felder ''Zusatz'').', 'Exchange and clearing fees are extra (fields ''+ per order'' / ''+ per unit'').'),
     @('Obergrenze je Kontrakt; Abgaben können dazukommen.', 'Upper rate per contract; regulatory fees may be extra.'),
-    @('Obergrenze je Kontrakt; Börsengebühren kommen dazu (Felder ''Zusatz'').', 'Upper rate per contract; exchange fees are extra (fields ''Extra'').'),
+    @('Obergrenze je Kontrakt; Börsengebühren kommen dazu (Felder ''Zusatz'').', 'Upper rate per contract; exchange fees are extra (fields ''+ per order'' / ''+ per unit'').'),
     @('IBKR CFD US-Aktien', 'IBKR CFD US shares'),
     @('IBKR CFD Europa (EUR)', 'IBKR CFD Europe (EUR)'),
     @('Trading 212 Invest (Aktien/ETFs)', 'Trading 212 Invest (stocks/ETFs)'),

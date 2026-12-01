@@ -2935,6 +2935,38 @@ function Invoke-SmokeTest {
             if ((Get-IntraState).Symbols.Count -ne 3) { throw "settings reload: $((Get-IntraState).Symbols -join ',')" }
             $win.Close(); & $pump
             if ($null -ne $script:Intra) { throw "window state not cleared" }
+            # the request path with a stand-in for the download (no timer runs in between)
+            [void](Invoke-TerminalCommand "INTRA")
+            $script:SmokeUrls = New-Object System.Collections.Generic.List[string]
+            function Start-FetchJob {
+                param([string[]]$Urls, [scriptblock]$OnComplete, $Context = $null, [hashtable]$Fallbacks = @{}, [int]$MaxConcurrency = 4)
+                $res = @{}
+                foreach ($u in $Urls) {
+                    $script:SmokeUrls.Add($u)
+                    if ($u -like "*interval=1d*") {
+                        $res[$u] = & $make "NVDA" 180.0 @(5, 8, 9)
+                    } else { $res[$u] = & $make "NVDA" 180.0 @(8, 9, 10) }
+                }
+                & $OnComplete @{ Results = $res; RateLimited = $false } $Context
+            }
+            $script:Intra.Data = @{}
+            $script:Intra.Offline = $false
+            try { Start-IntraLiveFetch; Start-IntraSlowFetch } finally { $script:Intra.Offline = $true }
+            $first = (Get-IntraState).Symbols[0]
+            if ($null -eq (Get-IntraSlot $first).Chart -or $null -eq (Get-IntraSlot $first).Daily -or $null -eq (Get-IntraSlot $first).History) { throw "request path left data empty ($($script:SmokeUrls.Count) requests)" }
+            if ($script:Intra.LiveBusy -or $script:Intra.SlowBusy) { throw "request path stays busy" }
+            $script:Intra.Form.Close(); & $pump
+            # English
+            $keepLang = [string]$script:Config.Language
+            try {
+                $script:Config.Language = "EN"
+                [void](Invoke-TerminalCommand "INTRA"); & $pump
+                Set-IntraPage "Calc"; & $pump
+                & $script:SmokeShot "77-intraday-en-calculator" $script:Intra.Form
+                Set-IntraPage "Learn"; & $pump
+                & $script:SmokeShot "78-intraday-en-learn" $script:Intra.Form
+                $script:Intra.Form.Close(); & $pump
+            } finally { $script:Config.Language = $keepLang }
         } finally {
             if ($null -ne $script:Intra) { try { $script:Intra.Form.Close() } catch { } }
             $script:IntraOffline = $false
