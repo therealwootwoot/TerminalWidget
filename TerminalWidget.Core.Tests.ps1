@@ -4588,3 +4588,41 @@ Describe "Intraday: own marks and extra alerts (19.0)" {
         ConvertTo-IntraTimeSec -Hm "abc" -Date "2026-12-01" | Should -Be 0
     }
 }
+
+Describe "Intraday: review (19.0)" {
+    BeforeAll {
+        function New-RvEntry { param($Id, $Date, $Time, $Result, $Stop, $Risk, $Entry, $Target, $ExitDate = "", $ExitTime = "")
+            ConvertTo-JournalEntry ([PSCustomObject]@{ Id = $Id; Date = $Date; Time = $Time; ExitDate = $ExitDate; ExitTime = $ExitTime; Symbol = "A"; Practice = $false; Result = $Result; Stop = $Stop; RiskAmount = $Risk; Entry = $Entry; Target = $Target; AccountCurrency = "EUR"; Instrument = "CFD"; Direction = "Long" }) }
+        $script:rv = @(
+            (New-RvEntry 1 "2026-11-30" "10:00" -100 9 100 10 11.5 "2026-11-30" "10:30"),
+            (New-RvEntry 2 "2026-11-30" "11:00" -30 $null $null 10 12 "2026-11-30" "11:20"),
+            (New-RvEntry 3 "2026-11-30" "11:30" 50 9 50 10 13 "2026-11-30" "11:50"))
+    }
+    It "finds rule breaks" {
+        $b = @(Get-JournalRuleBreaks -Entries $script:rv -Practice $false -MinRewardRisk 2 -DailyLossLimit 100)
+        $b.Count | Should -Be 3
+        ($b | Where-Object Id -eq "1").Breaks | Should -Be @("LowRR")
+        ($b | Where-Object Id -eq "2").Breaks | Should -Contain "NoStop"
+        ($b | Where-Object Id -eq "2").Breaks | Should -Contain "AfterLimit"
+        ($b | Where-Object Id -eq "3").Breaks | Should -Be @("AfterLimit")
+    }
+    It "reports no breaks without limits and with complete trades" {
+        @(Get-JournalRuleBreaks -Entries @($script:rv[2]) -Practice $false -MinRewardRisk 2 -DailyLossLimit 0).Count | Should -Be 0
+    }
+    It "sums the week Monday to Sunday" {
+        $w = Get-JournalWeek -Entries $script:rv -Date "2026-12-02" -Practice $false
+        $w.From | Should -Be "2026-11-30"
+        $w.To | Should -Be "2026-12-06"
+        $w.Group.Count | Should -Be 3
+        $w.Group.Total | Should -Be -80
+        $w.Best.Id | Should -Be "3"
+        $w.Worst.Id | Should -Be "1"
+        $w.Days[0].Result | Should -Be -80
+    }
+    It "splits by instrument, direction and weekday" {
+        $sp = Get-JournalSplits -Entries $script:rv -Practice $false
+        $sp.ByInstrument[0].Name | Should -Be "CFD"
+        $sp.ByInstrument[0].Count | Should -Be 3
+        $sp.ByWeekday[0].Name | Should -Be "0"
+    }
+}

@@ -9963,3 +9963,68 @@ function ConvertTo-IntraTimeSec {
     $mid = ([DateTimeOffset]::new([DateTime]::SpecifyKind($d, [DateTimeKind]::Utc))).ToUnixTimeSeconds()
     return [long]($mid + $h * 3600 + $mi * 60 - $GmtOffset)
 }
+
+# ---- v19.0: review - rule breaks, week, more splits ------------------------------------
+function Get-JournalRuleBreaks {
+    # closed trades of one mode and account currency; a trade can break several rules:
+    # NoStop (no stop price), NoRisk (no risk amount), LowRR (planned reward/risk below the minimum),
+    # AfterLimit (entered after the day's closed result had already reached the daily loss limit)
+    param([array]$Entries, [bool]$Practice, [string]$AccountCurrency = "EUR", [double]$MinRewardRisk = 0.0, [double]$DailyLossLimit = 0.0)
+    $mine = @(@($Entries) | Where-Object { $null -ne $_ -and [bool]$_.Practice -eq $Practice -and [string]$_.AccountCurrency -eq $AccountCurrency -and $null -ne $_.Result })
+    $out = @()
+    foreach ($e in $mine) {
+        $b = @()
+        if ($null -eq $e.Stop) { $b += "NoStop" }
+        if ($null -eq $e.RiskAmount -or [double]$e.RiskAmount -le 0) { $b += "NoRisk" }
+        if ($MinRewardRisk -gt 0 -and $null -ne $e.Stop -and $null -ne $e.Target -and $null -ne $e.Entry) {
+            $risk = [math]::Abs([double]$e.Entry - [double]$e.Stop); $gain = [math]::Abs([double]$e.Target - [double]$e.Entry)
+            if ($risk -gt 0 -and ($gain / $risk) -lt ($MinRewardRisk - 0.0001)) { $b += "LowRR" }
+        }
+        if ($DailyLossLimit -gt 0 -and $e.Date -and $e.Time) {
+            $before = 0.0
+            foreach ($o in $mine) {
+                if ($o.Id -eq $e.Id) { continue }
+                $od = if ($o.ExitDate) { [string]$o.ExitDate } else { [string]$o.Date }
+                $ot = if ($o.ExitTime) { [string]$o.ExitTime } else { [string]$o.Time }
+                if ($od -eq [string]$e.Date -and $ot -and [string]::CompareOrdinal($ot, [string]$e.Time) -le 0) { $before += [double]$o.Result }
+            }
+            if (Test-DailyLossReached -DayResult $before -Limit $DailyLossLimit) { $b += "AfterLimit" }
+        }
+        if ($b.Count -gt 0) { $out += [PSCustomObject]@{ Id = $e.Id; Date = $e.Date; Time = $e.Time; Symbol = $e.Symbol; Breaks = $b; Result = [double]$e.Result } }
+    }
+    return @($out | Sort-Object Date, Time)
+}
+
+function Get-JournalWeek {
+    # review of the calendar week (Monday to Sunday) that contains Date; trades count on their closing day
+    param([array]$Entries, [string]$Date, [bool]$Practice, [string]$AccountCurrency = "EUR")
+    $d = [DateTime]::ParseExact($Date, "yyyy-MM-dd", [System.Globalization.CultureInfo]::InvariantCulture)
+    $mon = $d.AddDays(-((([int]$d.DayOfWeek) + 6) % 7))
+    $from = $mon.ToString("yyyy-MM-dd"); $to = $mon.AddDays(6).ToString("yyyy-MM-dd")
+    $items = @(@($Entries) | Where-Object {
+        if ($null -eq $_ -or $null -eq $_.Result -or [bool]$_.Practice -ne $Practice -or [string]$_.AccountCurrency -ne $AccountCurrency) { return $false }
+        $day = if ($_.ExitDate) { [string]$_.ExitDate } else { [string]$_.Date }
+        return ([string]::CompareOrdinal($day, $from) -ge 0 -and [string]::CompareOrdinal($day, $to) -le 0)
+    })
+    $g = Get-JournalGroup -Items $items -Name ("{0} - {1}" -f $from, $to)
+    $days = @()
+    for ($i = 0; $i -lt 7; $i++) {
+        $dd = $mon.AddDays($i).ToString("yyyy-MM-dd")
+        $days += [PSCustomObject]@{ Date = $dd; Result = (Get-JournalDayResult -Entries $items -Date $dd -Practice $Practice -AccountCurrency $AccountCurrency) }
+    }
+    $best = $null; $worst = $null
+    foreach ($e in $items) { if ($null -eq $best -or [double]$e.Result -gt [double]$best.Result) { $best = $e }; if ($null -eq $worst -or [double]$e.Result -lt [double]$worst.Result) { $worst = $e } }
+    return [PSCustomObject]@{ From = $from; To = $to; Group = $g; Days = $days; Best = $best; Worst = $worst }
+}
+
+function Get-JournalSplits {
+    # more splits of the closed trades: by instrument type, direction and weekday of the entry
+    param([array]$Entries, [bool]$Practice, [string]$AccountCurrency = "EUR")
+    $closed = @(@($Entries) | Where-Object { $null -ne $_ -and [bool]$_.Practice -eq $Practice -and [string]$_.AccountCurrency -eq $AccountCurrency -and $null -ne $_.Result })
+    $mk = { param($key) @($closed | Group-Object -Property $key | Sort-Object Name | ForEach-Object { Get-JournalGroup -Items @($_.Group) -Name $_.Name }) }
+    return [PSCustomObject]@{
+        ByInstrument = & $mk { if ($_.Instrument) { $_.Instrument } else { "-" } }
+        ByDirection = & $mk { if ($_.Direction) { $_.Direction } else { "-" } }
+        ByWeekday = & $mk { $x = [DateTime]::MinValue; if ([DateTime]::TryParseExact([string]$_.Date, "yyyy-MM-dd", [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$x)) { "{0}" -f ((([int]$x.DayOfWeek) + 6) % 7) } else { "-" } }
+    }
+}
