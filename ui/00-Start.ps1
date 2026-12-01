@@ -4,7 +4,7 @@
 # ==============================================================================
 $script:StartSteps = New-Object System.Collections.Generic.List[object]
 $script:StartLastMs = 0L
-$script:StartStepTotal = 28   # rough number of Set-StartStep calls, for the progress bar
+$script:StartStepTotal = 30   # rough number of Set-StartStep calls, for the progress bar
 
 function Set-StartStep {
     # closes the running step (its time goes to the log) and names the next one

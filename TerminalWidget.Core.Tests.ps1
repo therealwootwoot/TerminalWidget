@@ -4149,3 +4149,254 @@ Describe "Fixes (17.2)" {
         $code.IndexOf("SetUnhandledExceptionMode(") | Should -BeLessThan $code.IndexOf("Show-StartSplash }")
     }
 }
+
+Describe "Intraday: levels and scanner (18.0)" {
+    BeforeAll {
+        # New York, 2026-06: UTC-4. Regular 09:30-16:00 = 13:30-20:00 UTC
+        function New-IdJson {
+            param([array]$Rows, [double]$Price, [long]$PriceTs, [string]$Currency = "USD")
+            $d = [DateTimeOffset]::new(2026, 6, 10, 0, 0, 0, [TimeSpan]::Zero).ToUnixTimeSeconds()
+            $meta = New-TestMeta -RegStart ($d + 13 * 3600 + 1800) -RegEnd ($d + 20 * 3600) -PreStart ($d + 8 * 3600) -PostEnd ($d + 24 * 3600 - 1) -GmtOffset -14400
+            $meta | Add-Member -NotePropertyName currency -NotePropertyValue $Currency
+            $meta | Add-Member -NotePropertyName symbol -NotePropertyValue "TEST"
+            $meta | Add-Member -NotePropertyName regularMarketPrice -NotePropertyValue $Price
+            $meta | Add-Member -NotePropertyName regularMarketTime -NotePropertyValue $PriceTs
+            $ts = @(); $o = @(); $h = @(); $l = @(); $c = @(); $v = @()
+            foreach ($r in $Rows) {   # day of June, UTC hour, UTC minute, O, H, L, C, V
+                $ts += [DateTimeOffset]::new(2026, 6, $r[0], $r[1], $r[2], 0, [TimeSpan]::Zero).ToUnixTimeSeconds()
+                $o += $r[3]; $h += $r[4]; $l += $r[5]; $c += $r[6]; $v += $r[7]
+            }
+            return [PSCustomObject]@{ chart = [PSCustomObject]@{ result = @([PSCustomObject]@{ meta = $meta; timestamp = $ts; indicators = [PSCustomObject]@{ quote = @([PSCustomObject]@{ open = $o; high = $h; low = $l; close = $c; volume = $v }) } }) } }
+        }
+        $rows = @(
+            @(10, 12, 0, 104, 106, 103.5, 105, 10),        # pre-market
+            @(10, 13, 30, 106, 108, 105, 107, 100),
+            @(10, 13, 35, 107, 109, 106, 108, 300),
+            @(10, 13, 45, 108, 112, 108, 111, 100)
+        )
+        $script:IdChart = ConvertFrom-IntradayChart -Json (New-IdJson -Rows $rows -Price 111 -PriceTs ([DateTimeOffset]::new(2026, 6, 10, 13, 46, 0, [TimeSpan]::Zero).ToUnixTimeSeconds()))
+        $script:IdDaily = [PSCustomObject]@{
+            Dates = [string[]]@("2026-05-29", "2026-06-01", "2026-06-05", "2026-06-08", "2026-06-09", "2026-06-10")
+            Open = [double[]]@(90, 91, 92, 99, 101, 106); High = [double[]]@(130, 115, 118, 108, 110, 112)
+            Low = [double[]]@(80, 95, 93, 97, 100, 105); Close = [double[]]@(91, 98, 97, 101, 105, 111); Volume = [double[]]@(1, 1, 1, 1, 1, 1)
+        }
+    }
+    It "computes classic pivots" {
+        $p = Get-PivotLevels -High 110 -Low 100 -Close 105
+        $p.P | Should -Be 105
+        $p.R1 | Should -Be 110
+        $p.S1 | Should -Be 100
+        $p.R2 | Should -Be 115
+        $p.S2 | Should -Be 95
+    }
+    It "reads bars with local time and session" {
+        @($script:IdChart.Bars).Count | Should -Be 4
+        $script:IdChart.Bars[0].Sess | Should -Be "PRE"
+        $script:IdChart.Bars[1].Sess | Should -Be "R"
+        $script:IdChart.Bars[1].Tod | Should -Be 34200
+        $script:IdChart.Bars[1].Date | Should -Be "2026-06-10"
+    }
+    It "takes previous day, previous week, pre-market, opening range and VWAP from the right bars" {
+        $lv = Get-IntradayLevels -Chart $script:IdChart -Daily $script:IdDaily -OpeningMinutes 15
+        $lv.SessionDate | Should -Be "2026-06-10"
+        $lv.Values.PrevHigh | Should -Be 110
+        $lv.Values.PrevLow | Should -Be 100
+        $lv.Values.PrevClose | Should -Be 105
+        $lv.Values.P | Should -Be 105
+        $lv.Values.WeekHigh | Should -Be 118
+        $lv.Values.WeekLow | Should -Be 93
+        $lv.Values.PreHigh | Should -Be 106
+        $lv.Values.OrHigh | Should -Be 109
+        $lv.Values.OrLow | Should -Be 105
+        $lv.OrComplete | Should -BeTrue
+        $lv.Values.DayHigh | Should -Be 112
+        # (320/3*100 + 323/3*300 + 331/3*100) / 500
+        [math]::Round($lv.Values.Vwap, 4) | Should -Be 108
+    }
+    It "has no VWAP without volume" {
+        $c = ConvertFrom-IntradayChart -Json (New-IdJson -Rows @(, @(10, 13, 30, 1, 2, 1, 2, 0)) -Price 2 -PriceTs 1)
+        [double]::IsNaN((Get-IntradayLevels -Chart $c -Daily $null).Values.Vwap) | Should -BeTrue
+    }
+    It "computes gap, day change, VWAP distance and relative volume" {
+        $hist = @()
+        foreach ($d in 5, 8, 9) { $hist += , @($d, 13, 30, 1, 1, 1, 1, 50); $hist += , @($d, 13, 35, 1, 1, 1, 1, 150); $hist += , @($d, 13, 45, 1, 1, 1, 1, 999) }
+        $h = ConvertFrom-IntradayChart -Json (New-IdJson -Rows $hist -Price 1 -PriceTs 1)
+        $lv = Get-IntradayLevels -Chart $script:IdChart -Daily $script:IdDaily
+        $s = Get-IntradayScan -Chart $script:IdChart -Levels $lv -History $h
+        [math]::Round($s.ChangePct, 4) | Should -Be 5.7143
+        [math]::Round($s.GapPct, 4) | Should -Be 0.9524
+        [math]::Round($s.VwapDistPct, 4) | Should -Be 2.7778
+        $s.RelVol | Should -Be 2
+    }
+    It "needs three earlier days for relative volume" {
+        $h = ConvertFrom-IntradayChart -Json (New-IdJson -Rows @(, @(9, 13, 30, 1, 1, 1, 1, 50)) -Price 1 -PriceTs 1)
+        [double]::IsNaN((Get-IntradayScan -Chart $script:IdChart -Levels (Get-IntradayLevels -Chart $script:IdChart -Daily $script:IdDaily) -History $h).RelVol) | Should -BeTrue
+    }
+    It "alerts once per level and day, in both directions, only for chosen levels" {
+        $v = @{ PrevHigh = 110.0; PrevLow = 100.0; DayHigh = 110.0 }
+        foreach ($d in Get-IntradayLevelDefs) { if (-not $v.ContainsKey($d.Key)) { $v[$d.Key] = [double]::NaN } }
+        $fired = @{}
+        $a = @(Get-LevelCrossAlerts -Symbol "x" -SessionDate "2026-06-10" -PrevPrice 109 -Price 110 -Values $v -EnabledKeys @("PrevHigh", "PrevLow", "DayHigh") -Fired $fired)
+        $a.Count | Should -Be 1
+        $a[0].Up | Should -BeTrue
+        @(Get-LevelCrossAlerts -Symbol "x" -SessionDate "2026-06-10" -PrevPrice 111 -Price 109 -Values $v -EnabledKeys @("PrevHigh") -Fired $fired).Count | Should -Be 0
+        @(Get-LevelCrossAlerts -Symbol "x" -SessionDate "2026-06-11" -PrevPrice 101 -Price 99 -Values $v -EnabledKeys @("PrevLow") -Fired $fired).Count | Should -Be 1
+        @(Get-LevelCrossAlerts -Symbol "y" -SessionDate "2026-06-10" -PrevPrice 109 -Price 111 -Values $v -EnabledKeys @() -Fired $fired).Count | Should -Be 0
+        @(Get-LevelCrossAlerts -Symbol "y" -SessionDate "2026-06-10" -PrevPrice ([double]::NaN) -Price 111 -Values $v -EnabledKeys @("PrevHigh") -Fired $fired).Count | Should -Be 0
+    }
+    It "keeps at most ten symbols without duplicates" {
+        $s = @(Get-IntradaySymbolList @("nvda, sap.de NVDA", "a b c d e f g h i j k"))
+        $s.Count | Should -Be 10
+        $s[1] | Should -Be "SAP.DE"
+    }
+}
+
+Describe "Intraday: fees and position size (18.0)" {
+    BeforeAll { $script:Fees = @{}; foreach ($p in Get-DefaultFeeProfiles) { $script:Fees[$p.Id] = $p } }
+    It "applies minimum and maximum per order" {
+        Get-OrderFee -FeeProfile $script:Fees["ibkr-eu-fixed"] -Qty 100 -Price 50 | Should -Be 3
+        Get-OrderFee -FeeProfile $script:Fees["ibkr-eu-tiered"] -Qty 100 -Price 50 | Should -Be 2.5
+        Get-OrderFee -FeeProfile $script:Fees["ibkr-eu-tiered"] -Qty 2000 -Price 50 | Should -Be 29
+        Get-OrderFee -FeeProfile $script:Fees["ibkr-us-fixed"] -Qty 1000 -Price 10 | Should -Be 5
+        [math]::Round((Get-OrderFee -FeeProfile $script:Fees["ibkr-us-fixed"] -Qty 1 -Price 20), 4) | Should -Be 0.2
+        Get-OrderFee -FeeProfile $script:Fees["ibkr-opt-us"] -Qty 1 -Price 2 -Multiplier 100 | Should -Be 1
+    }
+    It "matches the Trading 212 CFD currency fee example (0.5 % of the converted result)" {
+        $c = Get-TradeCosts -FeeProfile $script:Fees["t212-cfd"] -Qty 1 -Entry 135.38 -Exit 100 -Foreign $true
+        [math]::Round($c.FxFee, 2) | Should -Be 0.18
+        [math]::Round($c.Net, 2) | Should -Be -35.56
+    }
+    It "charges the Trading 212 Invest currency fee on both trade values" {
+        $c = Get-TradeCosts -FeeProfile $script:Fees["t212-invest"] -Qty 10 -Entry 100 -Exit 110 -FxRate 0.9 -Foreign $true
+        [math]::Round($c.FxFee, 4) | Should -Be 2.835
+        [math]::Round($c.Net, 4) | Should -Be 87.165
+        (Get-TradeCosts -FeeProfile $script:Fees["t212-invest"] -Qty 10 -Entry 100 -Exit 110).FxFee | Should -Be 0
+    }
+    It "sizes a CFD without costs" {
+        $p = Get-PositionPlan -Type CFD -Entry 100 -Stop 98 -Target 104 -MaxRisk 100 -FeeProfile $script:Fees["manual"] -Leverage 5
+        $p.Qty | Should -Be 50
+        $p.RiskAmount | Should -Be 100
+        $p.RewardAmount | Should -Be 200
+        $p.RewardRisk | Should -Be 2
+        $p.Margin | Should -Be 1000
+        $p.BreakEven | Should -Be 100
+    }
+    It "includes both commissions in the size" {
+        $p = Get-PositionPlan -Type Stock -Entry 50 -Stop 49 -MaxRisk 100 -FeeProfile $script:Fees["ibkr-eu-fixed"]
+        $p.Qty | Should -Be 94
+        $p.RiskAmount | Should -Be 100
+    }
+    It "finds the break-even price after fees" {
+        $p = Get-PositionPlan -Type Stock -Entry 50 -Stop 49 -MaxRisk 100 -Qty 100 -FeeProfile $script:Fees["ibkr-eu-fixed"]
+        [math]::Round($p.BreakEven, 4) | Should -Be 50.06
+        [math]::Round($p.RiskAmount, 2) | Should -Be 106
+        $s = Get-PositionPlan -Type Stock -Direction Short -Entry 50 -Stop 51 -MaxRisk 100 -Qty 100 -FeeProfile $script:Fees["ibkr-eu-fixed"]
+        [math]::Round($s.BreakEven, 4) | Should -Be 49.94
+    }
+    It "converts the currency and counts the spread" {
+        # per unit: (2 + 0.5) * 0.8 = 2 account units
+        $p = Get-PositionPlan -Type CFD -Entry 100 -Stop 98 -MaxRisk 100 -FxRate 0.8 -Spread 0.5 -FeeProfile $script:Fees["manual"] -Step 0.1
+        $p.Qty | Should -Be 50
+        [math]::Round($p.BreakEven, 4) | Should -Be 100.5
+    }
+    It "covers futures with tick values and options with the premium" {
+        Get-ContractMultiplier -TickSize 0.25 -TickValue 12.5 | Should -Be 50
+        $f = Get-PositionPlan -Type Future -Entry 5000 -Stop 4996 -MaxRisk 500 -Multiplier 50 -MarginPerUnit 12000 -FeeProfile $script:Fees["manual"]
+        $f.Qty | Should -Be 2
+        $f.Margin | Should -Be 24000
+        $o = Get-PositionPlan -Type Option -Direction Short -Entry 2 -Stop ([double]::NaN) -MaxRisk 500 -Multiplier 100 -FeeProfile $script:Fees["ibkr-opt-us"]
+        $o.Direction | Should -Be "Long"
+        $o.Qty | Should -Be 2     # 2 x 200 + one order fee 1.30 = 401.30; 3 would be 601.95
+        [math]::Round($o.RiskAmount, 2) | Should -Be 401.3
+    }
+    It "gives no size without a usable stop and warns" {
+        $p = Get-PositionPlan -Type CFD -Entry 100 -Stop 101 -MaxRisk 100 -FeeProfile $script:Fees["manual"]
+        $p.StopState | Should -Be "wrong"
+        [double]::IsNaN($p.SuggestedQty) | Should -BeTrue
+        @(Get-RuleWarnings -Plan $p -MaxRisk 100) | Should -Contain "StopSide"
+        @(Get-RuleWarnings -Plan (Get-PositionPlan -Type CFD -Entry 100 -MaxRisk 100) -MaxRisk 100) | Should -Contain "NoStop"
+    }
+    It "warns about risk, reward/risk, margin and the daily limit" {
+        $p = Get-PositionPlan -Type CFD -Entry 100 -Stop 98 -Target 101 -MaxRisk 100 -Qty 80 -FeeProfile $script:Fees["manual"]
+        $w = @(Get-RuleWarnings -Plan $p -MaxRisk 100 -MinRewardRisk 2 -AccountSize 5000 -DayResult -150 -DailyLossLimit 150)
+        $w | Should -Contain "RiskTooHigh"
+        $w | Should -Contain "LowRewardRisk"
+        $w | Should -Contain "MarginAboveAccount"
+        $w | Should -Contain "DailyLimit"
+        Test-DailyLossReached -DayResult -149 -Limit 150 | Should -BeFalse
+        Get-MaxRiskAmount -Mode Percent -Value 1 -AccountSize 5000 | Should -Be 50
+    }
+    It "keeps edited fee values and restores new profiles" {
+        $m = @(Merge-FeeProfiles -Saved @([PSCustomObject]@{ Id = "ibkr-eu-fixed"; Min = 4.5; Checked = "2027-01-01" }))
+        $m.Count | Should -Be @(Get-DefaultFeeProfiles).Count
+        $e = $m | Where-Object { $_.Id -eq "ibkr-eu-fixed" }
+        $e.Min | Should -Be 4.5
+        $e.Percent | Should -Be 0.05
+        $e.Checked | Should -Be "2027-01-01"
+    }
+}
+
+Describe "Intraday: journal (18.0)" {
+    BeforeAll {
+        function New-Jr { param($Date, $Time, $Result, $Risk, $Setup, [bool]$Practice = $true, $Cur = "EUR")
+            ConvertTo-JournalEntry ([PSCustomObject]@{ Symbol = "nvda"; Date = $Date; Time = $Time; ExitDate = $Date; ExitTime = $Time; Result = $Result; RiskAmount = $Risk; Setup = $Setup; Practice = $Practice; AccountCurrency = $Cur }) }
+        $script:Jr = @(
+            (New-Jr "2026-06-01" "15:35" 100 50 "Ausbruch"),
+            (New-Jr "2026-06-01" "15:50" -50 50 "Ausbruch"),
+            (New-Jr "2026-06-02" "16:10" -80 40 "Pullback"),
+            (New-Jr "2026-06-03" "16:20" 60 40 "Pullback"),
+            (New-Jr "2026-06-03" "16:30" $null 40 "Pullback"),
+            (New-Jr "2026-06-03" "17:00" -999 40 "x" $false),
+            (New-Jr "2026-06-03" "17:00" 5 1 "x" $true "USD")
+        )
+    }
+    It "reads numbers typed with comma or point" {
+        ConvertFrom-UserNumber "1.234,5" | Should -Be 1234.5
+        ConvertFrom-UserNumber "1,234.5" | Should -Be 1234.5
+        ConvertFrom-UserNumber "0,9" | Should -Be 0.9
+        [double]::IsNaN((ConvertFrom-UserNumber "")) | Should -BeTrue
+        [double]::IsNaN((ConvertFrom-UserNumber "abc")) | Should -BeTrue
+    }
+    It "fills risk, costs and result of a journal entry and keeps a typed result" {
+        $fp = Get-DefaultFeeProfiles | Where-Object { $_.Id -eq "manual" } | Select-Object -First 1
+        $e = ConvertTo-JournalEntry ([PSCustomObject]@{ Date = "2026-12-01"; Symbol = "x"; Instrument = "Stock"; Direction = "Long"; Qty = 10; Entry = 100; Stop = 98; Exit = 104; Currency = "EUR"; AccountCurrency = "EUR"; FeeProfileId = "manual" })
+        $e = Complete-JournalEntry -Entry $e -FeeProfile $fp
+        $e.RiskAmount | Should -Be 20
+        $e.Result | Should -Be 40
+        $e.Fees | Should -Be 0
+        $e.ExitDate | Should -Be "2026-12-01"
+        $e.Exit = $null
+        (Complete-JournalEntry -Entry $e -FeeProfile $fp).Result | Should -BeNullOrEmpty
+        $m = ConvertTo-JournalEntry ([PSCustomObject]@{ Date = "2026-12-01"; Symbol = "x"; Result = -12.5; ResultManual = $true })
+        (Complete-JournalEntry -Entry $m -FeeProfile $fp).Result | Should -Be -12.5
+    }
+    It "rejects entries without symbol or date" {
+        ConvertTo-JournalEntry ([PSCustomObject]@{ Symbol = "A"; Date = "1.6.2026" }) | Should -BeNullOrEmpty
+        $script:Jr[0].Symbol | Should -Be "NVDA"
+    }
+    It "counts practice and real trades separately" {
+        $s = Get-JournalStats -Entries $script:Jr -Practice $true
+        $s.Overall.Count | Should -Be 4
+        $s.Overall.WinRate | Should -Be 50
+        $s.Overall.Total | Should -Be 30
+        # R: 2, -1, -2, 1.5
+        $s.Overall.AvgR | Should -Be 0.125
+        $s.Open | Should -Be 1
+        $s.OtherCurrency | Should -Be 1
+        (Get-JournalStats -Entries $script:Jr -Practice $false).Overall.Total | Should -Be -999
+    }
+    It "builds the profit curve and the drawdown" {
+        $s = Get-JournalStats -Entries $script:Jr -Practice $true
+        ($s.Curve -join ",") | Should -Be "100,50,-30,30"
+        $s.MaxDrawdown | Should -Be 130
+    }
+    It "groups by setup and hour of entry" {
+        $s = Get-JournalStats -Entries $script:Jr -Practice $true
+        ($s.BySetup | Where-Object { $_.Name -eq "Ausbruch" }).Total | Should -Be 50
+        ($s.ByHour | Where-Object { $_.Name -eq "16:00" }).Count | Should -Be 2
+    }
+    It "sums the day for the loss banner" {
+        Get-JournalDayResult -Entries $script:Jr -Date "2026-06-03" -Practice $true | Should -Be 60
+        Get-JournalDayResult -Entries $script:Jr -Date "2026-06-03" -Practice $false | Should -Be -999
+    }
+}

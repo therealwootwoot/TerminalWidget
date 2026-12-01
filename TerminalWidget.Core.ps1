@@ -1234,7 +1234,7 @@ function Get-DataMigrationAction {
 function Get-DataFileNames {
     # v5.5: cash, savings plans, drawings and notes travel with export / import too
     return @("config.json", "portfolio.json", "alerts.json", "transactions.json", "intraday_cache.json", "quote_cache.json", "profiles.json", "events.json", "alert-log.json",
-        "cash.json", "savingsplans.json", "drawings.json", "notes.json", "news.json")
+        "cash.json", "savingsplans.json", "drawings.json", "notes.json", "news.json", "intraday.json", "intraday-journal.json")
 }
 
 # ------------------------------------------------------------------------------
@@ -3148,6 +3148,7 @@ function Get-TerminalFunctions {
         "CASH"   = @{ Scope = "G";  Desc = "Cash-Konto des Depots (Einzahlung, Auszahlung, Kontostand)" }
         "SPAR"   = @{ Scope = "G";  Desc = "Sparpläne (monatliche Käufe automatisch buchen)" }
         "REBAL"  = @{ Scope = "G";  Desc = "Zielgewichte und Rebalancing-Vorschlag" }
+        "INTRA"  = @{ Scope = "G";  Desc = "Intraday-Lernfenster: Marken, Risikorechner, Scanner, Journal" }
         "RISK"   = @{ Scope = "G";  Desc = "Risiko: Drawdown, Volatilität, Sharpe, Beta, Korrelation" }
         "IBKR"   = @{ Scope = "G";  Desc = "IBKR-Import: Trades, Dividenden und Positionen per Flex-Bericht holen (nur lesen)" }
         "FXE"    = @{ Scope = "G";  Desc = "Währungseffekt: welcher Teil des Ergebnisses kommt vom Kurs, welcher vom Wechselkurs" }
@@ -9013,4 +9014,558 @@ function Add-SuggestedNewsSources {
     # adds the suggestions that are not there yet (by address), switched on
     param($Sources)
     return @(ConvertTo-NewsSourceList (@($Sources) + @(Get-SuggestedNewsSources)))
+}
+
+# ==============================================================================
+# v18.0: intraday learning window - levels, scanner, level alerts, position size,
+# fees, journal. Pure logic; the window is in ui\12j-Intraday*.ps1.
+# Nothing here places orders or gives buy / sell signals.
+# ==============================================================================
+
+# ---- data ----------------------------------------------------------------------
+function ConvertFrom-IntradayChart {
+    # Yahoo chart JSON (intraday interval) -> bars with local day, time of day and session
+    param($Json)
+    $r = Get-ChartResult $Json
+    if ($null -eq $r -or $null -eq $r.meta) { return $null }
+    $meta = $r.meta
+    $raw = [string]$meta.currency
+    $unit = [double](Normalize-CurrencyAndPrice -Price 1.0 -RawCurrency $raw).Price
+    $cur = [string](Normalize-CurrencyAndPrice -Price 1.0 -RawCurrency $raw).Currency
+    $tp = Get-TradingPeriodInfo -Meta $meta
+    $gmt = if ($null -ne $meta.gmtoffset) { [int]$meta.gmtoffset } else { 0 }
+    $bars = New-Object System.Collections.Generic.List[object]
+    if ($null -ne $r.timestamp -and $null -ne $r.indicators -and $null -ne $r.indicators.quote) {
+        $q = @($r.indicators.quote)[0]
+        $ts = @($r.timestamp); $o = @($q.open); $h = @($q.high); $l = @($q.low); $c = @($q.close); $v = @($q.volume)
+        for ($i = 0; $i -lt [math]::Min($ts.Count, $c.Count); $i++) {
+            if ($null -eq $c[$i] -or [double]$c[$i] -le 0) { continue }
+            $sec = [long]$ts[$i]
+            $off = if ($null -ne $tp) { Get-TpOffsetAt -Tp $tp -TsSec $sec } else { $gmt }
+            $local = $sec + $off
+            $cl = [double]$c[$i] * $unit
+            $op = if ($i -lt $o.Count -and $null -ne $o[$i]) { [double]$o[$i] * $unit } else { $cl }
+            $hi = if ($i -lt $h.Count -and $null -ne $h[$i]) { [double]$h[$i] * $unit } else { [math]::Max($op, $cl) }
+            $lo = if ($i -lt $l.Count -and $null -ne $l[$i]) { [double]$l[$i] * $unit } else { [math]::Min($op, $cl) }
+            $sess = Get-BarSession -TsSec $sec -Tp $tp
+            # single off-exchange prints give long wicks outside the regular session (same repair as the main chart)
+            if ($sess -ne "R") {
+                $top = [math]::Max($op, $cl); $bot = [math]::Min($op, $cl)
+                if ($hi -gt ($top * 1.01)) { $hi = $top }
+                if ($lo -lt ($bot * 0.99)) { $lo = $bot }
+            }
+            $bars.Add([PSCustomObject]@{
+                Ts = $sec * 1000L; Date = [DateTimeOffset]::FromUnixTimeSeconds($local).UtcDateTime.ToString("yyyy-MM-dd")
+                Tod = [int]($local % 86400); Sess = $sess; Ext = ($sess -ne "R")
+                Open = $op; High = $hi; Low = $lo; Close = $cl
+                Volume = $(if ($i -lt $v.Count -and $null -ne $v[$i]) { [double]$v[$i] } else { 0.0 })
+            })
+        }
+    }
+    $price = if ($null -ne $meta.regularMarketPrice) { [double]$meta.regularMarketPrice * $unit } else { 0.0 }
+    $priceTs = if ($null -ne $meta.regularMarketTime) { [long]$meta.regularMarketTime } else { 0L }
+    # outside the regular session the newest bar is the newer price
+    if ($bars.Count -gt 0) {
+        $last = $bars[$bars.Count - 1]
+        if ($price -le 0 -or ($last.Sess -ne "R" -and [long]($last.Ts / 1000) -gt $priceTs)) { $price = $last.Close; $priceTs = [long]($last.Ts / 1000) }
+    }
+    return [PSCustomObject]@{
+        Symbol = [string]$meta.symbol; Name = $(if ($meta.shortName) { [string]$meta.shortName } else { [string]$meta.symbol })
+        Currency = $cur; Exchange = $(if ($null -ne $tp) { [string]$tp.Exchange } else { [string]$meta.exchangeName })
+        Price = $price; PriceTs = $priceTs; Tp = $tp; GmtOffset = $gmt; Bars = $bars.ToArray()
+    }
+}
+
+function Get-PivotLevels {
+    # classic floor pivots from the previous day
+    param([double]$High, [double]$Low, [double]$Close)
+    $p = ($High + $Low + $Close) / 3.0
+    return [PSCustomObject]@{ P = $p; R1 = 2 * $p - $Low; S1 = 2 * $p - $High; R2 = $p + ($High - $Low); S2 = $p - ($High - $Low) }
+}
+
+function Get-IntradayLevelDefs {
+    # Key; German label; English label; can raise a level alert (moving extremes cannot)
+    $defs = @(
+        @("PrevHigh", "Vortageshoch", "Previous day high", $true), @("PrevLow", "Vortagestief", "Previous day low", $true), @("PrevClose", "Vortagesschluss", "Previous close", $true),
+        @("R2", "Pivot R2", "Pivot R2", $true), @("R1", "Pivot R1", "Pivot R1", $true), @("P", "Pivot P", "Pivot P", $true), @("S1", "Pivot S1", "Pivot S1", $true), @("S2", "Pivot S2", "Pivot S2", $true),
+        @("WeekHigh", "Vorwochenhoch", "Previous week high", $true), @("WeekLow", "Vorwochentief", "Previous week low", $true),
+        @("PreHigh", "Vorbörse Hoch", "Pre-market high", $true), @("PreLow", "Vorbörse Tief", "Pre-market low", $true),
+        @("OrHigh", "Eröffnungsspanne Hoch", "Opening range high", $true), @("OrLow", "Eröffnungsspanne Tief", "Opening range low", $true),
+        @("Vwap", "VWAP", "VWAP", $true),
+        @("Open", "Eröffnung", "Open", $false), @("DayHigh", "Tageshoch", "Day high", $false), @("DayLow", "Tagestief", "Day low", $false)
+    )
+    return @(foreach ($d in $defs) { [PSCustomObject]@{ Key = $d[0]; De = $d[1]; En = $d[2]; CanAlert = [bool]$d[3] } })
+}
+
+function Get-IntradayLevels {
+    # Chart: ConvertFrom-IntradayChart; Daily: ConvertFrom-YahooOhlc (daily bars).
+    # The "session day" is the day of the newest intraday bar. Missing values are NaN.
+    param($Chart, $Daily, [int]$OpeningMinutes = 15, [long]$NowSec = 0)
+    $v = @{}; foreach ($d in Get-IntradayLevelDefs) { $v[$d.Key] = [double]::NaN }
+    $res = [PSCustomObject]@{ SessionDate = ""; Values = $v; OrComplete = $false; HasRegular = $false }
+    if ($null -eq $Chart -or @($Chart.Bars).Count -eq 0) { return $res }
+    $bars = @($Chart.Bars)
+    $day = [string]$bars[$bars.Count - 1].Date
+    $res.SessionDate = $day
+    $today = @($bars | Where-Object { $_.Date -eq $day })
+    $reg = @($today | Where-Object { $_.Sess -eq "R" })
+    $pre = @($today | Where-Object { $_.Sess -eq "PRE" })
+    if ($pre.Count -gt 0) {
+        $v.PreHigh = [double]($pre | Measure-Object -Property High -Maximum).Maximum
+        $v.PreLow = [double]($pre | Measure-Object -Property Low -Minimum).Minimum
+    }
+    if ($reg.Count -gt 0) {
+        $res.HasRegular = $true
+        $v.Open = [double]$reg[0].Open
+        $v.DayHigh = [double]($reg | Measure-Object -Property High -Maximum).Maximum
+        $v.DayLow = [double]($reg | Measure-Object -Property Low -Minimum).Minimum
+        $start = if ($null -ne $Chart.Tp -and -not $Chart.Tp.Is247) { [int]$Chart.Tp.RegStartTod } else { [int]$reg[0].Tod }
+        $end = $start + 60 * $OpeningMinutes
+        $or = @($reg | Where-Object { $_.Tod -ge $start -and $_.Tod -lt $end })
+        if ($or.Count -gt 0) {
+            $v.OrHigh = [double]($or | Measure-Object -Property High -Maximum).Maximum
+            $v.OrLow = [double]($or | Measure-Object -Property Low -Minimum).Minimum
+        }
+        $done = (@($reg | Where-Object { $_.Tod -ge $end }).Count -gt 0)
+        if (-not $done -and $NowSec -gt 0) {
+            $off = if ($null -ne $Chart.Tp) { Get-TpOffsetAt -Tp $Chart.Tp -TsSec $NowSec } else { [int]$Chart.GmtOffset }
+            $nowDay = [DateTimeOffset]::FromUnixTimeSeconds($NowSec + $off).UtcDateTime.ToString("yyyy-MM-dd")
+            $done = ([string]::CompareOrdinal($nowDay, $day) -gt 0) -or ($nowDay -eq $day -and (($NowSec + $off) % 86400) -ge $end)
+        }
+        $res.OrComplete = [bool]$done
+        $vw = @(Compute-Vwap -Series $reg -GmtOffsetSec ([int]$Chart.GmtOffset))
+        if ($vw.Count -gt 0) { $v.Vwap = [double]$vw[$vw.Count - 1] }
+    }
+    if ($null -ne $Daily -and @($Daily.Dates).Count -gt 0) {
+        $dates = [string[]]$Daily.Dates
+        $pi0 = -1
+        for ($i = 0; $i -lt $dates.Count; $i++) { if ([string]::CompareOrdinal($dates[$i], $day) -lt 0) { $pi0 = $i } }
+        if ($pi0 -ge 0) {
+            $v.PrevHigh = [double]$Daily.High[$pi0]; $v.PrevLow = [double]$Daily.Low[$pi0]; $v.PrevClose = [double]$Daily.Close[$pi0]
+            $pv = Get-PivotLevels -High $v.PrevHigh -Low $v.PrevLow -Close $v.PrevClose
+            $v.P = $pv.P; $v.R1 = $pv.R1; $v.R2 = $pv.R2; $v.S1 = $pv.S1; $v.S2 = $pv.S2
+        }
+        $inv = [System.Globalization.CultureInfo]::InvariantCulture
+        $dt = [DateTime]::ParseExact($day, "yyyy-MM-dd", $inv)
+        $monday = $dt.AddDays(-((([int]$dt.DayOfWeek) + 6) % 7))
+        $from = $monday.AddDays(-7).ToString("yyyy-MM-dd"); $to = $monday.ToString("yyyy-MM-dd")
+        $wh = [double]::NaN; $wl = [double]::NaN
+        for ($i = 0; $i -lt $dates.Count; $i++) {
+            if ([string]::CompareOrdinal($dates[$i], $from) -lt 0 -or [string]::CompareOrdinal($dates[$i], $to) -ge 0) { continue }
+            if ([double]::IsNaN($wh) -or $Daily.High[$i] -gt $wh) { $wh = [double]$Daily.High[$i] }
+            if ([double]::IsNaN($wl) -or $Daily.Low[$i] -lt $wl) { $wl = [double]$Daily.Low[$i] }
+        }
+        $v.WeekHigh = $wh; $v.WeekLow = $wl
+    }
+    return $res
+}
+
+function Get-IntradayScan {
+    # gap, day change, relative volume (completed bars up to the same time of day, at least 3 earlier days), distance to VWAP
+    param($Chart, $Levels, $History = $null)
+    $o = [PSCustomObject]@{ Price = [double]::NaN; ChangePct = [double]::NaN; GapPct = [double]::NaN; RelVol = [double]::NaN; VwapDistPct = [double]::NaN }
+    if ($null -eq $Chart -or $null -eq $Levels) { return $o }
+    $v = $Levels.Values
+    if ($Chart.Price -gt 0) { $o.Price = [double]$Chart.Price }
+    if (-not [double]::IsNaN($v.PrevClose) -and $v.PrevClose -gt 0) {
+        if (-not [double]::IsNaN($o.Price)) { $o.ChangePct = ($o.Price / $v.PrevClose - 1.0) * 100.0 }
+        if (-not [double]::IsNaN($v.Open)) { $o.GapPct = ($v.Open / $v.PrevClose - 1.0) * 100.0 }
+    }
+    if (-not [double]::IsNaN($v.Vwap) -and $v.Vwap -gt 0 -and -not [double]::IsNaN($o.Price)) { $o.VwapDistPct = ($o.Price / $v.Vwap - 1.0) * 100.0 }
+    if ($null -ne $History -and $Levels.HasRegular) {
+        $day = $Levels.SessionDate
+        $todayReg = @(@($Chart.Bars) | Where-Object { $_.Date -eq $day -and $_.Sess -eq "R" })
+        if ($todayReg.Count -ge 2) {
+            $cut = [int]$todayReg[$todayReg.Count - 1].Tod   # the newest bar is still forming
+            $now = 0.0; foreach ($b in $todayReg) { if ($b.Tod -lt $cut) { $now += $b.Volume } }
+            $sum = @{}
+            foreach ($b in @($History.Bars)) {
+                if ($b.Sess -ne "R" -or [string]::CompareOrdinal([string]$b.Date, $day) -ge 0 -or $b.Tod -ge $cut) { continue }
+                $sum[$b.Date] = [double]$sum[$b.Date] + [double]$b.Volume
+            }
+            $vals = @($sum.Values | Where-Object { $_ -gt 0 })
+            if ($vals.Count -ge 3 -and $now -gt 0) {
+                $avg = [double]($vals | Measure-Object -Average).Average
+                if ($avg -gt 0) { $o.RelVol = $now / $avg }
+            }
+        }
+    }
+    return $o
+}
+
+function Get-LevelCrossAlerts {
+    # a level is hit when the price moves from one side to it or through it between two refreshes.
+    # Fired: hashtable "SYM|date|level" (one alert per level and day); it is updated.
+    param([string]$Symbol, [string]$SessionDate, [double]$PrevPrice, [double]$Price, $Values, [string[]]$EnabledKeys, [hashtable]$Fired)
+    $out = @()
+    if ([double]::IsNaN($PrevPrice) -or [double]::IsNaN($Price) -or $PrevPrice -le 0 -or $Price -le 0 -or -not $SessionDate) { return $out }
+    foreach ($d in Get-IntradayLevelDefs) {
+        if (-not $d.CanAlert -or $EnabledKeys -notcontains $d.Key) { continue }
+        $lv = [double]$Values[$d.Key]
+        if ([double]::IsNaN($lv)) { continue }
+        $up = ($PrevPrice -lt $lv -and $Price -ge $lv)
+        $down = ($PrevPrice -gt $lv -and $Price -le $lv)
+        if (-not ($up -or $down)) { continue }
+        $key = "{0}|{1}|{2}" -f $Symbol.ToUpper(), $SessionDate, $d.Key
+        if ($Fired.ContainsKey($key)) { continue }
+        $Fired[$key] = $true
+        $out += [PSCustomObject]@{ Symbol = $Symbol.ToUpper(); Key = $d.Key; Level = $lv; Up = $up; Price = $Price }
+    }
+    return $out
+}
+
+function Get-PriceAgeText {
+    param([long]$PriceTs, [long]$NowSec, [string]$Language = "DE")
+    if ($PriceTs -le 0) { return "-" }
+    $s = [math]::Max(0, $NowSec - $PriceTs)
+    if ($s -lt 90) { return ("{0} s" -f [int]$s) }
+    if ($s -lt 5400) { return ("{0} min" -f [int][math]::Round($s / 60.0)) }
+    if ($s -lt 172800) { return ("{0} h" -f [int][math]::Round($s / 3600.0)) }
+    return ("{0} {1}" -f [int][math]::Floor($s / 86400.0), $(if ($Language -eq "EN") { "days" } else { "Tage" }))
+}
+
+function Get-IntradaySymbolList {
+    # up to 10 symbols, upper case, no duplicates
+    param($Items)
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($x in @($Items)) {
+        foreach ($p in @(([string]$x) -split '[\s,;]+')) {
+            $s = $p.Trim().ToUpperInvariant()
+            if ($s -match '^[A-Z0-9\^][A-Z0-9\.\-=\^]{0,19}$' -and -not $out.Contains($s) -and $out.Count -lt 10) { $out.Add($s) }
+        }
+    }
+    return $out.ToArray()
+}
+
+# ---- fees and position size ------------------------------------------------------
+function New-FeeProfile {
+    param([string]$Id, [string]$Name, [string]$Type, [double]$PerUnit = 0, [double]$Percent = 0, [double]$Min = 0, [double]$MaxPercent = 0, [double]$Max = 0, [double]$FxValuePct = 0, [double]$FxResultPct = 0, [string]$Checked = "", [string]$Source = "", [string]$Note = "")
+    return [PSCustomObject]@{ Id = $Id; Name = $Name; Type = $Type; PerUnit = $PerUnit; Percent = $Percent; Min = $Min; MaxPercent = $MaxPercent; Max = $Max; ExtraPerOrder = 0.0; ExtraPerUnit = 0.0; FxValuePct = $FxValuePct; FxResultPct = $FxResultPct; Checked = $Checked; Source = $Source; Note = $Note }
+}
+
+function Get-DefaultFeeProfiles {
+    # Commission amounts are in the currency of the instrument. Checked 2026-12-01; all values can be edited in the window.
+    $d = "2026-12-01"
+    $t212 = "helpcentre.trading212.com"
+    $ib = "interactivebrokers.ie/en/pricing"
+    return @(
+        (New-FeeProfile -Id "t212-cfd" -Name "Trading 212 CFD" -Type "CFD" -FxResultPct 0.5 -Checked $d -Source $t212 -Note "Spread und Übernachtzinsen kommen dazu (laut App je Produkt).")
+        (New-FeeProfile -Id "ibkr-cfd-us" -Name "IBKR CFD US-Aktien" -Type "CFD" -PerUnit 0.005 -Min 1 -Checked $d -Source "interactivebrokers.co.uk/en/pricing/commissions-cfd-share.php" -Note "Britische IBKR-Seite; Spread, Finanzierung und Währungstausch nicht enthalten.")
+        (New-FeeProfile -Id "ibkr-cfd-eur" -Name "IBKR CFD Europa (EUR)" -Type "CFD" -Percent 0.05 -Min 3 -Checked $d -Source "interactivebrokers.co.uk/en/pricing/commissions-cfd-share.php" -Note "Britische IBKR-Seite; Spread, Finanzierung und Währungstausch nicht enthalten.")
+        (New-FeeProfile -Id "t212-invest" -Name "Trading 212 Invest (Aktien/ETFs)" -Type "Stock" -FxValuePct 0.15 -Checked $d -Source $t212 -Note "Steuern und Börsenabgaben je Markt nicht enthalten.")
+        (New-FeeProfile -Id "ibkr-us-fixed" -Name "IBKR US-Aktien Fixed" -Type "Stock" -PerUnit 0.005 -Min 1 -MaxPercent 1 -Checked $d -Source $ib -Note "Währungstausch nicht enthalten.")
+        (New-FeeProfile -Id "ibkr-us-tiered" -Name "IBKR US-Aktien Tiered (erste Stufe)" -Type "Stock" -PerUnit 0.0035 -Min 0.35 -MaxPercent 1 -Checked $d -Source $ib -Note "Börsen-, Clearing- und Abgaben kommen dazu (Felder 'Zusatz').")
+        (New-FeeProfile -Id "ibkr-eu-fixed" -Name "IBKR DE/AT-Aktien Fixed (SmartRouting)" -Type "Stock" -Percent 0.05 -Min 3 -Checked $d -Source $ib -Note "Währungstausch nicht enthalten.")
+        (New-FeeProfile -Id "ibkr-eu-tiered" -Name "IBKR DE/AT-Aktien Tiered (erste Stufe)" -Type "Stock" -Percent 0.05 -Min 1.25 -Max 29 -Checked $d -Source $ib -Note "Börsen- und Clearingentgelte kommen dazu (Felder 'Zusatz').")
+        (New-FeeProfile -Id "ibkr-opt-us" -Name "IBKR US-Optionen Fixed" -Type "Option" -PerUnit 0.65 -Min 1 -Checked $d -Source "interactivebrokers.ie/en/pricing/commissions-home.php" -Note "Obergrenze je Kontrakt; Abgaben können dazukommen.")
+        (New-FeeProfile -Id "ibkr-fut-us" -Name "IBKR US-Futures Fixed" -Type "Future" -PerUnit 0.85 -Checked $d -Source "interactivebrokers.ie/en/pricing/commissions-home.php" -Note "Obergrenze je Kontrakt; Börsengebühren kommen dazu (Felder 'Zusatz').")
+        (New-FeeProfile -Id "manual" -Name "Ohne Gebühren / selbst eingetragen" -Type "Any")
+    )
+}
+
+function Merge-FeeProfiles {
+    # saved (edited) values win; profiles added in later versions appear automatically
+    param($Saved)
+    $num = @("PerUnit", "Percent", "Min", "MaxPercent", "Max", "ExtraPerOrder", "ExtraPerUnit", "FxValuePct", "FxResultPct")
+    $out = @()
+    foreach ($def in Get-DefaultFeeProfiles) {
+        $s = @(@($Saved) | Where-Object { $null -ne $_ -and [string]$_.Id -eq $def.Id }) | Select-Object -First 1
+        if ($null -ne $s) {
+            foreach ($n in $num) { if ($null -ne $s.PSObject.Properties[$n]) { $def.$n = [math]::Max(0.0, [double]$s.$n) } }
+            if ($null -ne $s.PSObject.Properties["Checked"]) { $def.Checked = [string]$s.Checked }
+        }
+        $out += $def
+    }
+    return $out
+}
+
+function Get-OrderFee {
+    # commission of ONE order in the currency of the instrument
+    param($FeeProfile, [double]$Qty, [double]$Price, [double]$Multiplier = 1)
+    if ($null -eq $FeeProfile -or $Qty -le 0) { return 0.0 }
+    $value = $Qty * [math]::Max(0.0, $Price) * $Multiplier
+    $fee = [double]$FeeProfile.PerUnit * $Qty + [double]$FeeProfile.Percent / 100.0 * $value
+    if ($fee -lt [double]$FeeProfile.Min) { $fee = [double]$FeeProfile.Min }
+    # a percent cap also wins over the minimum (IBKR US shares)
+    if ([double]$FeeProfile.MaxPercent -gt 0) { $fee = [math]::Min($fee, [double]$FeeProfile.MaxPercent / 100.0 * $value) }
+    if ([double]$FeeProfile.Max -gt 0) { $fee = [math]::Min($fee, [double]$FeeProfile.Max) }
+    return $fee + [double]$FeeProfile.ExtraPerOrder + [double]$FeeProfile.ExtraPerUnit * $Qty
+}
+
+function Get-TradeCosts {
+    # result of buying and selling (or the reverse), amounts in ACCOUNT currency.
+    # FxRate: account currency per 1 unit of the instrument currency. Spread: price units, counted once per round trip.
+    # NoExitOrder: an option that expires worthless needs no second order.
+    param($FeeProfile, [double]$Qty, [double]$Entry, [double]$Exit, [string]$Direction = "Long", [double]$Multiplier = 1, [double]$FxRate = 1, [bool]$Foreign = $false, [double]$Spread = 0, [bool]$NoExitOrder = $false)
+    $sign = if ($Direction -eq "Short") { -1.0 } else { 1.0 }
+    $gross = ($Exit - $Entry) * $sign * $Qty * $Multiplier * $FxRate
+    $comm = Get-OrderFee -FeeProfile $FeeProfile -Qty $Qty -Price $Entry -Multiplier $Multiplier
+    if (-not $NoExitOrder) { $comm += Get-OrderFee -FeeProfile $FeeProfile -Qty $Qty -Price $Exit -Multiplier $Multiplier }
+    $comm *= $FxRate
+    $spr = $Spread * $Qty * $Multiplier * $FxRate
+    $fx = 0.0
+    if ($Foreign -and $null -ne $FeeProfile) {
+        $fx = [double]$FeeProfile.FxValuePct / 100.0 * ($Entry + $Exit) * $Qty * $Multiplier * $FxRate
+        $fx += [double]$FeeProfile.FxResultPct / 100.0 * [math]::Abs($gross - $spr)
+    }
+    $costs = $comm + $spr + $fx
+    return [PSCustomObject]@{ Gross = $gross; Commission = $comm; Spread = $spr; FxFee = $fx; Costs = $costs; Net = $gross - $costs }
+}
+
+function Get-BreakEvenPrice {
+    # exit price at which the result after all costs is zero; NaN when it cannot be reached
+    param($FeeProfile, [double]$Qty, [double]$Entry, [string]$Direction = "Long", [double]$Multiplier = 1, [double]$FxRate = 1, [bool]$Foreign = $false, [double]$Spread = 0)
+    if ($Qty -le 0 -or $Entry -le 0 -or $FxRate -le 0 -or $Multiplier -le 0) { return [double]::NaN }
+    $a = $Entry
+    $b = if ($Direction -eq "Short") { 0.0 } else { $Entry * 3.0 + $Spread * 3.0 }
+    $netAt = { param([double]$x) (Get-TradeCosts -FeeProfile $FeeProfile -Qty $Qty -Entry $Entry -Exit $x -Direction $Direction -Multiplier $Multiplier -FxRate $FxRate -Foreign $Foreign -Spread $Spread).Net }
+    if ((& $netAt $a) -ge -1e-9) { return $Entry }
+    if ((& $netAt $b) -lt 0) { return [double]::NaN }
+    for ($i = 0; $i -lt 60; $i++) {
+        $m = ($a + $b) / 2.0
+        if ((& $netAt $m) -ge 0) { $b = $m } else { $a = $m }
+    }
+    return $b
+}
+
+function Get-ContractMultiplier {
+    # futures: value of 1.00 price move = tick value / tick size
+    param([double]$TickSize, [double]$TickValue)
+    if ($TickSize -le 0 -or $TickValue -le 0) { return [double]::NaN }
+    return $TickValue / $TickSize
+}
+
+function Get-MaxRiskAmount {
+    # Mode "Fixed": Value is an amount; "Percent": percent of the typed account size
+    param([string]$Mode, [double]$Value, [double]$AccountSize = 0)
+    if ($Value -le 0) { return 0.0 }
+    if ($Mode -eq "Percent") { return [math]::Max(0.0, $AccountSize) * $Value / 100.0 }
+    return $Value
+}
+
+function Get-PositionPlan {
+    # Type: CFD / Stock / Option / Future. For options all prices are premiums and only buying is covered.
+    # Qty 0 = use the suggested quantity (largest one whose loss at the stop, with all costs, stays within MaxRisk).
+    param([string]$Type = "CFD", [string]$Direction = "Long", [double]$Entry = 0, [double]$Stop = [double]::NaN, [double]$Target = [double]::NaN,
+          [double]$MaxRisk = 0, [double]$FxRate = 1, [bool]$Foreign = $false, $FeeProfile = $null, [double]$Multiplier = 1, [double]$Step = 1,
+          [double]$Leverage = 1, [double]$MarginPerUnit = 0, [double]$Spread = 0, [double]$Qty = 0)
+    $o = [PSCustomObject]@{
+        Ok = $false; Error = ""; Direction = $Direction; SuggestedQty = [double]::NaN; Qty = [double]::NaN; StopState = "ok"
+        PositionValue = [double]::NaN; Margin = [double]::NaN; RiskAmount = [double]::NaN; RewardAmount = [double]::NaN
+        RewardRisk = [double]::NaN; GrossRewardRisk = [double]::NaN; BreakEven = [double]::NaN; RoundTripCosts = [double]::NaN
+    }
+    if ($Type -eq "Option") { $Direction = "Long"; $o.Direction = "Long" }
+    if ($Entry -le 0) { $o.Error = "entry"; return $o }
+    if ($FxRate -le 0) { $o.Error = "fx"; return $o }
+    if ($Multiplier -le 0 -or [double]::IsNaN($Multiplier)) { $o.Error = "multiplier"; return $o }
+    if ($Step -le 0) { $Step = 1 }
+    $noStop = [double]::IsNaN($Stop) -or ($Stop -le 0 -and -not ($Type -eq "Option" -and $Stop -eq 0))
+    $exitStop = $Stop
+    if ($noStop) {
+        $o.StopState = "none"
+        if ($Type -eq "Option") { $exitStop = 0.0 }   # without a stop the whole premium is at risk
+    } elseif (($Direction -eq "Long" -and $Stop -ge $Entry) -or ($Direction -eq "Short" -and $Stop -le $Entry)) { $o.StopState = "wrong" }
+    $canRisk = ($o.StopState -eq "ok") -or ($o.StopState -eq "none" -and $Type -eq "Option")
+    $worthless = ($Type -eq "Option" -and $exitStop -eq 0)
+    $lossAt = {
+        param([double]$q)
+        -1.0 * (Get-TradeCosts -FeeProfile $FeeProfile -Qty $q -Entry $Entry -Exit $exitStop -Direction $Direction -Multiplier $Multiplier -FxRate $FxRate -Foreign $Foreign -Spread $Spread -NoExitOrder $worthless).Net
+    }
+    if ($canRisk -and $MaxRisk -gt 0) {
+        $perStep = [math]::Abs($Entry - $exitStop) * $Step * $Multiplier * $FxRate
+        $lo = 0L; $hi = [long][math]::Floor($MaxRisk / $perStep) + 1L
+        while ($lo -lt $hi) {
+            $mid = [long][math]::Floor(($lo + $hi + 1) / 2.0)
+            if ((& $lossAt ($mid * $Step)) -le ($MaxRisk + 1e-7)) { $lo = $mid } else { $hi = $mid - 1 }
+        }
+        $o.SuggestedQty = [math]::Round($lo * $Step, 6)
+    }
+    $use = if ($Qty -gt 0) { $Qty } else { $o.SuggestedQty }
+    if ([double]::IsNaN($use) -or $use -le 0) { $o.Ok = $true; $o.Qty = $(if ([double]::IsNaN($use)) { $use } else { 0.0 }); return $o }
+    $o.Qty = $use
+    $o.PositionValue = $use * $Entry * $Multiplier * $FxRate
+    $o.Margin = switch ($Type) {
+        "CFD"    { $o.PositionValue / [math]::Max(1.0, $Leverage) }
+        "Future" { if ($MarginPerUnit -gt 0) { $MarginPerUnit * $use * $FxRate } else { [double]::NaN } }
+        default  { $o.PositionValue }
+    }
+    if ($canRisk) { $o.RiskAmount = & $lossAt $use }
+    $flat = Get-TradeCosts -FeeProfile $FeeProfile -Qty $use -Entry $Entry -Exit $Entry -Direction $Direction -Multiplier $Multiplier -FxRate $FxRate -Foreign $Foreign -Spread $Spread
+    $o.RoundTripCosts = $flat.Costs
+    $o.BreakEven = Get-BreakEvenPrice -FeeProfile $FeeProfile -Qty $use -Entry $Entry -Direction $Direction -Multiplier $Multiplier -FxRate $FxRate -Foreign $Foreign -Spread $Spread
+    $goodTarget = (-not [double]::IsNaN($Target)) -and (($Direction -eq "Long" -and $Target -gt $Entry) -or ($Direction -eq "Short" -and $Target -lt $Entry -and $Target -ge 0))
+    if ($goodTarget) {
+        $t = Get-TradeCosts -FeeProfile $FeeProfile -Qty $use -Entry $Entry -Exit $Target -Direction $Direction -Multiplier $Multiplier -FxRate $FxRate -Foreign $Foreign -Spread $Spread
+        $o.RewardAmount = $t.Net
+        if ($canRisk -and $o.RiskAmount -gt 0) {
+            $o.RewardRisk = $t.Net / $o.RiskAmount
+            $o.GrossRewardRisk = [math]::Abs($Target - $Entry) / [math]::Abs($Entry - $exitStop)
+        }
+    }
+    $o.Ok = $true
+    return $o
+}
+
+function Get-RuleWarnings {
+    # warnings only, nothing is blocked. Returns codes.
+    param($Plan, [double]$MaxRisk = 0, [double]$MinRewardRisk = 0, [double]$AccountSize = 0, [double]$DayResult = 0, [double]$DailyLossLimit = 0)
+    $out = @()
+    if ($null -ne $Plan) {
+        if ($Plan.StopState -eq "none") { $out += "NoStop" }
+        if ($Plan.StopState -eq "wrong") { $out += "StopSide" }
+        if ($MaxRisk -gt 0 -and -not [double]::IsNaN($Plan.RiskAmount) -and $Plan.RiskAmount -gt ($MaxRisk + 0.005)) { $out += "RiskTooHigh" }
+        if ($MaxRisk -gt 0 -and -not [double]::IsNaN($Plan.SuggestedQty) -and $Plan.SuggestedQty -le 0) { $out += "TooSmall" }
+        if ($MinRewardRisk -gt 0 -and -not [double]::IsNaN($Plan.RewardRisk) -and $Plan.RewardRisk -lt $MinRewardRisk) { $out += "LowRewardRisk" }
+        if ($AccountSize -gt 0 -and -not [double]::IsNaN($Plan.Margin) -and $Plan.Margin -gt $AccountSize) { $out += "MarginAboveAccount" }
+    }
+    if (Test-DailyLossReached -DayResult $DayResult -Limit $DailyLossLimit) { $out += "DailyLimit" }
+    return $out
+}
+
+function Test-DailyLossReached {
+    param([double]$DayResult, [double]$Limit)
+    return ($Limit -gt 0 -and $DayResult -le (-1.0 * $Limit + 0.005))
+}
+
+# ---- journal ----------------------------------------------------------------------
+function ConvertTo-JournalEntry {
+    # normalises a saved or new entry; $null without symbol or date
+    param($Raw)
+    if ($null -eq $Raw -or -not $Raw.Symbol -or -not ([string]$Raw.Date -match '^\d{4}-\d{2}-\d{2}$')) { return $null }
+    $num = { param($x) if ($null -eq $x -or "$x" -eq "" -or "$x" -eq "NaN") { $null } else { [double]$x } }
+    $str = { param($x, $d) if ($null -eq $x -or "$x" -eq "") { $d } else { [string]$x } }
+    return [PSCustomObject]@{
+        Id = (& $str $Raw.Id ([Guid]::NewGuid().ToString("N")))
+        Date = [string]$Raw.Date; Time = (& $str $Raw.Time "")
+        ExitDate = (& $str $Raw.ExitDate ""); ExitTime = (& $str $Raw.ExitTime "")
+        Symbol = ([string]$Raw.Symbol).Trim().ToUpperInvariant()
+        Instrument = (& $str $Raw.Instrument "CFD"); Direction = (& $str $Raw.Direction "Long")
+        Practice = [bool]$Raw.Practice; Setup = (& $str $Raw.Setup "").Trim()
+        Qty = (& $num $Raw.Qty); Entry = (& $num $Raw.Entry); Stop = (& $num $Raw.Stop); Target = (& $num $Raw.Target); Exit = (& $num $Raw.Exit)
+        Currency = (& $str $Raw.Currency ""); AccountCurrency = (& $str $Raw.AccountCurrency "EUR")
+        RiskAmount = (& $num $Raw.RiskAmount); Fees = (& $num $Raw.Fees); Result = (& $num $Raw.Result)
+        Multiplier = $(if ($null -ne (& $num $Raw.Multiplier)) { & $num $Raw.Multiplier } else { 1.0 })
+        FxRate = $(if ($null -ne (& $num $Raw.FxRate)) { & $num $Raw.FxRate } else { 1.0 })
+        FeeProfileId = (& $str $Raw.FeeProfileId "manual"); Spread = $(if ($null -ne (& $num $Raw.Spread)) { & $num $Raw.Spread } else { 0.0 })
+        Note = (& $str $Raw.Note ""); ResultManual = [bool]$Raw.ResultManual; RiskManual = [bool]$Raw.RiskManual
+    }
+}
+
+function Get-RMultiple {
+    param($Entry)
+    if ($null -eq $Entry.Result -or $null -eq $Entry.RiskAmount -or [double]$Entry.RiskAmount -le 0) { return [double]::NaN }
+    return [double]$Entry.Result / [double]$Entry.RiskAmount
+}
+
+function Get-JournalGroup {
+    param([array]$Items, [string]$Name)
+    $wins = 0; $sum = 0.0; $rs = 0.0; $rn = 0
+    foreach ($e in @($Items)) {
+        $sum += [double]$e.Result
+        if ([double]$e.Result -gt 0) { $wins++ }
+        $r = Get-RMultiple $e
+        if (-not [double]::IsNaN($r)) { $rs += $r; $rn++ }
+    }
+    $n = @($Items).Count
+    return [PSCustomObject]@{ Name = $Name; Count = $n; Wins = $wins; WinRate = $(if ($n) { 100.0 * $wins / $n } else { [double]::NaN }); Total = $sum; AvgR = $(if ($rn) { $rs / $rn } else { [double]::NaN }); RCount = $rn }
+}
+
+function Get-JournalStats {
+    # closed trades of one mode (practice or real) in one account currency.
+    # A win is a result above zero. Hours are the hour of the entry. Drawdown: largest fall of the summed result from an earlier high (start = 0).
+    param([array]$Entries, [bool]$Practice, [string]$AccountCurrency = "EUR")
+    $mine = @(@($Entries) | Where-Object { $null -ne $_ -and [bool]$_.Practice -eq $Practice })
+    $closed = @($mine | Where-Object { $null -ne $_.Result -and [string]$_.AccountCurrency -eq $AccountCurrency } |
+        Sort-Object @{ Expression = { "{0} {1}" -f $(if ($_.ExitDate) { $_.ExitDate } else { $_.Date }), $(if ($_.ExitTime) { $_.ExitTime } else { $_.Time }) } }, Date, Time)
+    $all = Get-JournalGroup -Items $closed -Name "all"
+    $curve = New-Object System.Collections.Generic.List[double]
+    $sum = 0.0; $peak = 0.0; $dd = 0.0
+    foreach ($e in $closed) {
+        $sum += [double]$e.Result; $curve.Add($sum)
+        if ($sum -gt $peak) { $peak = $sum }
+        if (($peak - $sum) -gt $dd) { $dd = $peak - $sum }
+    }
+    $bySetup = @($closed | Group-Object -Property { if ($_.Setup) { $_.Setup } else { "-" } } | Sort-Object Name | ForEach-Object { Get-JournalGroup -Items @($_.Group) -Name $_.Name })
+    $byHour = @($closed | Group-Object -Property { if ([string]$_.Time -match '^(\d{1,2}):') { "{0:00}:00" -f [int]$Matches[1] } else { "-" } } | Sort-Object Name | ForEach-Object { Get-JournalGroup -Items @($_.Group) -Name $_.Name })
+    return [PSCustomObject]@{
+        Overall = $all; Open = @($mine | Where-Object { $null -eq $_.Result }).Count
+        OtherCurrency = @($mine | Where-Object { $null -ne $_.Result -and [string]$_.AccountCurrency -ne $AccountCurrency }).Count
+        Curve = $curve.ToArray(); MaxDrawdown = $dd; BySetup = $bySetup; ByHour = $byHour
+    }
+}
+
+function Get-JournalDayResult {
+    # summed result of the trades closed on one day
+    param([array]$Entries, [string]$Date, [bool]$Practice, [string]$AccountCurrency = "EUR")
+    $sum = 0.0
+    foreach ($e in @($Entries)) {
+        if ($null -eq $e -or $null -eq $e.Result -or [bool]$e.Practice -ne $Practice -or [string]$e.AccountCurrency -ne $AccountCurrency) { continue }
+        $d = if ($e.ExitDate) { [string]$e.ExitDate } else { [string]$e.Date }
+        if ($d -eq $Date) { $sum += [double]$e.Result }
+    }
+    return $sum
+}
+
+# ---- learning help -------------------------------------------------------------------
+function Get-IntradayGlossary {
+    $g = @(
+        @("Long / Short", "Long: Gewinn bei steigendem Kurs. Short: Gewinn bei fallendem Kurs. Bei Short ist der mögliche Verlust ohne Stop nicht begrenzt.", "Long gains when the price rises, short gains when it falls. A short position without a stop has no loss limit."),
+        @("Stop", "Kurs, bei dem du aussteigst, wenn der Trade nicht aufgeht. Ein Stop ist keine Garantie: bei Kurssprüngen kann die Ausführung schlechter sein.", "The price at which you get out when the trade fails. It is no guarantee: in a gap the fill can be worse."),
+        @("R und Chance/Risiko", "1 R ist dein geplantes Risiko. +2 R heißt doppelt so viel gewonnen wie riskiert. Chance/Risiko = Gewinn am Ziel geteilt durch Verlust am Stop.", "1 R is the planned risk. +2 R means twice the risk was won. Reward/risk is the gain at the target divided by the loss at the stop."),
+        @("Break-even", "Ausstiegskurs, bei dem nach Spread, Gebühren und Währungsgebühr genau null bleibt.", "The exit price at which exactly zero is left after spread, fees and the currency fee."),
+        @("Spread", "Abstand zwischen Kauf- und Verkaufskurs. Er kostet bei jedem Trade und ist bei dünn gehandelten Werten größer.", "The gap between buy and sell price. Every trade pays it; it is wider in thinly traded instruments."),
+        @("CFD, Hebel, Margin", "Ein CFD bildet eine Kursbewegung ab, ohne dass du den Wert besitzt. Margin ist die hinterlegte Sicherheit = Positionswert / Hebel. Gewinn und Verlust rechnen mit dem vollen Positionswert.", "A CFD tracks a price without owning the asset. Margin is the deposit = position value / leverage. Gains and losses use the full position value."),
+        @("Übernachtfinanzierung", "Zinsen für CFD-Positionen, die über den Handelsschluss hinaus offen bleiben. Der Rechner enthält sie nicht.", "Interest on CFD positions held past the close. The calculator does not include it."),
+        @("VWAP", "Volumengewichteter Durchschnittskurs des Tages (nur Haupthandel). Ohne verlässliches Volumen wird er nicht gezeigt.", "Volume-weighted average price of the day (regular session only). Without reliable volume it is not shown."),
+        @("Eröffnungsspanne", "Hoch und Tief der ersten 5, 15 oder 30 Minuten des Haupthandels.", "High and low of the first 5, 15 or 30 minutes of the regular session."),
+        @("Pivot-Punkte", "Aus dem Vortag berechnet: P=(H+T+S)/3, R1=2P-T, S1=2P-H, R2=P+(H-T), S2=P-(H-T). Es sind Rechenmarken, keine Vorhersage.", "From the previous day: P=(H+L+C)/3, R1=2P-L, S1=2P-H, R2=P+(H-L), S2=P-(H-L). Calculated levels, not a forecast."),
+        @("Gap", "Abstand der heutigen Eröffnung vom Vortagesschluss.", "Distance of today's open from the previous close."),
+        @("Relatives Volumen", "Heutiges Volumen bis jetzt im Vergleich zum Schnitt früherer Tage bis zur selben Uhrzeit. 2,0 = doppelt so viel.", "Today's volume so far against the average of earlier days up to the same time. 2.0 = twice as much."),
+        @("Trefferquote", "Anteil der Trades mit Gewinn. Allein sagt sie wenig: wichtig ist auch, wie groß Gewinne und Verluste sind (durchschnittliches R).", "Share of winning trades. On its own it says little: the size of wins and losses (average R) matters too."),
+        @("Drawdown", "Größter Rückgang der aufsummierten Ergebnisse von einem früheren Höchststand.", "Largest fall of the summed results from an earlier high."),
+        @("Option, Prämie", "Der Rechner deckt nur den Kauf von Optionen ab. Die Prämie kann vollständig verloren gehen; sie ändert sich auch durch Zeit und Schwankung, nicht nur durch den Kurs.", "The calculator only covers buying options. The whole premium can be lost; it also changes with time and volatility, not only with the price."),
+        @("Future, Tick", "Ein Tick ist die kleinste Kursstufe. Wert einer Bewegung = Ticks x Tickwert x Kontrakte. Futures sind gehebelt, der Verlust kann die Margin übersteigen.", "A tick is the smallest price step. Value of a move = ticks x tick value x contracts. Futures are leveraged; the loss can exceed the margin.")
+    )
+    return @(foreach ($x in $g) { [PSCustomObject]@{ Term = $x[0]; De = $x[1]; En = $x[2] } })
+}
+
+function Get-DefaultChecklist {
+    return @("Ich habe einen Stop und weiß, warum er dort liegt.", "Das Risiko liegt innerhalb meines Maximums.", "Chance/Risiko passt zu meiner Regel.", "Ich habe Spread und Gebühren angesehen.", "Ich kenne Termine, die heute den Kurs bewegen können.", "Mein Tagesverlustlimit ist nicht erreicht.", "Ich handle nach Plan, nicht um Verluste zurückzuholen.")
+}
+
+function ConvertFrom-UserNumber {
+    # "1.234,5", "1234.5", "1,5" -> number; NaN when empty or not a number. With only one kind of mark it is the decimal mark.
+    param([string]$Text)
+    $t = ([string]$Text).Trim() -replace '[\s'']', ''
+    if (-not $t) { return [double]::NaN }
+    $c = $t.LastIndexOf(','); $d = $t.LastIndexOf('.')
+    if ($c -ge 0 -and $d -ge 0) { if ($c -gt $d) { $t = $t.Replace('.', '').Replace(',', '.') } else { $t = $t.Replace(',', '') } }
+    elseif ($c -ge 0) { $t = $t.Replace(',', '.') }
+    $v = 0.0
+    if ([double]::TryParse($t, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v)) { return $v }
+    return [double]::NaN
+}
+
+function Complete-JournalEntry {
+    # fills planned risk, fees and result from the prices; a result typed by hand (ResultManual) is left alone
+    param($Entry, $FeeProfile)
+    $e = $Entry
+    $foreign = ($e.Currency -and $e.Currency -ne $e.AccountCurrency)
+    $has = ($null -ne $e.Qty -and $e.Qty -gt 0 -and $null -ne $e.Entry -and $e.Entry -gt 0)
+    if ($has -and $null -eq $e.RiskAmount -and $null -ne $e.Stop) {
+        $stopOk = if ($e.Instrument -eq "Option" -or $e.Direction -eq "Long") { $e.Stop -lt $e.Entry } else { $e.Stop -gt $e.Entry }
+        if ($stopOk) {
+            $r = Get-TradeCosts -FeeProfile $FeeProfile -Qty $e.Qty -Entry $e.Entry -Exit $e.Stop -Direction $e.Direction -Multiplier $e.Multiplier -FxRate $e.FxRate -Foreign $foreign -Spread $e.Spread -NoExitOrder ($e.Instrument -eq "Option" -and $e.Stop -eq 0)
+            $e.RiskAmount = [math]::Round(-1.0 * $r.Net, 2)
+        }
+    }
+    $manual = ($null -ne $e.PSObject.Properties["ResultManual"] -and [bool]$e.ResultManual)
+    if (-not $manual) {
+        if ($has -and $null -ne $e.Exit) {
+            $r = Get-TradeCosts -FeeProfile $FeeProfile -Qty $e.Qty -Entry $e.Entry -Exit $e.Exit -Direction $e.Direction -Multiplier $e.Multiplier -FxRate $e.FxRate -Foreign $foreign -Spread $e.Spread -NoExitOrder ($e.Instrument -eq "Option" -and $e.Exit -eq 0)
+            $e.Fees = [math]::Round($r.Costs, 2); $e.Result = [math]::Round($r.Net, 2)
+            if (-not $e.ExitDate) { $e.ExitDate = $e.Date }
+        } else { $e.Result = $null; $e.Fees = $null }
+    }
+    return $e
 }
