@@ -503,6 +503,110 @@ function Update-IntraJournalView {
     $j.Curve.Invalidate()
 }
 
+# ---- CSV import (Trading 212 CFD, IBKR Flex) ----------------------------------------
+function Get-IntraImportHint {
+    param($Item, [string]$State)
+    $t = @()
+    if ($State -eq "imported") { $t += Get-IntraText "schon importiert" "already imported" }
+    if ($State -eq "similar") { $t += Get-IntraText "ähnlicher Eintrag von Hand vorhanden" "similar typed entry exists" }
+    foreach ($w in @($Item.Warnings)) {
+        switch ($w) {
+            "ResultMismatch" { $t += Get-IntraText "Ergebnis passt nicht zu den Kursen - bitte prüfen" "result does not match the prices - please check" }
+            "NoOpening" { $t += Get-IntraText "Eröffnung nicht in der Datei" "opening not in the file" }
+            "CommissionCurrency" { $t += Get-IntraText "Gebühr in anderer Währung - Kosten ungenau" "fee in another currency - costs inexact" }
+        }
+    }
+    return ($t -join "; ")
+}
+
+function Update-IntraImportPreview {
+    $im = $script:IntraImport
+    $res = ConvertFrom-JournalCsv -Text $im.Text -BaseCurrency (Get-IntraComboKey $im.Base) -IbkrZone (Get-IntraComboKey $im.Zone)
+    $im.Result = $res
+    $g = $im.Grid
+    $g.Rows.Clear()
+    $existing = @(Get-IntraJournal)
+    foreach ($item in @($res.Items | Sort-Object { $_.Entry.ExitDate }, { $_.Entry.ExitTime })) {
+        $e = $item.Entry
+        $state = Get-JournalImportState -Entry $e -Existing $existing
+        $i = $g.Rows.Add(); $row = $g.Rows[$i]; $row.Tag = $e
+        $row.Cells["Use"].Value = ($state -eq "new")
+        if ($state -eq "imported") { $row.Cells["Use"].ReadOnly = $true }
+        $row.Cells["Date"].Value = ("{0} {1}" -f (Format-IsoDateDe $e.ExitDate), $e.ExitTime)
+        $row.Cells["Symbol"].Value = $e.Symbol
+        $row.Cells["Type"].Value = ("{0} {1}" -f $e.Instrument, $e.Direction)
+        foreach ($k in "Qty", "Entry", "Exit") { $row.Cells[$k].Value = if ($null -eq $e.$k) { "-" } else { "{0:0.####}" -f $e.$k } }
+        $row.Cells["Result"].Value = ("{0:+0.00;-0.00;0.00} {1}" -f $e.Result, $e.AccountCurrency)
+        $row.Cells["Hint"].Value = Get-IntraImportHint $item $state
+    }
+    $lines = @((Get-IntraText "{0}: {1} abgeschlossene Trades gefunden. Sie werden als echte Trades gespeichert." "{0}: {1} closed trades found. They are saved as real trades.") -f $(if ($res.Kind -eq "T212") { "Trading 212 CFD" } else { "IBKR" }), @($res.Items).Count)
+    if (@($res.Open).Count) { $lines += (Get-IntraText "Noch offen (nicht importiert): {0}" "Still open (not imported): {0}") -f (@($res.Open | Select-Object -Unique) -join ", ") }
+    if ($res.CashRows -or $res.OtherRows -or $res.CancelledRows) { $lines += (Get-IntraText "Ignoriert: {0} Währungstausch, {1} storniert, {2} sonstige Zeilen." "Ignored: {0} currency conversion, {1} cancelled, {2} other rows.") -f $res.CashRows, $res.CancelledRows, $res.OtherRows }
+    if ($res.BaseMismatch) { $lines += Get-IntraText "ACHTUNG: Die gewählte Basiswährung passt nicht zu den Wechselkursen in der Datei." "WARNING: the chosen base currency does not fit the exchange rates in the file." }
+    $acc = (Get-IntraState).AccountCurrency
+    if (@($res.Items | Where-Object { $_.Entry.AccountCurrency -ne $acc }).Count) { $lines += (Get-IntraText "Hinweis: Die Statistik zählt nur die Kontowährung aus dem Risikorechner (jetzt {0})." "Note: the statistics only count the account currency set in the calculator (now {0}).") -f $acc }
+    $im.Summary.Text = $lines -join "`r`n"
+}
+
+function Add-IntraImportedEntries {
+    param([array]$Entries)
+    [void](Get-IntraJournal)
+    $n = 0
+    foreach ($e in @($Entries)) {
+        if ((Get-JournalImportState -Entry $e -Existing @($script:IntraJournal.ToArray())) -eq "imported") { continue }
+        [void]$script:IntraJournal.Add($e); $n++
+    }
+    if ($n) { Save-IntraJournal }
+    return $n
+}
+
+function Show-IntraImportDialog {
+    $ofd = New-Object System.Windows.Forms.OpenFileDialog
+    $ofd.Filter = "CSV (*.csv)|*.csv"
+    $path = ""
+    if ($ofd.ShowDialog($script:Intra.Form) -eq [System.Windows.Forms.DialogResult]::OK) { $path = $ofd.FileName }
+    $ofd.Dispose()
+    if (-not $path) { return }
+    $title = Get-IntraText "CSV importieren" "Import CSV"
+    try {
+        if ((Get-Item -LiteralPath $path).Length -gt 5MB) { throw (Tr "Die Datei ist zu groß.") }
+        $text = [System.IO.File]::ReadAllText($path)
+        $probe = ConvertFrom-JournalCsv -Text $text
+    } catch { Show-InfoBox ((Tr "Datei nicht lesbar:") + " " + $_.Exception.Message) $title; return }
+    if ($probe.Error) { Show-InfoBox (Get-IntraText "Datei nicht erkannt. Erwartet wird der CFD-Export von Trading 212 oder eine IBKR Activity Flex Query (Trades, Executions, CSV, Datum yyyyMMdd)." "File not recognised. Expected the Trading 212 CFD export or an IBKR Activity Flex Query (Trades, Executions, CSV, date yyyyMMdd).") $title; return }
+    $r = New-StandardDialog -Title $title -Subtitle ([System.IO.Path]::GetFileName($path)) -W 980 -BodyH 440 -OkText (Get-IntraText "Importieren" "Import") -CancelText (Tr "Abbrechen") -Key "IntraImport"
+    $body = $r.Body
+    $isIb = ($probe.Kind -eq "IBKR")
+    $l1 = New-V8Label $body (Get-IntraText "IBKR-Basiswährung" "IBKR base currency") 0 (S 4) (S 130)
+    $base = New-IntraCombo $body (Get-IntraCurrencyItems) "EUR" (S 134) 0 (S 90)
+    $l2 = New-V8Label $body (Get-IntraText "Zeiten in der Datei" "Times in the file") (S 250) (S 4) (S 130)
+    $zone = New-IntraCombo $body @(@("NewYork", (Get-IntraText "US-Ostküste (New York)" "US Eastern (New York)")), @("Utc", "UTC"), @("Local", (Get-IntraText "wie dieser PC" "same as this PC"))) "NewYork" (S 384) 0 (S 220)
+    foreach ($ctl in $l1, $base, $l2, $zone) { $ctl.Visible = $isIb }
+    $top = if ($isIb) { S 32 } else { 0 }
+    $g = New-V8Grid $body 0 $top (S 948) ((S 350) - $top) -Editable
+    Add-V8Column $g "Use" "OK" 35 "check"
+    foreach ($col in @(@("Date", "Datum Ausstieg", 105), @("Symbol", "Symbol", 60), @("Type", "Art", 90), @("Qty", "Menge", 60), @("Entry", "Einstieg", 65), @("Exit", "Ausstieg", 65), @("Result", "Ergebnis", 90), @("Hint", (Get-IntraText "Hinweis" "Note"), 220))) { Add-V8Column $g $col[0] $col[1] $col[2] -ReadOnly }
+    $sum = New-V8Label $body "" 0 (S 358) (S 948) (S 80)
+    $script:IntraImport = @{ Text = $text; Base = $base; Zone = $zone; Grid = $g; Summary = $sum; Result = $null }
+    $base.Add_SelectedIndexChanged({ Update-IntraImportPreview })
+    $zone.Add_SelectedIndexChanged({ Update-IntraImportPreview })
+    Update-IntraImportPreview
+    if ($r.Dlg.ShowDialog($script:Intra.Form) -eq [System.Windows.Forms.DialogResult]::OK) {
+        [void]$g.EndEdit()
+        $chosen = @(foreach ($row in $g.Rows) { if ([bool]$row.Cells["Use"].Value) { $row.Tag } })
+        if ($chosen.Count) {
+            [void](Backup-DataFiles -Reason "vor_journal_import")
+            $n = Add-IntraImportedEntries -Entries $chosen
+            Set-IntraComboItems $script:Intra.Journal.Mode @(@("P", (Get-IntraText "Übungs-Trades" "Practice trades")), @("R", (Get-IntraText "Echte Trades" "Real trades"))) "R"
+            Update-IntraJournalView
+            Update-IntraBanner
+            Show-InfoBox ((Get-IntraText "{0} Trade(s) importiert." "{0} trade(s) imported.") -f $n) $title
+        }
+    }
+    $script:IntraImport = $null
+    $r.Dlg.Dispose()
+}
+
 function New-IntraJournalPage {
     param($Page, [int]$W, [int]$H)
     $script:Intra.Journal = $null
@@ -519,6 +623,7 @@ function New-IntraJournalPage {
     })
     $edit = New-V8Button $Page (Tr "Bearbeiten / schließen ...") (S 316) 0 (S 190); $edit.Add_Click({ Edit-IntraSelectedEntry })
     $del = New-V8Button $Page (Tr "Löschen") (S 512) 0 (S 100); $del.Add_Click({ Remove-IntraSelectedEntry })
+    $imp = New-V8Button $Page (Get-IntraText "CSV importieren ..." "Import CSV ...") (S 618) 0 (S 160); $imp.Add_Click({ Show-IntraImportDialog })
     $topH = [int](($H - (S 62)) * 0.5)
     $g = New-V8Grid $Page 0 (S 34) $W $topH
     $g.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Left, Right"

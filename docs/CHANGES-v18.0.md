@@ -20,6 +20,12 @@ Profile für Trading 212 (CFD, Invest) und IBKR (CFD, Aktien Fixed / Tiered für
 - Ohne brauchbares Volumen zeigen VWAP und relatives Volumen "-".
 - Keine Live-Optionspreise, keine Optionskombinationen, kein Nachspielen vergangener Tage.
 
+## CSV-Import ins Journal
+*Journal > CSV importieren ...* liest den CFD-Export von Trading 212 und eine IBKR **Activity Flex Query** (Abschnitt Trades, Detailstufe Executions, CSV, Datum `yyyyMMdd`). Vor dem Speichern zeigt eine Vorschau alle Trades; schon importierte werden nicht doppelt gespeichert, ähnliche von Hand eingetragene sind abgewählt. Importiert werden nur abgeschlossene Trades, immer als **echt** (auch wenn die Datei aus einem Demo-/Paper-Konto stammt). Vor dem Import wird eine Sicherung angelegt. Kontonummern werden nicht gelesen. Einen Stop übernimmt der Import nicht, deshalb gibt es ohne Nachtragen kein R.
+
+- **Trading 212:** je "Closed position" ein Eintrag; Ergebnis = "Total result" (inkl. FX-Gebühr, Übernachtzinsen, Dividendenanpassung). Zeiten werden von UTC in die PC-Zeit umgerechnet. Geprüft mit einem echten Export (USD-Konto, nur USD-Werte). Andere Währungen sind nicht an echten Daten geprüft.
+- **IBKR:** je Schließ-Order ein Eintrag, Zuordnung der Käufe nach FIFO, Ergebnis = IBKRs "FifoPnlRealized" mal Wechselkurs zur Basiswährung (in der Vorschau wählen). Währungstausch-Zeilen werden ignoriert. Zeitzone wählbar, Standard New York (bei einem Kauf mit der IBKR-App verglichen, Winterzeit). **Verkäufe, Short, Optionen und Futures sind nur mit erfundenen Daten geprüft**, weil die Beispieldatei nur einen Kauf enthielt.
+
 ## Neue Dateien im Datenordner
 `intraday.json` (Einstellungen) und `intraday-journal.json` (Journal), beide in Sicherung und Export enthalten.
 
@@ -27,7 +33,6 @@ Profile für Trading 212 (CFD, Invest) und IBKR (CFD, Aktien Fixed / Tiered für
 - Chart: SMA / EMA, RSI, MACD und Bollinger beginnen jetzt am linken Rand (Vorlaufdaten; eine zusätzliche Anfrage je Wert und Zeitraum, höchstens stündlich). Nur wenn die Quelle die früheren Kerzen liefert.
 
 ## Nicht enthalten
-- **CSV-Import ins Journal** (Trading 212 CFD, IBKR): ohne echte Beispieldateien nicht gebaut, weil er sich nicht prüfen ließe.
 - **Ruckler beim Start** (8–11 s): Ursache offen, dafür braucht es neue `startup-times.log` und `widget.log`.
 
 ## Nicht an echten Daten / am echten Bildschirm geprüft

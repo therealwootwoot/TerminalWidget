@@ -9598,3 +9598,242 @@ function Complete-JournalEntry {
     }
     return $e
 }
+
+# ---- journal import from broker CSV files (18.0) ------------------------------
+# Only closed trades are imported, always as real trades. Account numbers and
+# names in a file are never read. Times: Trading 212 files are in UTC; the IBKR
+# Flex file has no time zone, so the caller chooses it.
+function Get-JournalCsvKind {
+    param([string[]]$Headers)
+    $has = { param([string[]]$need) foreach ($n in $need) { if ($Headers -notcontains $n) { return $false } } return $true }
+    if (& $has @("Record Type", "Position ID", "Account currency", "Total result (account currency)", "Date closed (UTC)")) { return "T212" }
+    if (& $has @("AssetClass", "Symbol", "Buy/Sell", "Quantity", "TradePrice", "IBCommission", "CurrencyPrimary", "FXRateToBase", "FifoPnlRealized", "Open/CloseIndicator", "TradeID", "DateTime")) { return "IBKR" }
+    return ""
+}
+
+function ConvertFrom-BrokerNumber {
+    # broker files use a decimal point; NaN when empty or not a number
+    param([string]$Text)
+    $v = 0.0
+    if ([double]::TryParse(([string]$Text).Trim(), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v)) { return $v }
+    return [double]::NaN
+}
+
+function Get-ImportTimeZone {
+    # NewYork / Utc / Local
+    param([string]$Name)
+    if ($Name -eq "Utc") { return [TimeZoneInfo]::Utc }
+    if ($Name -eq "NewYork") {
+        foreach ($id in "Eastern Standard Time", "America/New_York") { try { return [TimeZoneInfo]::FindSystemTimeZoneById($id) } catch { } }
+        throw "Time zone New York not found."
+    }
+    return [TimeZoneInfo]::Local
+}
+
+function New-JournalImportResult {
+    param([string]$Kind)
+    return [PSCustomObject]@{ Kind = $Kind; Error = ""; Items = @(); Open = @(); CashRows = 0; OtherRows = 0; CancelledRows = 0; BaseMismatch = $false }
+}
+
+function ConvertFrom-T212JournalCsv {
+    # one journal entry per "Closed position" row. Its total result already contains
+    # FX fee, overnight interest and dividend adjustment, so the single rows are ignored.
+    param([array]$Rows, [TimeZoneInfo]$TargetZone = [TimeZoneInfo]::Local)
+    $res = New-JournalImportResult "T212"
+    $items = New-Object System.Collections.ArrayList
+    $closedIds = @{}
+    $toLocal = {
+        param([string]$s)
+        $dto = [DateTimeOffset]::MinValue
+        if (-not [DateTimeOffset]::TryParse($s, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$dto)) { return $null }
+        return [TimeZoneInfo]::ConvertTime($dto, $TargetZone)
+    }
+    foreach ($r in @($Rows)) {
+        if ($r."Record Type" -ne "Closed position") { continue }
+        $closedIds[[string]$r."Position ID"] = $true
+        $qty = ConvertFrom-BrokerNumber $r.Units
+        $in = ConvertFrom-BrokerNumber $r."Average price (instrument currency)"
+        $out = ConvertFrom-BrokerNumber $r."Close price (instrument currency)"
+        $total = ConvertFrom-BrokerNumber $r."Total result (account currency)"
+        $gross = ConvertFrom-BrokerNumber $r."Result (account currency)"
+        $open = & $toLocal $r."Date opened (UTC)"
+        $close = & $toLocal $r."Date closed (UTC)"
+        if ($null -eq $close -or $null -eq $open -or [double]::IsNaN($total) -or [double]::IsNaN($qty) -or -not $r.Symbol) { $res.OtherRows++; continue }
+        $dir = if ($r.Direction -eq "Sell") { "Short" } else { "Long" }
+        $sign = if ($dir -eq "Short") { -1.0 } else { 1.0 }
+        $acc = ([string]$r."Account currency").ToUpperInvariant()
+        $cur = ([string]$r."Instrument currency").ToUpperInvariant()
+        $rate = ConvertFrom-BrokerNumber $r."Exchange rate"
+        if ([double]::IsNaN($rate) -or $rate -le 0) { $rate = 1.0 }
+        $warn = @()
+        if (-not [double]::IsNaN($gross) -and -not [double]::IsNaN($in) -and -not [double]::IsNaN($out)) {
+            $move = $sign * ($out - $in) * $qty
+            $tol = 0.02 + [math]::Abs($gross) * 0.005
+            if ([math]::Abs($move * $rate - $gross) -gt $tol) {
+                # the direction of the exchange rate is not known from a sample: try the other one
+                if ([math]::Abs($move / $rate - $gross) -le $tol) { $rate = 1.0 / $rate } else { $warn += "ResultMismatch" }
+            }
+        }
+        $fees = $null
+        if (-not [double]::IsNaN($gross)) { $fees = [math]::Round($gross - $total, 2) }
+        $id = "t212:{0}:{1}:{2}:{3}" -f $r."Position ID", $r."Order ID", $close.ToUnixTimeSeconds(), ([string]$r.Units)
+        $entry = ConvertTo-JournalEntry ([PSCustomObject]@{
+            Id = $id; Date = $open.ToString("yyyy-MM-dd"); Time = $open.ToString("HH:mm"); ExitDate = $close.ToString("yyyy-MM-dd"); ExitTime = $close.ToString("HH:mm")
+            Symbol = $r.Symbol; Instrument = "CFD"; Direction = $dir; Practice = $false; Qty = $qty
+            Entry = $(if ([double]::IsNaN($in)) { $null } else { $in }); Exit = $(if ([double]::IsNaN($out)) { $null } else { $out })
+            Currency = $cur; AccountCurrency = $acc; FxRate = $rate; Result = [math]::Round($total, 2); Fees = $fees; ResultManual = $true
+            Note = "Import Trading 212: $($r.Instrument)"
+        })
+        [void]$items.Add([PSCustomObject]@{ Entry = $entry; Warnings = $warn })
+    }
+    $res.Items = @($items.ToArray())
+    $res.Open = @(@($Rows) | Where-Object { $_."Record Type" -eq "Order" -and $_.Status -eq "EXECUTED" -and $_.Intent -eq "OPEN" -and -not $closedIds.ContainsKey([string]$_."Position ID") } |
+        ForEach-Object { [string]$_.Symbol })
+    return $res
+}
+
+function ConvertFrom-IbkrJournalCsv {
+    # one journal entry per closing order; opening executions are matched first in,
+    # first out. The result is IBKR's own realised P/L (FifoPnlRealized) times the
+    # rate to the base currency. The base currency is not in the file.
+    param([array]$Rows, [string]$BaseCurrency = "EUR", [TimeZoneInfo]$SourceZone = [TimeZoneInfo]::Local, [TimeZoneInfo]$TargetZone = [TimeZoneInfo]::Local)
+    $res = New-JournalImportResult "IBKR"
+    $types = @{ STK = "Stock"; OPT = "Option"; FUT = "Future"; CFD = "CFD" }
+    $fills = New-Object System.Collections.ArrayList
+    $seen = @{}
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    foreach ($r in @($Rows)) {
+        if ($r.TradeID -eq "TradeID") { continue }   # repeated header line
+        if ($r.PSObject.Properties["LevelOfDetail"] -and $r.LevelOfDetail -and $r.LevelOfDetail -ne "EXECUTION") { continue }
+        $class = ([string]$r.AssetClass).ToUpperInvariant()
+        if ($class -eq "CASH") { $res.CashRows++; continue }
+        if (-not $types.ContainsKey($class)) { $res.OtherRows++; continue }
+        $codes = @(([string]$r."Notes/Codes") -split ';')
+        if ($codes -ccontains "Ca" -or ([string]$r."Buy/Sell") -match '\(Ca') { $res.CancelledRows++; continue }
+        if ($r.TradeID -and $seen.ContainsKey([string]$r.TradeID)) { continue }
+        $seen[[string]$r.TradeID] = $true
+        $when = [DateTime]::MinValue; $hasTime = $false
+        $stamp = ([string]$r.DateTime) -replace '[;, ]+', ' '
+        if ([DateTime]::TryParseExact($stamp, [string[]]@("yyyyMMdd HHmmss", "yyyyMMdd HH:mm:ss"), $inv, [System.Globalization.DateTimeStyles]::None, [ref]$when)) {
+            $hasTime = $true
+            try { $when = [TimeZoneInfo]::ConvertTime([DateTime]::SpecifyKind($when, [DateTimeKind]::Unspecified), $SourceZone, $TargetZone) } catch { }
+        } elseif (-not [DateTime]::TryParseExact($stamp, "yyyyMMdd", $inv, [System.Globalization.DateTimeStyles]::None, [ref]$when)) { $res.OtherRows++; continue }
+        $qty = ConvertFrom-BrokerNumber $r.Quantity
+        $price = ConvertFrom-BrokerNumber $r.TradePrice
+        if ([double]::IsNaN($qty) -or $qty -eq 0 -or [double]::IsNaN($price)) { $res.OtherRows++; continue }
+        $num = { param($t, [double]$d) $v = ConvertFrom-BrokerNumber $t; if ([double]::IsNaN($v)) { $d } else { $v } }
+        $cur = ([string]$r.CurrencyPrimary).ToUpperInvariant()
+        $fx = & $num $r.FXRateToBase 1.0
+        if ($cur -eq $BaseCurrency -and [math]::Abs($fx - 1.0) -gt 0.000001) { $res.BaseMismatch = $true }
+        if ($cur -ne $BaseCurrency -and [math]::Abs($fx - 1.0) -lt 0.000001) { $res.BaseMismatch = $true }
+        $key = if ($r.Conid) { [string]$r.Conid } else { "{0}|{1}|{2}|{3}" -f $r.Symbol, $r.Expiry, $r.Strike, $r."Put/Call" }
+        $oc = ([string]$r."Open/CloseIndicator").ToUpperInvariant()
+        $name = if (($class -eq "OPT" -or $class -eq "FUT") -and $r.UnderlyingSymbol) { [string]$r.UnderlyingSymbol } else { [string]$r.Symbol }
+        $comCur = ([string]$r.IBCommissionCurrency).ToUpperInvariant()
+        $tradeNo = [long]0; [void][long]::TryParse([string]$r.TradeID, [ref]$tradeNo)
+        [void]$fills.Add([PSCustomObject]@{
+            Key = "$key|$cur"; Symbol = $name; Text = [string]$(if ($r.Description) { $r.Description } else { $r.Symbol }); Type = $types[$class]; When = $when; HasTime = $hasTime
+            OpenFirst = $(if ($oc -like "*C*") { 1 } else { 0 }); TradeNo = $tradeNo; TradeId = [string]$r.TradeID; OrderId = [string]$(if ($r.IBOrderID) { $r.IBOrderID } else { $r.TradeID })
+            Buy = ($qty -gt 0); Qty = [math]::Abs($qty); Price = $price; Indicator = $oc; Currency = $cur; Fx = $fx
+            Commission = (& $num $r.IBCommission 0.0); OtherCommissionCurrency = [bool]($comCur -and $comCur -ne $cur)
+            Pnl = (& $num $r.FifoPnlRealized 0.0); Multiplier = (& $num $r.Multiplier 1.0)
+        })
+    }
+    $lots = @{}
+    $closes = [ordered]@{}
+    foreach ($f in @($fills | Sort-Object When, OpenFirst, TradeNo)) {
+        if (-not $lots.ContainsKey($f.Key)) { $lots[$f.Key] = New-Object System.Collections.ArrayList }
+        $queue = $lots[$f.Key]
+        $rest = $f.Qty
+        if ($f.Indicator -like "*C*") {
+            $dir = if ($f.Buy) { "Short" } else { "Long" }
+            $matched = 0.0; $cost = 0.0; $openCom = 0.0; $first = $null; $otherCom = $f.OtherCommissionCurrency
+            $i = 0
+            while ($rest -gt 0.0000001 -and $i -lt $queue.Count) {
+                $lot = $queue[$i]
+                if ($lot.Dir -ne $dir) { $i++; continue }
+                $take = [math]::Min($lot.Left, $rest)
+                $matched += $take; $cost += $take * $lot.Fill.Price
+                $openCom += $lot.Fill.Commission * $take / $lot.Fill.Qty
+                if ($lot.Fill.OtherCommissionCurrency) { $otherCom = $true }
+                if ($null -eq $first -or $lot.Fill.When -lt $first.When) { $first = $lot.Fill }
+                $lot.Left -= $take; $rest -= $take
+                if ($lot.Left -le 0.0000001) { $queue.RemoveAt($i) } else { $i++ }
+            }
+            # "C;O" turns the position around: the rest opens the other side
+            $flip = ($f.Indicator -like "*O*")
+            $closedQty = if ($flip) { $f.Qty - $rest } else { $f.Qty }
+            if ($flip -and $closedQty -le 0.0000001) { $closedQty = $f.Qty; $rest = 0.0; $flip = $false }
+            $gk = "{0}|{1}|{2}" -f $f.Key, $f.OrderId, $dir
+            if (-not $closes.Contains($gk)) { $closes[$gk] = @{ Fill = $f; Dir = $dir; Qty = 0.0; Value = 0.0; Pnl = 0.0; PnlBase = 0.0; Commission = 0.0; CommissionBase = 0.0; Matched = 0.0; Cost = 0.0; First = $null; Last = $f.When; Ids = @(); OtherCom = $false } }
+            $g = $closes[$gk]
+            $com = $openCom + $f.Commission * $closedQty / $f.Qty
+            $g.Qty += $closedQty; $g.Value += $closedQty * $f.Price; $g.Pnl += $f.Pnl; $g.PnlBase += $f.Pnl * $(if ($f.Currency -eq $BaseCurrency) { 1.0 } else { $f.Fx })
+            $g.Commission += $com; $g.CommissionBase += $com * $(if ($f.Currency -eq $BaseCurrency) { 1.0 } else { $f.Fx })
+            $g.Matched += $matched; $g.Cost += $cost; $g.Ids += $f.TradeId
+            if ($null -ne $first -and ($null -eq $g.First -or $first.When -lt $g.First.When)) { $g.First = $first }
+            if ($f.When -gt $g.Last) { $g.Last = $f.When }
+            if ($otherCom) { $g.OtherCom = $true }
+            if ($flip -and $rest -gt 0.0000001) { [void]$queue.Add([PSCustomObject]@{ Dir = $(if ($f.Buy) { "Long" } else { "Short" }); Left = $rest; Fill = $f }) }
+        } elseif ($f.Indicator -like "*O*") {
+            [void]$queue.Add([PSCustomObject]@{ Dir = $(if ($f.Buy) { "Long" } else { "Short" }); Left = $rest; Fill = $f })
+        } else { $res.OtherRows++ }
+    }
+    $items = New-Object System.Collections.ArrayList
+    foreach ($g in $closes.Values) {
+        $f = $g.Fill
+        $warn = @()
+        $full = ($g.Matched -ge $g.Qty - 0.000001)
+        $exit = $g.Value / $g.Qty
+        $entryPrice = $null
+        if ($full) {
+            $entryPrice = $g.Cost / $g.Matched
+            $sign = if ($g.Dir -eq "Short") { -1.0 } else { 1.0 }
+            $own = $sign * ($exit - $entryPrice) * $g.Qty * $f.Multiplier + $g.Commission
+            if (-not $g.OtherCom -and [math]::Abs($own - $g.Pnl) -gt (0.02 + [math]::Abs($g.Pnl) * 0.005)) { $warn += "ResultMismatch" }
+        } else { $warn += "NoOpening" }
+        if ($g.OtherCom) { $warn += "CommissionCurrency" }
+        $openAt = if ($full -and $null -ne $g.First) { $g.First } else { $null }
+        $rate = if ($f.Currency -eq $BaseCurrency) { 1.0 } else { $f.Fx }
+        $entry = ConvertTo-JournalEntry ([PSCustomObject]@{
+            Id = "ibkr:" + (@($g.Ids | Sort-Object) -join "+")
+            Date = $(if ($openAt) { $openAt.When.ToString("yyyy-MM-dd") } else { $g.Last.ToString("yyyy-MM-dd") })
+            Time = $(if ($openAt -and $openAt.HasTime) { $openAt.When.ToString("HH:mm") } else { "" })
+            ExitDate = $g.Last.ToString("yyyy-MM-dd"); ExitTime = $(if ($f.HasTime) { $g.Last.ToString("HH:mm") } else { "" })
+            Symbol = $f.Symbol; Instrument = $f.Type; Direction = $g.Dir; Practice = $false; Qty = [math]::Round($g.Qty, 8)
+            Entry = $(if ($null -ne $entryPrice) { [math]::Round($entryPrice, 8) } else { $null }); Exit = [math]::Round($exit, 8)
+            Currency = $f.Currency; AccountCurrency = $BaseCurrency; FxRate = $rate; Multiplier = $f.Multiplier
+            Result = [math]::Round($g.PnlBase, 2); Fees = [math]::Round(-1.0 * $g.CommissionBase, 2); ResultManual = $true
+            Note = "Import IBKR: $($f.Text)"
+        })
+        [void]$items.Add([PSCustomObject]@{ Entry = $entry; Warnings = $warn })
+    }
+    $res.Items = @($items.ToArray())
+    $res.Open = @(foreach ($q in $lots.Values) { if ($q.Count) { $q[0].Fill.Symbol } })
+    return $res
+}
+
+function ConvertFrom-JournalCsv {
+    param([string]$Text, [string]$BaseCurrency = "EUR", [string]$IbkrZone = "NewYork", [TimeZoneInfo]$TargetZone = [TimeZoneInfo]::Local)
+    $clean = ([string]$Text).TrimStart([char]0xFEFF)
+    $rows = @()
+    try { $rows = @($clean | ConvertFrom-Csv) } catch { $r = New-JournalImportResult ""; $r.Error = "unreadable"; return $r }
+    if ($rows.Count -eq 0) { $r = New-JournalImportResult ""; $r.Error = "empty"; return $r }
+    $kind = Get-JournalCsvKind -Headers @($rows[0].PSObject.Properties.Name)
+    if ($kind -eq "T212") { return (ConvertFrom-T212JournalCsv -Rows $rows -TargetZone $TargetZone) }
+    if ($kind -eq "IBKR") { return (ConvertFrom-IbkrJournalCsv -Rows $rows -BaseCurrency $BaseCurrency -SourceZone (Get-ImportTimeZone $IbkrZone) -TargetZone $TargetZone) }
+    $r = New-JournalImportResult ""; $r.Error = "format"; return $r
+}
+
+function Get-JournalImportState {
+    # "imported": this file row is already in the journal; "similar": a real entry typed
+    # by hand with the same symbol, entry or exit day and quantity; else "new"
+    param($Entry, [array]$Existing)
+    foreach ($e in @($Existing)) { if ($null -ne $e -and $e.Id -eq $Entry.Id) { return "imported" } }
+    foreach ($e in @($Existing)) {
+        if ($null -eq $e -or $e.Practice -or [string]$e.Id -match '^(t212|ibkr):' -or $e.Symbol -ne $Entry.Symbol) { continue }
+        if ($e.Date -ne $Entry.Date -and (-not $e.ExitDate -or $e.ExitDate -ne $Entry.ExitDate)) { continue }
+        if ($null -ne $e.Qty -and $null -ne $Entry.Qty -and [math]::Abs($e.Qty - $Entry.Qty) -lt 0.000001) { return "similar" }
+    }
+    return "new"
+}

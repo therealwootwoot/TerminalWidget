@@ -4418,3 +4418,120 @@ Describe "Intraday: chart warm-up bars (18.0)" {
         $t[0] | Should -Be 3
     }
 }
+
+Describe "Intraday: journal CSV import (18.0)" {
+    BeforeAll {
+        # made-up data in the layout of the broker files; no account columns
+        $script:Utc = [TimeZoneInfo]::Utc
+        $script:T212Head = 'Record Type,Date (UTC),Account currency,Instrument,Symbol,Instrument currency,Direction,Units,Position ID,Order ID,Intent,Status,Date opened (UTC),Date closed (UTC),Average price (instrument currency),Close price (instrument currency),Exchange rate,Result (account currency),Total result (account currency)'
+        function New-T212Text {
+            return (@(
+                $script:T212Head
+                'Order,2026-03-02 10:00:00+00:00,USD,Test A,AAA,USD,Buy,10,POS1,100,OPEN,EXECUTED,,,,,,,'
+                'Overnight interest,2026-03-02 22:00:00+00:00,USD,Test A,AAA,USD,Buy,10,POS1,,,,,,,,1.0,,'
+                'Closed position,2026-03-03 09:30:00+00:00,USD,Test A,AAA,USD,Buy,10,POS1,101,,,2026-03-02 10:00:00+00:00,2026-03-03 09:30:00+00:00,20.00,21.00,1.0,10.00,9.50'
+                'Closed position,2026-03-04 15:05:00+00:00,USD,Test B,BBB,USD,Sell,4,POS2,201,,,2026-03-04 15:00:00+00:00,2026-03-04 15:05:00+00:00,50.00,52.00,1.0,-8.00,-8.00'
+                'Order,2026-03-05 10:00:00+00:00,USD,Test C,CCC,USD,Buy,1,POS3,300,OPEN,EXECUTED,,,,,,,'
+                'Transaction,2026-03-05 11:00:00+00:00,USD,,,,,,,,,,,,,,,,'
+            ) -join "`r`n")
+        }
+        $script:IbHead = '"Symbol","Description","AssetClass","UnderlyingSymbol","Multiplier","Conid","Buy/Sell","Quantity","TradePrice","IBCommission","IBCommissionCurrency","CurrencyPrimary","FXRateToBase","FifoPnlRealized","DateTime","Open/CloseIndicator","TradeID","IBOrderID","Notes/Codes","LevelOfDetail"'
+        function New-IbRow {
+            param($Sym, $Class, $Mult, $Conid, $Qty, $Price, $Com, $Pnl, $When, $Oc, $Id, $Order, $Codes = "", $Cur = "USD", $Fx = "0.9", $Under = "")
+            $side = if ([double]$Qty -gt 0) { "BUY" } else { "SELL" }
+            return ((@($Sym, "$Sym text", $Class, $Under, $Mult, $Conid, $side, $Qty, $Price, $Com, $Cur, $Cur, $Fx, $Pnl, $When, $Oc, $Id, $Order, $Codes, "EXECUTION") | ForEach-Object { '"' + $_ + '"' }) -join ",")
+        }
+        function Read-Ib { param([string[]]$Rows) return (ConvertFrom-JournalCsv -Text (($(@($script:IbHead) + $Rows)) -join "`n") -BaseCurrency "EUR" -IbkrZone "Utc" -TargetZone $script:Utc) }
+    }
+    It "reads closed Trading 212 positions with the total result" {
+        $r = ConvertFrom-JournalCsv -Text (([string][char]0xFEFF) + (New-T212Text)) -TargetZone $script:Utc
+        $r.Kind | Should -Be "T212"
+        $r.Items.Count | Should -Be 2
+        $a = $r.Items[0].Entry
+        $a.Result | Should -Be 9.5
+        $a.Fees | Should -Be 0.5
+        $a.Practice | Should -BeFalse
+        $a.AccountCurrency | Should -Be "USD"
+        "$($a.Date) $($a.Time) $($a.ExitDate) $($a.ExitTime)" | Should -Be "2026-03-02 10:00 2026-03-03 09:30"
+        $r.Items[1].Entry.Direction | Should -Be "Short"
+        $r.Items[0].Warnings.Count + $r.Items[1].Warnings.Count | Should -Be 0
+        @($r.Open) | Should -Be @("CCC")
+    }
+    It "marks rows that are already in the journal or look like a typed entry" {
+        $items = (ConvertFrom-JournalCsv -Text (New-T212Text) -TargetZone $script:Utc).Items
+        $e = $items[0].Entry
+        Get-JournalImportState -Entry $e -Existing @() | Should -Be "new"
+        Get-JournalImportState -Entry $e -Existing @(ConvertTo-JournalEntry $e) | Should -Be "imported"
+        $typed = ConvertTo-JournalEntry ([PSCustomObject]@{ Symbol = "AAA"; Date = "2026-03-02"; Qty = 10; Practice = $false })
+        Get-JournalImportState -Entry $e -Existing @($typed) | Should -Be "similar"
+        $typed.Practice = $true
+        Get-JournalImportState -Entry $e -Existing @($typed) | Should -Be "new"
+    }
+    It "matches an IBKR sale with two earlier buys and converts to the base currency" {
+        $r = Read-Ib @(
+            (New-IbRow "XYZ" "STK" 1 11 4 "13.56" "-0.5" "0" "20260302;100000" "O" 1001 500)
+            (New-IbRow "XYZ" "STK" 1 11 11 "13.57" "-0.5" "0" "20260302;100000" "O" 1002 500)
+            (New-IbRow "EUR.USD" "CASH" 1 12 -100 "1.09" "0" "0" "20260302;100000" "" 1003 501)
+            (New-IbRow "XYZ" "STK" 1 11 -15 "14.00" "-1" "4.49" "20260303;113000" "C" 1004 502)
+        )
+        $r.Items.Count | Should -Be 1
+        $r.CashRows | Should -Be 1
+        $e = $r.Items[0].Entry
+        $e.Qty | Should -Be 15
+        $e.Direction | Should -Be "Long"
+        [math]::Round($e.Entry, 4) | Should -Be 13.5673
+        $e.Result | Should -Be 4.04
+        $e.Fees | Should -Be 1.8
+        "$($e.Date) $($e.Time) $($e.ExitDate) $($e.ExitTime)" | Should -Be "2026-03-02 10:00 2026-03-03 11:30"
+        $r.Items[0].Warnings.Count | Should -Be 0
+        @($r.Open).Count | Should -Be 0
+        $r.BaseMismatch | Should -BeFalse
+    }
+    It "splits one buy over two closing orders and keeps the rest open" {
+        $r = Read-Ib @(
+            (New-IbRow "XYZ" "STK" 1 11 10 "20" "-1" "0" "20260302;100000" "O" 1 10)
+            (New-IbRow "XYZ" "STK" 1 11 -4 "21" "-1" "2.6" "20260302;110000" "C" 2 11)
+            (New-IbRow "XYZ" "STK" 1 11 -3 "19" "-1" "-4.3" "20260302;120000" "C" 3 12)
+        )
+        $r.Items.Count | Should -Be 2
+        $r.Items[0].Warnings.Count + $r.Items[1].Warnings.Count | Should -Be 0
+        @($r.Open) | Should -Be @("XYZ")
+    }
+    It "handles a short option with a multiplier and a turn from long to short" {
+        $r = Read-Ib @(
+            (New-IbRow "XYZ 260320P00010000" "OPT" 100 21 -1 "2.00" "-1" "0" "20260302;100000" "O" 1 10 -Under "XYZ")
+            (New-IbRow "XYZ 260320P00010000" "OPT" 100 21 1 "1.50" "-1" "48" "20260302;110000" "C" 2 11 -Under "XYZ")
+            (New-IbRow "ZZZ" "STK" 1 31 5 "10" "0" "0" "20260302;100000" "O" 3 12)
+            (New-IbRow "ZZZ" "STK" 1 31 -8 "11" "0" "5" "20260302;110000" "C;O" 4 13)
+        )
+        $o = @($r.Items | Where-Object { $_.Entry.Instrument -eq "Option" })[0]
+        $o.Entry.Symbol | Should -Be "XYZ"
+        $o.Entry.Direction | Should -Be "Short"
+        $o.Warnings.Count | Should -Be 0
+        $z = @($r.Items | Where-Object { $_.Entry.Symbol -eq "ZZZ" })[0]
+        $z.Entry.Qty | Should -Be 5
+        @($r.Open) | Should -Be @("ZZZ")
+    }
+    It "flags a sale whose buy is not in the file and skips cancelled rows" {
+        $r = Read-Ib @(
+            (New-IbRow "XYZ" "STK" 1 11 -5 "21" "-1" "7" "20260302;110000" "C" 2 11)
+            (New-IbRow "XYZ" "STK" 1 11 5 "21" "0" "0" "20260302;110000" "C" 3 12 -Codes "Ca")
+        )
+        $r.Items.Count | Should -Be 1
+        $r.CancelledRows | Should -Be 1
+        $r.Items[0].Entry.Entry | Should -BeNullOrEmpty
+        $r.Items[0].Entry.Time | Should -Be ""
+        $r.Items[0].Entry.Result | Should -Be 6.3
+        $r.Items[0].Warnings | Should -Contain "NoOpening"
+    }
+    It "converts New York times and notices a wrong base currency" {
+        $text = ($script:IbHead, (New-IbRow "XYZ" "STK" 1 11 1 "10" "0" "0" "20260302;064821" "O" 1 10), (New-IbRow "XYZ" "STK" 1 11 -1 "11" "0" "1" "20260302;070000" "C" 2 11)) -join "`n"
+        $r = ConvertFrom-JournalCsv -Text $text -BaseCurrency "USD" -IbkrZone "NewYork" -TargetZone $script:Utc
+        $r.Items[0].Entry.Time | Should -Be "11:48"
+        $r.BaseMismatch | Should -BeTrue
+    }
+    It "rejects other files" {
+        (ConvertFrom-JournalCsv -Text "a,b`n1,2").Error | Should -Be "format"
+        (ConvertFrom-JournalCsv -Text "").Error | Should -Be "empty"
+    }
+}
