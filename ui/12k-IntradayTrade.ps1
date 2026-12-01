@@ -78,7 +78,7 @@ function Set-IntraProfileItems {
     $c = $script:Intra.Calc
     $s = Get-IntraState
     $type = Get-IntraComboKey $c.Fields.Instrument
-    $items = @($s.FeeProfiles | Where-Object { $_.Type -eq $type -or $_.Type -eq "Any" } | ForEach-Object { , @($_.Id, $_.Name) })
+    $items = @($s.FeeProfiles | Where-Object { $_.Type -eq $type -or $_.Type -eq "Any" } | ForEach-Object { , @($_.Id, (Tr $_.Name)) })
     $sel = if ($s.ProfileByType.ContainsKey($type)) { $s.ProfileByType[$type] } else { [string]$items[0][0] }
     Set-IntraComboItems $c.Fields.Profile $items $sel
 }
@@ -183,7 +183,7 @@ function Update-IntraCalc {
     $fp = Get-IntraProfile (Get-IntraComboKey $c.Fields.Profile)
     $info = @()
     if ($fp.Checked) { $info += (Get-IntraText "Gebühren geprüft am {0}, Quelle {1}." "Fees checked on {0}, source {1}.") -f (Format-IsoDateDe $fp.Checked), $fp.Source }
-    if ($fp.Note) { $info += $fp.Note }
+    if ($fp.Note) { $info += (Tr $fp.Note) }
     if ($c.FxNote) { $info += $c.FxNote }
     $info += Get-IntraText "Ohne Steuern, Übernachtzinsen und schlechtere Ausführung. Preise deines Brokers eintragen." "Without taxes, overnight interest and slippage. Enter your broker's prices."
     $c.Info.Text = $info -join " "
@@ -238,7 +238,7 @@ function Show-IntraFeeDialog {
         $grid.Rows.Clear()
         foreach ($fp in $profiles) {
             if ($fp.Id -eq "manual") { continue }
-            $i = $grid.Rows.Add(); $grid.Rows[$i].Tag = $fp.Id; $grid.Rows[$i].Cells["Name"].Value = $fp.Name; $grid.Rows[$i].Cells["Checked"].Value = $fp.Checked
+            $i = $grid.Rows.Add(); $grid.Rows[$i].Tag = $fp.Id; $grid.Rows[$i].Cells["Name"].Value = (Tr $fp.Name); $grid.Rows[$i].Cells["Checked"].Value = $fp.Checked
             foreach ($n in @("PerUnit", "Percent", "Min", "MaxPercent", "Max", "ExtraPerOrder", "ExtraPerUnit", "FxValuePct", "FxResultPct")) { $grid.Rows[$i].Cells[$n].Value = ("{0:0.#####}" -f [double]$fp.$n) }
         }
     }
@@ -369,7 +369,7 @@ function Show-IntraEntryDialog {
     [void](New-V8Label $body (Tr "Richtung") (S 310) (S 228) (S 160))
     $fields.Direction = New-IntraCombo $body @(@("Long", "Long"), @("Short", "Short")) $Entry.Direction (S 474) (S 224) (S 134)
     [void](New-V8Label $body (Tr "Gebührenprofil") (S 310) (S 260) (S 160))
-    $fields.Profile = New-IntraCombo $body @((Get-IntraState).FeeProfiles | ForEach-Object { , @($_.Id, $_.Name) }) $Entry.FeeProfileId (S 474) (S 256) (S 134)
+    $fields.Profile = New-IntraCombo $body @((Get-IntraState).FeeProfiles | ForEach-Object { , @($_.Id, (Tr $_.Name)) }) $Entry.FeeProfileId (S 474) (S 256) (S 134)
     $fields.Profile.DropDownWidth = S 260
     $pr = New-Object System.Windows.Forms.CheckBox
     $pr.SetBounds((S 310), (S 290), (S 290), (S 22)); $pr.Text = Tr "Übungs-Trade"; $pr.Checked = [bool]$Entry.Practice
@@ -574,5 +574,30 @@ foreach ($pair in @(
     @('Kurs aus der Liste übernehmen', 'Take price from the list'), @('Gebührenprofile bearbeiten ...', 'Edit fee profiles ...'), @('Checkliste vor dem Trade:', 'Pre-trade checklist:'), @('Ins Journal übernehmen ...', 'Add to journal ...'), @('Gebührenprofile', 'Fee profiles'),
     @('Beträge in der Währung des Instruments, Sätze in Prozent. Bitte mit der Preisliste deines Brokers vergleichen.', 'Amounts in the currency of the instrument, rates in percent. Please compare with your broker''s price list.'), @('Profil', 'Profile'), @('je Stück', 'per unit'), @('% Wert', '% of value'), @('Max. %', 'Max. %'), @('Maximum', 'Maximum'), @('Zusatz je Order', 'Extra per order'), @('Zusatz je Stück', 'Extra per unit'), @('FX % Wert', 'FX % of value'), @('FX % Ergebnis', 'FX % of result'), @('Geprüft am', 'Checked on'), @('Standardwerte', 'Defaults'),
     @('Datum (JJJJ-MM-TT)', 'Date (YYYY-MM-DD)'), @('Uhrzeit Einstieg', 'Entry time'), @('Menge', 'Quantity'), @('Multiplikator', 'Multiplier'), @('Wechselkurs zum Konto', 'Rate to account'), @('Ausstieg (leer = offen)', 'Exit (empty = open)'), @('Datum Ausstieg', 'Exit date'), @('Uhrzeit Ausstieg', 'Exit time'), @('Risiko (leer = berechnet)', 'Risk (empty = calculated)'), @('Kosten (leer = berechnet)', 'Costs (empty = calculated)'), @('Ergebnis (leer = berechnet)', 'Result (empty = calculated)'), @('Übungs-Trade', 'Practice trade'),
+    @('Spread und Übernachtzinsen kommen dazu (laut App je Produkt).', 'Spread and overnight interest are extra (per product, see the app).'),
+    @('Britische IBKR-Seite; Spread, Finanzierung und Währungstausch nicht enthalten.', 'UK IBKR page; spread, financing and currency conversion not included.'),
+    @('Steuern und Börsenabgaben je Markt nicht enthalten.', 'Taxes and exchange charges per market not included.'),
+    @('Währungstausch nicht enthalten.', 'Currency conversion not included.'),
+    @('Börsen-, Clearing- und Abgaben kommen dazu (Felder ''Zusatz'').', 'Exchange, clearing and regulatory fees are extra (fields ''Extra'').'),
+    @('Börsen- und Clearingentgelte kommen dazu (Felder ''Zusatz'').', 'Exchange and clearing fees are extra (fields ''Extra'').'),
+    @('Obergrenze je Kontrakt; Abgaben können dazukommen.', 'Upper rate per contract; regulatory fees may be extra.'),
+    @('Obergrenze je Kontrakt; Börsengebühren kommen dazu (Felder ''Zusatz'').', 'Upper rate per contract; exchange fees are extra (fields ''Extra'').'),
+    @('IBKR CFD US-Aktien', 'IBKR CFD US shares'),
+    @('IBKR CFD Europa (EUR)', 'IBKR CFD Europe (EUR)'),
+    @('Trading 212 Invest (Aktien/ETFs)', 'Trading 212 Invest (stocks/ETFs)'),
+    @('IBKR US-Aktien Fixed', 'IBKR US stocks fixed'),
+    @('IBKR US-Aktien Tiered (erste Stufe)', 'IBKR US stocks tiered (first tier)'),
+    @('IBKR DE/AT-Aktien Fixed (SmartRouting)', 'IBKR DE/AT stocks fixed (SmartRouting)'),
+    @('IBKR DE/AT-Aktien Tiered (erste Stufe)', 'IBKR DE/AT stocks tiered (first tier)'),
+    @('IBKR US-Optionen Fixed', 'IBKR US options fixed'),
+    @('IBKR US-Futures Fixed', 'IBKR US futures fixed'),
+    @('Ohne Gebühren / selbst eingetragen', 'No fees / typed by hand'),
+    @('Ich habe einen Stop und weiß, warum er dort liegt.', 'I have a stop and know why it is there.'),
+    @('Das Risiko liegt innerhalb meines Maximums.', 'The risk is within my maximum.'),
+    @('Chance/Risiko passt zu meiner Regel.', 'Reward/risk fits my rule.'),
+    @('Ich habe Spread und Gebühren angesehen.', 'I have looked at spread and fees.'),
+    @('Ich kenne Termine, die heute den Kurs bewegen können.', 'I know which events can move the price today.'),
+    @('Mein Tagesverlustlimit ist nicht erreicht.', 'My daily loss limit is not reached.'),
+    @('Ich handle nach Plan, nicht um Verluste zurückzuholen.', 'I trade my plan, not to win back losses.'),
     @('Neuer Eintrag ...', 'New entry ...'), @('Bearbeiten / schließen ...', 'Edit / close ...'), @('Art', 'Type'), @('Ausstieg', 'Exit'), @('Stunde', 'Hour'), @('Trefferquote', 'Win rate'), @('Begriff', 'Term'), @('Erklärung', 'Explanation'), @('Checkliste (ein Punkt je Zeile):', 'Checklist (one item per line):'), @('Checkliste speichern', 'Save checklist')
 )) { if (-not $script:EnText.ContainsKey($pair[0])) { $script:EnText[$pair[0]] = $pair[1] } }

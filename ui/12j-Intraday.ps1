@@ -16,7 +16,7 @@ function Get-IntraState {
     $val = { param($n, $d) if (& $has $n) { $raw.$n } else { $d } }
     $syms = if (& $has "Symbols") { @(Get-IntradaySymbolList @($raw.Symbols)) } else { @(Get-IntradaySymbolList @([string]$script:Config.ActiveTicker)) }
     $keys = if (& $has "AlertKeys") { @($raw.AlertKeys | ForEach-Object { [string]$_ }) } else { @("PrevHigh", "PrevLow", "PrevClose", "P", "R1", "S1", "WeekHigh", "WeekLow", "OrHigh", "OrLow") }
-    $list = if (& $has "Checklist") { @($raw.Checklist | ForEach-Object { [string]$_ } | Where-Object { $_ }) } else { @(Get-DefaultChecklist) }
+    $list = if (& $has "Checklist") { @($raw.Checklist | ForEach-Object { [string]$_ } | Where-Object { $_ }) } else { Import-LazyPart "12k-IntradayTrade" "Intraday"; @(Get-DefaultChecklist | ForEach-Object { Tr $_ }) }
     $fired = @{}
     if (& $has "Fired") { $today = (Get-Date).AddDays(-2).ToString("yyyy-MM-dd"); foreach ($k in @($raw.Fired)) { $p = ([string]$k).Split('|'); if ($p.Count -eq 3 -and [string]::CompareOrdinal($p[1], $today) -ge 0) { $fired[[string]$k] = $true } } }
     $script:IntraState = [PSCustomObject]@{
