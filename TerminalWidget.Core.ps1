@@ -8863,7 +8863,8 @@ function Get-WhatsNewItems {
         @("16.4", "Tray und Kurzblick", "Tagesergebnis als farbige Pille im Tray-Symbol. Kurzblick: Breite, Inhalt, Deckkraft, Öffnen beim Darüberfahren, Block 'Börsen und Währungen'.", "Glance"),
         @("16.6", "Aufgeräumt", "Der zweite Stil 'Refined' ist entfernt, alles läuft im Stil Fresh.", ""),
         @("18.0", "Intraday (Lernen)", "Eigenes Fenster: Kursmarken, Risikorechner, Scanner mit Alarmen und Journal. Zum Lernen, ohne Orders und ohne Signale. Menü Extras oder Befehl INTRA.", "Intraday"),
-        @("19.0", "Intraday ausgebaut", "Eigene Kursmarken (Linie, Zone, Trendlinie, Notiz) mit Alarm, Alarme für relatives Volumen und Verlustlimit, Auswertung (Wochenrückblick, Regelverstöße), Replay vergangener Tage mit Übungs-Trades.", "Intraday")
+        @("19.0", "Intraday ausgebaut", "Eigene Kursmarken (Linie, Zone, Trendlinie, Notiz) mit Alarm, Alarme für relatives Volumen und Verlustlimit, Auswertung (Wochenrückblick, Regelverstöße), Replay vergangener Tage mit Übungs-Trades.", "Intraday"),
+        @("20.0", "Woche und Monat im Intraday-Chart", "Im Intraday-Fenster schaltet 'Tag / Woche / Monat' den Chart um: 5 Handelstage in 5-Minuten-Kerzen oder 22 Tageskerzen, mit Wochen- und Monatshoch/-tief und denen der Vorperiode. Eigene Linien, Zonen und Notizen gelten in jedem Zeitraum.", "Intraday")
     )
     $cur = $null; $old = $null
     if (-not [version]::TryParse($Current, [ref]$cur)) { return @() }
