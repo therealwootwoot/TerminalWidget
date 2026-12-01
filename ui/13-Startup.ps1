@@ -928,6 +928,8 @@ function Get-SmokeErrors {
 
 function Invoke-SmokeStep {
     param([string]$Name, [scriptblock]$Action, [int]$CloseAfterMs = 1200)
+    # v19.0: TW_SMOKE_SHORT=1 (CI photo run) only runs the steps that take the main pictures; the long click test stays off
+    if ($env:TW_SMOKE_SHORT -eq "1" -and @("Design styles", "Design ticker analysis", "V10 overview", "V18 intraday window") -notcontains $Name) { return }
     [void](Get-SmokeErrors -Step "before $Name")
     $script:SmokeCloser.Interval = $CloseAfterMs
     $script:SmokeCloser.Start()
