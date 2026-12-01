@@ -7513,7 +7513,7 @@ function Get-DueNewsSources {
 }
 
 function Get-FeedPauseSeconds {
-    # per host after HTTP 429: 2, 4, 8 ... minutes, at most one hour
+    # per host after HTTP 429 or 403: 2, 4, 8 ... minutes, at most one hour (v19.0: 403 too)
     param([int]$Level = 1)
     return [int][math]::Min(3600, 120 * [math]::Pow(2, [math]::Max(0, $Level - 1)))
 }

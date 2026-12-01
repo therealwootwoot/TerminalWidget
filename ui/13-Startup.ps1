@@ -780,7 +780,9 @@ $form.Add_Shown({
     $script:StartupMs = [int]$script:StartWatch.ElapsedMilliseconds
     Write-WidgetLog ("Widget v{0} window built after {1} ms (still invisible)" -f $script:AppVersion, $script:StartupMs)
     $txtPortTicker.Text = $script:Config.ActiveTicker
-    Apply-ThemeToAllControls
+    # v19.0: layout is held while all colours are set (one layout pass instead of one per change)
+    $form.SuspendLayout()
+    try { Apply-ThemeToAllControls } finally { $form.ResumeLayout($true) }
     Set-StartStep "Design anwenden"
     $wasMax = [bool]$script:Config.WindowMaximized
     Apply-Layout ([string]$script:Config.Layout)
