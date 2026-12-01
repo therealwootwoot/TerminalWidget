@@ -1421,7 +1421,6 @@ function Set-PrivacyMode {
     param([bool]$On)
     $script:Config.PrivacyMode = $On
     Save-JsonState -Path $script:ConfigPath -Data $script:Config
-    $script:LastTrayIconKey = ""
     Set-TransientStatus $(if ($On) { "Privat-Modus an: Beträge ausgeblendet (F9 = aus)" } else { "Privat-Modus aus" }) 4
     Update-PrivacyIndicator
     Update-AllUiViews

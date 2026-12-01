@@ -709,7 +709,41 @@ $form.TopMost = [bool]$script:Config.TopMost
 
 # System Tray Icon
 $trayIcon = New-Object System.Windows.Forms.NotifyIcon
-$trayIcon.Icon = [System.Drawing.SystemIcons]::Application
+# 17.2: fixed candlestick icon for the tray, the window and the taskbar
+function New-CandleIcon {
+    # drawn on a 16 x 16 grid and scaled; whole pixels keep the small size sharp
+    param([int]$Size)
+    $bmp = New-Object System.Drawing.Bitmap $Size, $Size
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    try {
+        $g.Clear([System.Drawing.Color]::Transparent)
+        $u = $Size / 16.0
+        $fill = {
+            param($Color, [double]$X, [double]$Y, [double]$W, [double]$H)
+            $left = [int][math]::Round($X * $u); $top = [int][math]::Round($Y * $u)
+            $br = New-Object System.Drawing.SolidBrush($Color)
+            $g.FillRectangle($br, $left, $top, [math]::Max(1, [int][math]::Round(($X + $W) * $u) - $left), [math]::Max(1, [int][math]::Round(($Y + $H) * $u) - $top))
+            $br.Dispose()
+        }
+        $dark = [System.Drawing.Color]::FromArgb(28, 28, 32)
+        $green = [System.Drawing.Color]::FromArgb(34, 197, 94)
+        $red = [System.Drawing.Color]::FromArgb(239, 68, 68)
+        # dark square with cut corners
+        & $fill $dark 1 0 14 16
+        & $fill $dark 0 1 16 14
+        # three candles: body 4 wide, wick 2 wide
+        & $fill $green 2 6 2 9;  & $fill $green 1 8 4 5
+        & $fill $red   7 4 2 9;  & $fill $red   6 6 4 5
+        & $fill $green 12 1 2 10; & $fill $green 11 3 4 6
+    } finally { $g.Dispose() }
+    $handle = $bmp.GetHicon()
+    $bmp.Dispose()
+    return $handle
+}
+$script:TrayIconHandle = New-CandleIcon -Size ([math]::Max(16, [System.Windows.Forms.SystemInformation]::SmallIconSize.Width))
+$script:AppIconHandle = New-CandleIcon -Size 32
+$trayIcon.Icon = [System.Drawing.Icon]::FromHandle($script:TrayIconHandle)
+$form.Icon = [System.Drawing.Icon]::FromHandle($script:AppIconHandle)
 $trayIcon.Text = "Terminal Widget v$($script:AppVersion)"
 $trayIcon.Visible = $true
 

@@ -118,7 +118,6 @@ function Apply-ThemeToAllControls {
     $lblLivePrice.ForeColor = $p.Text
     $lblHeaderName.ForeColor = $p.Muted
     $lblDayAbs.ForeColor = $p.Muted
-    $script:LastTrayIconKey = ""
     $picCompactSpark.BackColor = $p.BodyBg
 
     Style-FlatButton -Btn $btnCurrency -BgColor $p.Input -FgColor $p.Accent -BorderColor $p.Accent
@@ -458,6 +457,7 @@ function Update-VisibleTabContent {
     }
     if ($viewWatch.Visible) { Refresh-WatchlistAndAlerts }
     if ($viewNews.Visible) {
+        Enable-News
         Update-NewsFilterCombo
         Refresh-NewsGrid -IfChanged
         # the first look at the tab loads the feed if it is old
@@ -1305,8 +1305,6 @@ function Evaluate-GlobalAlerts {
 $script:LastStatusTip   = ""
 $script:LastPriceTip    = ""
 $script:LastMarketState = @{}
-$script:LastTrayIconKey = ""
-$script:TrayIconHandle  = [IntPtr]::Zero
 
 function Get-MarketStateColor {
     param([string]$State)

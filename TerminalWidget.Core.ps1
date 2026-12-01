@@ -8997,17 +8997,6 @@ function Select-GlanceDates {
     return @(@($all | Where-Object { $h -contains ([string]$_.Ticker).ToUpper() }) + @($all | Where-Object { $h -notcontains ([string]$_.Ticker).ToUpper() }))
 }
 
-function Format-TrayPillText {
-    # v16.4: day change for the tray pill, at most 3 characters, no sign (the colour shows the direction)
-    param([double]$Pct)
-    if ([double]::IsNaN($Pct)) { return "" }
-    $a = [math]::Abs($Pct)
-    $inv = [System.Globalization.CultureInfo]::InvariantCulture
-    if ($a -lt 9.95) { return $a.ToString("0.0", $inv) }
-    if ($a -lt 99.5) { return $a.ToString("0", $inv) }
-    return "99"
-}
-
 function Get-SuggestedNewsSources {
     # v16.2: Swiss / German-language business news and company press releases (checked 2026-11-30).
     # cash.ch has no public feed address: its articles come through a Google News search per company.

@@ -715,7 +715,9 @@ $uiTimer.Add_Tick({
             Request-DailySignals  # v5.7
         }
         # v4.9: news feed (also in the background, for the unread count)
-        if ($script:StartupDone -and $nowTick -ge $script:NextNewsLoad) {
+        # 17.2: the first view of the news list switches news on (after the start work is done)
+        if ($script:StartWorkDone -and -not $script:NewsActive -and $form.Visible -and $viewNews.Visible) { Enable-News }
+        if ($script:StartupDone -and $script:NewsActive -and $nowTick -ge $script:NextNewsLoad) {
             $allClosed = Test-AllPrioClosed
             $script:NextNewsLoad = $nowTick.AddMinutes(1)
             $script:NewsAllClosed = $allClosed
@@ -744,13 +746,42 @@ function Register-ArrowKeysAsInput {
 }
 Register-ArrowKeysAsInput -Root $form
 
+$script:StartWorkDone = $false
+$script:VisibleMs = 0L
+function Complete-StartWork {
+    # 17.2: the part of the start that can wait until the window is on screen
+    if ($script:IsClosing) { return }
+    try {
+        Set-StartStep "Einblenden+Pause"
+        Refresh-AllMarketData -Force
+        Set-StartStep "Kursabruf starten"
+        Evaluate-GlobalAlerts
+        Set-StartStep "Alarme"
+        Update-AllUiViews
+        if ($script:MigratedFromOld) {
+            Set-TransientStatus "Daten aus v3 übernommen (alter Ordner unverändert)" 8
+        }
+        try { Show-CurrencyMismatchNotice } catch { Write-WidgetLog "Currency check failed: $($_.Exception.Message)" "WARN" }
+    } catch {
+        Write-WidgetLog "Start work failed: $($_.Exception.Message)" "ERROR"
+    } finally {
+        $pollTimer.Start()
+        $uiTimer.Start()
+        $script:AfterStartAutostart = $true   # v17.1: Update-OldAutostart runs after the window is visible (warm-up timer)
+        $script:StartWorkDone = $true
+        Set-StartStep "Start-Abschluss"
+        if (Get-Command Write-StartTimes -ErrorAction SilentlyContinue) { Write-StartTimes -Dir $script:DataDir -Version $script:AppVersion -VisibleMs $script:VisibleMs }
+    }
+}
+
 $form.Add_Shown({
     Flush-ErrorsToLog
     Set-StartStep "13-Startup+Anzeigen"   # v17.1: start times per step -> startup-times.log
     $script:StartupMs = [int]$script:StartWatch.ElapsedMilliseconds
-    Write-WidgetLog ("Widget v{0} window shown after {1} ms" -f $script:AppVersion, $script:StartupMs)
+    Write-WidgetLog ("Widget v{0} window built after {1} ms (still invisible)" -f $script:AppVersion, $script:StartupMs)
     $txtPortTicker.Text = $script:Config.ActiveTicker
     Apply-ThemeToAllControls
+    Set-StartStep "Design anwenden"
     $wasMax = [bool]$script:Config.WindowMaximized
     Apply-Layout ([string]$script:Config.Layout)
     if ($null -ne $script:FadeTimer) { $script:FadeTarget = [double]$form.Opacity; $form.Opacity = 0 }   # v17.1: still invisible
@@ -758,6 +789,7 @@ $form.Add_Shown({
     if ($wasMax -and -not [bool]$script:Config.CompactMode) {
         $form.WindowState = [System.Windows.Forms.FormWindowState]::Maximized
     }
+    Set-StartStep "Layout"
     $script:StartupDone = $true
     Add-FocusRings $form
     Update-PrivacyIndicator
@@ -778,19 +810,20 @@ $form.Add_Shown({
     }
     # Start with focus on a button, not the search box (which used to pop the dropdown open)
     if (-not $script:Config.CompactMode) { $tabButtons[$script:Config.ActiveTab].Select() } else { $btnCompact.Select() }
-    Refresh-AllMarketData -Force
-    Evaluate-GlobalAlerts
+    # 17.2: draw from the cached quotes and show the window; everything else follows
     Update-AllUiViews
-    $pollTimer.Start()
-    $uiTimer.Start()
-    $script:AfterStartAutostart = $true   # v17.1: Update-OldAutostart runs after the window is visible (warm-up timer)
-    if ($script:MigratedFromOld) {
-        Set-TransientStatus "Daten aus v3 übernommen (alter Ordner unverändert)" 8
-    }
-    try { Show-CurrencyMismatchNotice } catch { Write-WidgetLog "Currency check failed: $($_.Exception.Message)" "WARN" }
-    Set-StartStep "Start-Abschluss"
-    if (Get-Command Write-StartTimes -ErrorAction SilentlyContinue) { Write-StartTimes -Dir $script:DataDir -Version $script:AppVersion }
+    Set-StartStep "Ansichten"
+    $script:VisibleMs = [long]$script:StartWatch.ElapsedMilliseconds
+    $script:StartupMs = [int]$script:VisibleMs   # HEALTH: time until the window is visible
+    Write-WidgetLog ("Widget v{0} visible after {1} ms" -f $script:AppVersion, $script:VisibleMs)
     Start-MainFadeIn
+    if ($script:SmokeMode) { Complete-StartWork }
+    else {
+        $script:StartWorkTimer = New-Object System.Windows.Forms.Timer
+        $script:StartWorkTimer.Interval = 300   # long enough for the fade-in
+        $script:StartWorkTimer.Add_Tick({ $script:StartWorkTimer.Stop(); Complete-StartWork })
+        $script:StartWorkTimer.Start()
+    }
     # v17.1: after the window is visible, load the rarely used parts in the background, one per tick
     $script:WarmTimer = New-Object System.Windows.Forms.Timer
     $script:WarmTimer.Interval = $(if ($script:SmokeMode) { 200 } else { 1200 })
