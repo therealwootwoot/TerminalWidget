@@ -443,6 +443,34 @@ function Get-TimeframeParams {
     }
 }
 
+function Get-WarmupParams {
+    # 18.0: same bar size as the chart, longer range - the extra bars only feed SMA / RSI / MACD / Bollinger
+    param([string]$Tf)
+    $p = Get-TimeframeParams -Tf $Tf
+    $range = switch ($Tf) { "5d" { "1mo" } "1mo" { "3mo" } "3mo" { "1y" } "6mo" { "2y" } "1y" { "2y" } default { "5d" } }
+    return @{ Interval = $p.Interval; Range = $range }
+}
+
+function Get-WarmupCloses {
+    # the closes of up to Max bars before the first shown bar, oldest first
+    param([array]$Bars, [long]$BeforeTs, [int]$Max = 300, [bool]$IncludeExtended = $true)
+    $list = New-Object System.Collections.Generic.List[double]
+    foreach ($b in @($Bars)) {
+        if ($null -eq $b -or [long]$b.Ts -ge $BeforeTs -or [double]$b.Close -le 0) { continue }
+        if (-not $IncludeExtended -and $b.Ext) { continue }
+        $list.Add([double]$b.Close)
+    }
+    if ($list.Count -gt $Max) { $list.RemoveRange(0, $list.Count - $Max) }
+    return , $list.ToArray()
+}
+
+function Get-ArrayTail {
+    param([double[]]$Values, [int]$Count)
+    $out = New-Object double[] $Count
+    if ($Count -gt 0) { [Array]::Copy($Values, $Values.Length - $Count, $out, 0, $Count) }
+    return , $out
+}
+
 function Compute-Sma {
     param([double[]]$Prices, [int]$Period)
     $n = $Prices.Count
@@ -8833,7 +8861,8 @@ function Get-WhatsNewItems {
         @("16.0", "Zeichnen im Chart", "Knopf 'Zeichnen' unter dem Chart: Linie, Trendlinie, Fibonacci, Zone, Notiz. Unterstützung und Widerstand stören die Kerzen nicht mehr.", ""),
         @("16.2", "News: nur Depot", "Standard ist jetzt 'Depot'. Neue Quellen: finanzen.ch, cash.ch, Handelsblatt, Der Standard, ABB-Pressemitteilungen.", ""),
         @("16.4", "Tray und Kurzblick", "Tagesergebnis als farbige Pille im Tray-Symbol. Kurzblick: Breite, Inhalt, Deckkraft, Öffnen beim Darüberfahren, Block 'Börsen und Währungen'.", "Glance"),
-        @("16.6", "Aufgeräumt", "Der zweite Stil 'Refined' ist entfernt, alles läuft im Stil Fresh.", "")
+        @("16.6", "Aufgeräumt", "Der zweite Stil 'Refined' ist entfernt, alles läuft im Stil Fresh.", ""),
+        @("18.0", "Intraday (Lernen)", "Eigenes Fenster: Kursmarken, Risikorechner, Scanner mit Alarmen und Journal. Zum Lernen, ohne Orders und ohne Signale. Menü Extras oder Befehl INTRA.", "Intraday")
     )
     $cur = $null; $old = $null
     if (-not [version]::TryParse($Current, [ref]$cur)) { return @() }

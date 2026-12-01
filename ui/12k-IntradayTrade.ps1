@@ -160,7 +160,7 @@ function Update-IntraCalc {
     $r = Get-IntraCalcPlan
     $p = $r.Plan; $acc = $s.AccountCurrency
     $lines = New-Object System.Collections.Generic.List[string]
-    $fmt = { param($label, $value) "{0,-30}{1}" -f $label, $value }
+    $fmt = { param($label, $value) "{0,-34}{1}" -f $label, $value }
     $lines.Add((& $fmt (Get-IntraText "Maximales Risiko" "Maximum risk") $(if ($r.MaxRisk -gt 0) { "{0:N2} {1}" -f $r.MaxRisk, $acc } else { Get-IntraText "Betrag bzw. Kontogröße eintragen" "enter amount or account size" })))
     if (-not $p.Ok) {
         $lines.Add($(switch ($p.Error) { "entry" { Get-IntraText "Einstieg eintragen." "Enter the entry price." } "fx" { Get-IntraText "Wechselkurs eintragen." "Enter the exchange rate." } default { Get-IntraText "Multiplikator prüfen." "Check the multiplier." } }))
@@ -278,7 +278,7 @@ function New-IntraCalcPage {
     Add-IntraField $Page "Stop" "Stop" 0 4
     Add-IntraField $Page "Target" "Ziel" 0 5
     Add-IntraField $Page "Spread" "Spread (Kurspunkte)" 0 6
-    Add-IntraField $Page "Qty" "Menge (leer = Vorschlag)" 0 7
+    Add-IntraField $Page "Qty" "Menge (leer = auto)" 0 7
     Add-IntraField $Page "Step" "Kleinste Stückelung" 0 8 "1"
     Add-IntraField $Page "Leverage" "Hebel (CFD)" 0 9 "5"
     Add-IntraField $Page "Multiplier" "Multiplikator je Stück" 0 10 $(if ($s.Instrument -eq "Option") { "100" } else { "1" })
@@ -302,7 +302,7 @@ function New-IntraCalcPage {
     $fees = New-V8Button $Page (Tr "Gebührenprofile bearbeiten ...") (S 306) (S (4 + 12 * 32)) (S 282)
     $fees.Add_Click({ Show-IntraFeeDialog })
     # right column: result, warnings, checklist
-    $rx = S 606; $rw = [math]::Max((S 420), $W - $rx - (S 20))
+    $rx = S 606; $rw = [math]::Max((S 366), $W - $rx - (S 8))
     $res = New-V8Label $Page "" $rx (S 4) $rw (S 205); $res.Font = $fontMono; $c.Result = $res
     $wl = New-V8Label $Page "" $rx (S 212) $rw (S 92); $wl.ForeColor = $colRed; $wl.Font = $fontUiBold; $c.Warnings = $wl
     [void](New-V8Label $Page (Tr "Checkliste vor dem Trade:") $rx (S 306) $rw)
@@ -321,7 +321,7 @@ function New-IntraCalcPage {
             Set-IntraPage "Journal"
         }
     })
-    $info = New-V8Label $Page "" (S 6) (S (4 + 14 * 32 + 6)) ($W - (S 30)) (S 52) -Muted; $c.Info = $info
+    $info = New-V8Label $Page "" (S 6) (S (4 + 14 * 32 + 6)) ($rx - (S 18)) (S 84) -Muted; $c.Info = $info
     Set-IntraProfileItems
     Update-IntraCalcFieldStates
     Update-IntraFxRate
@@ -568,7 +568,7 @@ function New-IntraLearnPage {
 }
 
 foreach ($pair in @(
-    @('Richtung', 'Direction'), @('Einstieg', 'Entry'), @('Ziel', 'Target'), @('Spread (Kurspunkte)', 'Spread (price units)'), @('Menge (leer = Vorschlag)', 'Quantity (empty = suggestion)'), @('Kleinste Stückelung', 'Smallest step'), @('Hebel (CFD)', 'Leverage (CFD)'),
+    @('Richtung', 'Direction'), @('Einstieg', 'Entry'), @('Ziel', 'Target'), @('Spread (Kurspunkte)', 'Spread (price units)'), @('Menge (leer = auto)', 'Quantity (empty = auto)'), @('Kleinste Stückelung', 'Smallest step'), @('Hebel (CFD)', 'Leverage (CFD)'),
     @('Multiplikator je Stück', 'Multiplier per unit'), @('Tickgröße (Future)', 'Tick size (future)'), @('Tickwert (Future)', 'Tick value (future)'), @('Margin je Kontrakt', 'Margin per contract'), @('Kurswährung', 'Price currency'), @('Kontowährung', 'Account currency'), @('1 Kurswährung = Konto', '1 price cur. = account'),
     @('Gebührenprofil', 'Fee profile'), @('Risiko als', 'Risk as'), @('Maximales Risiko', 'Maximum risk'), @('Kontogröße', 'Account size'), @('Mindest-Chance/Risiko', 'Minimum reward/risk'), @('Tagesverlustlimit', 'Daily loss limit'), @('Übung', 'Practice'), @('Setup (Schlagwort)', 'Setup (tag)'),
     @('Kurs aus der Liste übernehmen', 'Take price from the list'), @('Gebührenprofile bearbeiten ...', 'Edit fee profiles ...'), @('Checkliste vor dem Trade:', 'Pre-trade checklist:'), @('Ins Journal übernehmen ...', 'Add to journal ...'), @('Gebührenprofile', 'Fee profiles'),

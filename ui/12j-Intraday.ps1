@@ -482,10 +482,10 @@ function New-IntraLevelPage {
     $del = New-V8Button $Page (Tr "Entfernen") 0 ($H - (S 32)) (S 120); $del.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
     $del.Add_Click({ Remove-IntraSymbol })
 
-    $g = New-V8Grid $Page (S 128) 0 (S 370) ($H - (S 32)) -Editable
+    $g = New-V8Grid $Page (S 128) 0 (S 402) ($H - (S 32)) -Editable
     $g.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left"
-    Add-V8Column $g "Alert" "Alarm" 34 "check"
-    Add-V8Column $g "Name" "Marke" 120 -ReadOnly
+    Add-V8Column $g "Alert" "Alarm" 44 "check"
+    Add-V8Column $g "Name" "Marke" 156 -ReadOnly
     Add-V8Column $g "Level" "Kurs" 80 -ReadOnly
     Add-V8Column $g "Dist" "Abstand" 62 -ReadOnly
     $g.Add_CurrentCellDirtyStateChanged({ param($sender, $e) if ($sender.IsCurrentCellDirty) { [void]$sender.CommitEdit([System.Windows.Forms.DataGridViewDataErrorContexts]::Commit) } })
@@ -512,7 +512,7 @@ function New-IntraLevelPage {
     $Page.Controls.Add($or)
 
     $pn = New-Object System.Windows.Forms.Panel
-    $pn.SetBounds((S 506), 0, ($W - (S 506)), $H); $pn.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left, Right"
+    $pn.SetBounds((S 538), 0, ($W - (S 538)), $H); $pn.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left, Right"
     Enable-DoubleBuffering -Control $pn
     $pn.Add_Paint({ param($sender, $e) try { Write-IntraChart -G $e.Graphics -W $sender.ClientSize.Width -H $sender.ClientSize.Height } catch { Write-WidgetLog "Intraday chart: $($_.Exception.Message)" "WARN" } })
     $pn.Add_Resize({ param($sender, $e) $sender.Invalidate() })

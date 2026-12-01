@@ -2844,7 +2844,7 @@ function Invoke-SmokeTest {
         $script:IntraState = $null; $script:IntraJournal = New-Object System.Collections.ArrayList
         try {
             $st = Get-IntraState
-            $st.Symbols = @("NVDA", "AMD"); $st.Active = "NVDA"; $st.AccountSize = 10000; $st.RiskMode = "Percent"; $st.RiskValue = 1; $st.DailyLossLimit = 100; $st.Practice = $true; $st.Sound = $false; $st.Fired = @{}
+            $st.Symbols = @("NVDA", "AMD"); $st.Active = "NVDA"; $st.AccountSize = 10000; $st.RiskMode = "Percent"; $st.RiskValue = 1; $st.DailyLossLimit = 20; $st.Practice = $true; $st.Sound = $false; $st.Fired = @{}
             [void](Invoke-TerminalCommand "INTRA"); & $pump
             if ($null -eq $script:Intra) { throw "window not open" }
             $win = $script:Intra.Form

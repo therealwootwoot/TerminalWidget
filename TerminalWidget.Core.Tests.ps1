@@ -4400,3 +4400,21 @@ Describe "Intraday: journal (18.0)" {
         Get-JournalDayResult -Entries $script:Jr -Date "2026-06-03" -Practice $false | Should -Be -999
     }
 }
+
+Describe "Intraday: chart warm-up bars (18.0)" {
+    It "asks for the same bar size over a longer range" {
+        (Get-WarmupParams -Tf "6mo").Interval | Should -Be "1d"
+        (Get-WarmupParams -Tf "6mo").Range | Should -Be "2y"
+        (Get-WarmupParams -Tf "1d").Interval | Should -Be "2m"
+    }
+    It "takes only bars before the first shown one, newest last, and cuts results back" {
+        $bars = @(1..6 | ForEach-Object { [PSCustomObject]@{ Ts = [long]($_ * 1000); Close = [double]$_; Ext = ($_ -eq 3) } })
+        $w = Get-WarmupCloses -Bars $bars -BeforeTs 5000 -Max 2 -IncludeExtended $false
+        $w.Count | Should -Be 2
+        $w[0] | Should -Be 2
+        $w[1] | Should -Be 4
+        $t = Get-ArrayTail -Values ([double[]]@(1, 2, 3, 4)) -Count 2
+        $t.Count | Should -Be 2
+        $t[0] | Should -Be 3
+    }
+}
