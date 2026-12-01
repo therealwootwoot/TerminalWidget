@@ -1,0 +1,44 @@
+# Builds the C# / WPF prototype (prototype-wpf/). Independent of the widget tests.
+name: Prototype
+
+on:
+  push:
+    paths: ['prototype-wpf/**', '.github/workflows/prototype.yml']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Tests
+        run: dotnet run --project prototype-wpf/Tests -c Release
+      - name: Publish
+        run: dotnet publish prototype-wpf/App/App.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:PublishReadyToRun=true -o prototype-wpf/out
+      - name: Screenshot with demo data
+        shell: pwsh
+        run: |
+          $p = Start-Process prototype-wpf/out/TerminalWidgetPrototype.exe -ArgumentList '--demo','--screenshot','shots/demo.png' -PassThru
+          if (-not $p.WaitForExit(90000)) { $p.Kill(); throw 'prototype did not close' }
+          if (-not (Test-Path shots/demo.png)) { throw "no screenshot (exit code $($p.ExitCode))" }
+          Get-Content shots/demo.txt
+      - name: One try with live prices (may be refused for GitHub's servers)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $p = Start-Process prototype-wpf/out/TerminalWidgetPrototype.exe -ArgumentList '--screenshot','shots/live.png' -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'prototype did not close' }
+          Get-Content shots/live.txt
+      - uses: actions/upload-artifact@v5
+        with:
+          name: TerminalWidgetPrototype
+          path: prototype-wpf/out/TerminalWidgetPrototype.exe
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: prototype-shots
+          path: shots
+          if-no-files-found: ignore
