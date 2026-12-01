@@ -255,9 +255,11 @@ function Write-IntraChart {
     $p = $script:Pal
     $G.Clear($p.Card)
     if ($null -eq $c) { return }
-    $slot = if ($null -ne $Slot) { $Slot } else { Get-IntraSlot (Get-IntraState).Active }
+    # PowerShell variable names are case-insensitive: $Slot and $slot are one variable, so remember the parameter first
+    $isReplay = ($null -ne $Slot)
+    $slot = if ($isReplay) { $Slot } else { Get-IntraSlot (Get-IntraState).Active }
     # v20.0: week / month view (main window only; the replay always shows the day)
-    if ($null -eq $Slot -and [string]$c.View -in @("Week", "Month")) { Write-IntraRangeChart -G $G -W $W -H $H -Slot $slot -View ([string]$c.View); return }
+    if (-not $isReplay -and [string]$c.View -in @("Week", "Month")) { Write-IntraRangeChart -G $G -W $W -H $H -Slot $slot -View ([string]$c.View); return }
     if ($null -eq $slot.Chart -or $null -eq $slot.Levels -or @($slot.Chart.Bars).Count -eq 0) {
         Write-OvText $G (Get-IntraText "Noch keine Daten" "No data yet") $fontUi $p.Muted 0 0 $W $H "Center"; return
     }
@@ -635,6 +637,7 @@ function Set-IntraPage {
     $c = $script:Intra
     $c.Page = $Page
     foreach ($k in @($c.Pages.Keys)) { $c.Pages[$k].Visible = ($k -eq $Page) }
+    foreach ($vb in @($c.ViewBtns)) { $vb.Visible = ($Page -eq "Levels") }   # the period only matters for the chart page
     foreach ($b in $c.Tabs) {
         if ([string]$b.Tag -eq $Page) { Style-FlatButton -Btn $b -BgColor $script:Pal.Accent -FgColor $script:Pal.OnAccent -BorderColor $script:Pal.Accent }
         else { Style-FlatButton -Btn $b -BgColor $script:Pal.Card -FgColor $script:Pal.Text -BorderColor $script:Pal.Border }

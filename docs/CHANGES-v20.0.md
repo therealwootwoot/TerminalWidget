@@ -10,6 +10,10 @@ Erster Schritt des Umbaus "Handel" (Plan: Projekt-Dokument `claude/trading-windo
   - Die Daten sind die schon geladenen (5-Minuten-Verlauf 1 Monat, Tageskerzen 3 Monate); sie kommen stündlich nach.
 - Die Wochen- und Monatslinien stehen im Chart, noch nicht in der Marken-Tabelle und noch nicht als Alarm.
 
+## Korrektur nach dem ersten Test
+- Woche und Monat zeigten zuerst noch den Tag-Chart (Namensfehler: `$Slot` und `$slot` sind in PowerShell dieselbe Variable). Behoben.
+- Die Knöpfe Tag / Woche / Monat erscheinen nur noch auf der Seite "Marken", wo der Chart ist.
+
 ## Nächste Schritte (20.1)
 Freie Werte (auch außerhalb des Scanners), Umbenennung des Fensters in "Handel", Wochen-/Monatslinien als Alarm.
 
