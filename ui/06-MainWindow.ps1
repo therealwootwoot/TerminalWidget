@@ -118,6 +118,7 @@ function Apply-ThemeToAllControls {
     $lblLivePrice.ForeColor = $p.Text
     $lblHeaderName.ForeColor = $p.Muted
     $lblDayAbs.ForeColor = $p.Muted
+    $script:LastTrayIconKey = ""
     $picCompactSpark.BackColor = $p.BodyBg
 
     Style-FlatButton -Btn $btnCurrency -BgColor $p.Input -FgColor $p.Accent -BorderColor $p.Accent
