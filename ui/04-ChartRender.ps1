@@ -709,7 +709,7 @@ $form.TopMost = [bool]$script:Config.TopMost
 
 # System Tray Icon
 $trayIcon = New-Object System.Windows.Forms.NotifyIcon
-# 17.2: fixed candlestick icon for the tray, the window and the taskbar
+# 17.2: fixed candlestick icon for the window and the taskbar (the tray shows the day direction, 17.3)
 function New-CandleIcon {
     # drawn on a 16 x 16 grid and scaled; whole pixels keep the small size sharp
     param([int]$Size)
@@ -740,6 +740,7 @@ function New-CandleIcon {
     $bmp.Dispose()
     return $handle
 }
+$script:LastTrayIconKey = ""
 $script:TrayIconHandle = New-CandleIcon -Size ([math]::Max(16, [System.Windows.Forms.SystemInformation]::SmallIconSize.Width))
 $script:AppIconHandle = New-CandleIcon -Size 32
 $trayIcon.Icon = [System.Drawing.Icon]::FromHandle($script:TrayIconHandle)

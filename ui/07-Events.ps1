@@ -236,6 +236,35 @@ function Check-MarketOpenNotifications {
     }
 }
 
+function Update-TrayIcon {
+    # 17.3: tray only - green up / red down triangle, grey dot without a quote. The window keeps the candlesticks.
+    param([string]$Key)
+    if ($Key -eq $script:LastTrayIconKey) { return }
+    $script:LastTrayIconKey = $Key
+    $bmp = New-Object System.Drawing.Bitmap 16, 16
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    try {
+        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $g.Clear([System.Drawing.Color]::Transparent)
+        $colr = switch ($Key) { "up" { $colGreen } "down" { $colRed } default { $script:Pal.Neutral } }
+        $br = New-Object System.Drawing.SolidBrush($colr)
+        if ($Key -eq "up") {
+            $g.FillPolygon($br, [System.Drawing.PointF[]]@((New-Object System.Drawing.PointF(8, 1)), (New-Object System.Drawing.PointF(15, 14)), (New-Object System.Drawing.PointF(1, 14))))
+        } elseif ($Key -eq "down") {
+            $g.FillPolygon($br, [System.Drawing.PointF[]]@((New-Object System.Drawing.PointF(1, 2)), (New-Object System.Drawing.PointF(15, 2)), (New-Object System.Drawing.PointF(8, 15))))
+        } else {
+            $g.FillEllipse($br, 2, 2, 12, 12)
+        }
+        $br.Dispose()
+    } finally { $g.Dispose() }
+    $hIcon = $bmp.GetHicon()
+    $bmp.Dispose()
+    $oldHandle = $script:TrayIconHandle
+    $trayIcon.Icon = [System.Drawing.Icon]::FromHandle($hIcon)
+    $script:TrayIconHandle = $hIcon
+    if ($oldHandle -ne [IntPtr]::Zero) { [void][Win32WidgetHelperV26]::DestroyIcon($oldHandle) }
+}
+
 $script:LastFxTip = ""
 function Get-RelevantFxPairs {
     # Every currency in use (display, portfolio, quotes) against the display
@@ -423,6 +452,13 @@ function Update-AllUiViews {
         if ($dl -and ($tt.Length + $dl.Length + 1) -le 63) { $tt = $tt + "`n" + $dl }
         $trayIcon.Text = if ($tt.Length -gt 63) { $tt.Substring(0, 63) } else { $tt }
         Update-LiveTitle -Symbol $sym -PriceText ("{0:N2} {1}" -f $dispPrice, $curr) -Pct ([double]$q.ChangePct)
+        # the tray icon follows the depot's day result (setting), else the ticker
+        $trayKey = if ($q.ChangePct -ge 0) { "up" } else { "down" }
+        if ([bool]$script:Config.TrayFollowsDepot -and $script:Portfolio.Count -gt 0) {
+            $ptT = Get-PortfolioDayTotals -Currency $baseCur
+            if ($ptT.Ok) { $trayKey = Get-DirectionKey -Pct ([double]$ptT.DayPct) }
+        }
+        Update-TrayIcon -Key $trayKey
     } else {
         $lblLivePrice.Text = "--.-- $curr"
         $lblDayChange.ForeColor = $p.Muted
@@ -432,6 +468,7 @@ function Update-AllUiViews {
         $lblExtQuote.Text = ""
         $lblHeaderName.Text = $sym
         $lblHeaderName.ForeColor = $script:Pal.Muted
+        Update-TrayIcon -Key "none"
     }
     Update-MarketStatusUi
 
