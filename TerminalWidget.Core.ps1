@@ -9837,3 +9837,129 @@ function Get-JournalImportState {
     }
     return "new"
 }
+
+# ==============================================================================
+# v19.0: own price marks (line, zone, trend line, note) and two more alerts
+# (relative volume, daily loss limit nearing). Pure logic; the window is in ui\12j-Intraday.ps1.
+# ==============================================================================
+function ConvertTo-IntraMark {
+    # normalises a saved or new mark; $null when it cannot be used
+    # Type: Line (Price) | Zone (Price = lower, Price2 = upper) | Trend (Ts1/Price, Ts2/Price2) | Note (Price + Text)
+    param($Raw)
+    if ($null -eq $Raw) { return $null }
+    $has = { param($n) $null -ne $Raw.PSObject.Properties[$n] -and $null -ne $Raw.$n -and [string]$Raw.$n -ne "" }
+    $sym = if (& $has "Symbol") { ([string]$Raw.Symbol).Trim().ToUpperInvariant() } else { "" }
+    $type = if (& $has "Type") { [string]$Raw.Type } else { "Line" }
+    if (-not $sym -or @("Line", "Zone", "Trend", "Note") -notcontains $type) { return $null }
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $num = { param($n) $x = 0.0; if ((& $has $n) -and [double]::TryParse(([string]$Raw.$n).Replace(",", "."), [System.Globalization.NumberStyles]::Float, $inv, [ref]$x) -and -not [double]::IsNaN($x) -and -not [double]::IsInfinity($x)) { $x } else { [double]::NaN } }
+    $p1 = & $num "Price"; $p2 = & $num "Price2"
+    if ([double]::IsNaN($p1) -or $p1 -le 0) { return $null }
+    $ts1 = 0L; $ts2 = 0L
+    if ($type -eq "Zone" -or $type -eq "Trend") {
+        if ([double]::IsNaN($p2) -or $p2 -le 0) { return $null }
+        if ($type -eq "Zone" -and $p2 -lt $p1) { $t = $p1; $p1 = $p2; $p2 = $t }
+    }
+    if ($type -eq "Trend") {
+        if (-not (& $has "Ts1") -or -not (& $has "Ts2")) { return $null }
+        $ts1 = [long]$Raw.Ts1; $ts2 = [long]$Raw.Ts2
+        if ($ts1 -eq $ts2 -or $ts1 -le 0 -or $ts2 -le 0) { return $null }
+    }
+    $id = if (& $has "Id") { ([string]$Raw.Id) -replace '[^A-Za-z0-9_\-]', '' } else { "" }
+    if (-not $id) { $id = "m" + [Guid]::NewGuid().ToString("N").Substring(0, 8) }
+    $name = if (& $has "Name") { ([string]$Raw.Name).Trim() } else { "" }
+    if ($name.Length -gt 40) { $name = $name.Substring(0, 40) }
+    $text = if (& $has "Text") { ([string]$Raw.Text).Trim() } else { "" }
+    if ($text.Length -gt 200) { $text = $text.Substring(0, 200) }
+    $alert = if (& $has "Alert") { [bool]$Raw.Alert } else { $false }
+    if ($type -eq "Note") { $alert = $false }
+    return [PSCustomObject]@{ Id = $id; Symbol = $sym; Type = $type; Name = $name; Price = $p1; Price2 = $(if ($type -eq "Line" -or $type -eq "Note") { [double]::NaN } else { $p2 }); Ts1 = $ts1; Ts2 = $ts2; Text = $text; Alert = $alert }
+}
+
+function Get-IntraMarkList {
+    # saved marks -> list of valid ones (at most 40 per symbol, no duplicate ids)
+    param($Items)
+    $out = New-Object System.Collections.Generic.List[object]
+    $ids = @{}; $count = @{}
+    foreach ($x in @($Items)) {
+        $m = ConvertTo-IntraMark $x
+        if ($null -eq $m -or $ids.ContainsKey($m.Id)) { continue }
+        if ([int]$count[$m.Symbol] -ge 40) { continue }
+        $ids[$m.Id] = $true; $count[$m.Symbol] = [int]$count[$m.Symbol] + 1
+        $out.Add($m)
+    }
+    return @($out.ToArray())
+}
+
+function Get-IntraMarkPrice {
+    # price of a trend line at a time (straight line through its two points, extended)
+    param($Mark, [long]$AtSec)
+    if ($null -eq $Mark -or $Mark.Type -ne "Trend" -or $Mark.Ts1 -eq $Mark.Ts2) { return [double]::NaN }
+    $slope = ($Mark.Price2 - $Mark.Price) / [double]($Mark.Ts2 - $Mark.Ts1)
+    return [double]($Mark.Price + $slope * [double]($AtSec - $Mark.Ts1))
+}
+
+function Get-IntraMarkLevels {
+    # levels that can raise an alert: Key (unique per mark and edge), Name, Level
+    param([array]$Marks, [string]$Symbol, [long]$NowSec = 0)
+    $out = @()
+    foreach ($m in @($Marks)) {
+        if ($null -eq $m -or $m.Symbol -ne $Symbol.ToUpperInvariant() -or -not $m.Alert) { continue }
+        $nm = if ($m.Name) { $m.Name } else { $m.Type }
+        switch ($m.Type) {
+            "Line"  { $out += [PSCustomObject]@{ Key = "M:" + $m.Id; Name = $nm; Level = [double]$m.Price } }
+            "Zone"  { $out += [PSCustomObject]@{ Key = "M:" + $m.Id + ":Lo"; Name = "$nm (unten)"; Level = [double]$m.Price }
+                      $out += [PSCustomObject]@{ Key = "M:" + $m.Id + ":Hi"; Name = "$nm (oben)"; Level = [double]$m.Price2 } }
+            "Trend" { if ($NowSec -gt 0) { $lv = Get-IntraMarkPrice -Mark $m -AtSec $NowSec; if (-not [double]::IsNaN($lv) -and $lv -gt 0) { $out += [PSCustomObject]@{ Key = "M:" + $m.Id; Name = $nm; Level = $lv } } } }
+        }
+    }
+    return $out
+}
+
+function Get-IntraMarkCrossAlerts {
+    # same rule as Get-LevelCrossAlerts: from one side to the level or through it, once per level and day
+    param([array]$Marks, [string]$Symbol, [string]$SessionDate, [double]$PrevPrice, [double]$Price, [long]$NowSec, [hashtable]$Fired)
+    $out = @()
+    if ([double]::IsNaN($PrevPrice) -or [double]::IsNaN($Price) -or $PrevPrice -le 0 -or $Price -le 0 -or -not $SessionDate) { return $out }
+    foreach ($l in Get-IntraMarkLevels -Marks $Marks -Symbol $Symbol -NowSec $NowSec) {
+        $up = ($PrevPrice -lt $l.Level -and $Price -ge $l.Level)
+        $down = ($PrevPrice -gt $l.Level -and $Price -le $l.Level)
+        if (-not ($up -or $down)) { continue }
+        $key = "{0}|{1}|{2}" -f $Symbol.ToUpperInvariant(), $SessionDate, $l.Key
+        if ($Fired.ContainsKey($key)) { continue }
+        $Fired[$key] = $true
+        $out += [PSCustomObject]@{ Symbol = $Symbol.ToUpperInvariant(); Key = $l.Key; Name = $l.Name; Level = $l.Level; Up = $up; Price = $Price }
+    }
+    return $out
+}
+
+function Get-RelVolAlert {
+    # relative volume reaches the threshold: once per symbol and day
+    param([string]$Symbol, [string]$SessionDate, [double]$RelVol, [double]$Threshold, [hashtable]$Fired)
+    if ($Threshold -le 0 -or [double]::IsNaN($RelVol) -or $RelVol -lt $Threshold -or -not $SessionDate) { return $null }
+    $key = "{0}|{1}|RVOL" -f $Symbol.ToUpperInvariant(), $SessionDate
+    if ($Fired.ContainsKey($key)) { return $null }
+    $Fired[$key] = $true
+    return [PSCustomObject]@{ Symbol = $Symbol.ToUpperInvariant(); Key = "RVOL"; RelVol = $RelVol; Threshold = $Threshold }
+}
+
+function Get-DailyLossState {
+    # "Reached" at the limit (as Test-DailyLossReached), "Near" from Fraction of the limit on, else ""
+    param([double]$DayResult, [double]$Limit, [double]$Fraction = 0.8)
+    if ($Limit -le 0) { return "" }
+    if (Test-DailyLossReached -DayResult $DayResult -Limit $Limit) { return "Reached" }
+    if ($DayResult -le (-1.0 * $Limit * $Fraction)) { return "Near" }
+    return ""
+}
+
+function ConvertTo-IntraTimeSec {
+    # "HH:mm" exchange time on a session day -> unix seconds (0 when not valid); GmtOffset in seconds
+    param([string]$Hm, [string]$Date, [int]$GmtOffset = 0)
+    if ($Hm -notmatch '^\s*(\d{1,2}):(\d{2})\s*$') { return 0L }
+    $h = [int]$Matches[1]; $mi = [int]$Matches[2]
+    if ($h -gt 23 -or $mi -gt 59) { return 0L }
+    $d = [DateTime]::MinValue
+    if (-not [DateTime]::TryParseExact($Date, "yyyy-MM-dd", [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$d)) { return 0L }
+    $mid = ([DateTimeOffset]::new([DateTime]::SpecifyKind($d, [DateTimeKind]::Utc))).ToUnixTimeSeconds()
+    return [long]($mid + $h * 3600 + $mi * 60 - $GmtOffset)
+}

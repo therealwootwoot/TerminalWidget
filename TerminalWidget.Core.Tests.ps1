@@ -4535,3 +4535,56 @@ Describe "Intraday: journal CSV import (18.0)" {
         (ConvertFrom-JournalCsv -Text "").Error | Should -Be "empty"
     }
 }
+
+Describe "Intraday: own marks and extra alerts (19.0)" {
+    It "keeps valid marks and drops unusable ones" {
+        $m = @(Get-IntraMarkList @(
+            [PSCustomObject]@{ Symbol = "nvda"; Type = "Line"; Price = "123,5"; Name = "R"; Alert = $true; Id = "a1" },
+            [PSCustomObject]@{ Symbol = "nvda"; Type = "Zone"; Price = 130; Price2 = 125; Alert = $true; Id = "z1" },
+            [PSCustomObject]@{ Symbol = "nvda"; Type = "Trend"; Price = 100; Price2 = 110; Ts1 = 1000; Ts2 = 2000; Alert = $true; Id = "t1" },
+            [PSCustomObject]@{ Symbol = "nvda"; Type = "Note"; Price = 99; Text = "x"; Alert = $true; Id = "n1" },
+            [PSCustomObject]@{ Symbol = ""; Type = "Line"; Price = 1 },
+            [PSCustomObject]@{ Symbol = "x"; Type = "Trend"; Price = 1; Price2 = 2; Ts1 = 5; Ts2 = 5 },
+            [PSCustomObject]@{ Symbol = "x"; Type = "Line"; Price = 0 }))
+        $m.Count | Should -Be 4
+        $m[0].Price | Should -Be 123.5
+        $m[1].Price | Should -Be 125
+        $m[1].Price2 | Should -Be 130
+        $m[3].Alert | Should -BeFalse
+    }
+    It "computes a trend line price by straight extension" {
+        $m = ConvertTo-IntraMark ([PSCustomObject]@{ Symbol = "A"; Type = "Trend"; Price = 100; Price2 = 110; Ts1 = 1000; Ts2 = 2000 })
+        Get-IntraMarkPrice -Mark $m -AtSec 3000 | Should -Be 120
+        Get-IntraMarkPrice -Mark $m -AtSec 500 | Should -Be 95
+    }
+    It "alerts once per mark edge and day" {
+        $m = @(Get-IntraMarkList @([PSCustomObject]@{ Symbol = "NVDA"; Type = "Zone"; Price = 125; Price2 = 130; Alert = $true; Id = "z1" }))
+        $f = @{}
+        $h = @(Get-IntraMarkCrossAlerts -Marks $m -Symbol "NVDA" -SessionDate "2026-12-01" -PrevPrice 120 -Price 126 -NowSec 3000 -Fired $f)
+        $h.Count | Should -Be 1
+        $h[0].Key | Should -Be "M:z1:Lo"
+        @(Get-IntraMarkCrossAlerts -Marks $m -Symbol "NVDA" -SessionDate "2026-12-01" -PrevPrice 120 -Price 126 -NowSec 3000 -Fired $f).Count | Should -Be 0
+    }
+    It "does not alert for marks without the alarm flag or for notes" {
+        $m = @(Get-IntraMarkList @([PSCustomObject]@{ Symbol = "A"; Type = "Line"; Price = 10; Alert = $false; Id = "l1" }, [PSCustomObject]@{ Symbol = "A"; Type = "Note"; Price = 10; Alert = $true; Id = "n1" }))
+        @(Get-IntraMarkCrossAlerts -Marks $m -Symbol "A" -SessionDate "2026-12-01" -PrevPrice 9 -Price 11 -NowSec 1 -Fired @{}).Count | Should -Be 0
+    }
+    It "alerts for relative volume once a day" {
+        $f = @{}
+        (Get-RelVolAlert -Symbol "A" -SessionDate "2026-12-01" -RelVol 2.5 -Threshold 2.0 -Fired $f).Key | Should -Be "RVOL"
+        Get-RelVolAlert -Symbol "A" -SessionDate "2026-12-01" -RelVol 3.0 -Threshold 2.0 -Fired $f | Should -BeNullOrEmpty
+        Get-RelVolAlert -Symbol "B" -SessionDate "2026-12-01" -RelVol 1.5 -Threshold 2.0 -Fired @{} | Should -BeNullOrEmpty
+        Get-RelVolAlert -Symbol "B" -SessionDate "2026-12-01" -RelVol 9 -Threshold 0 -Fired @{} | Should -BeNullOrEmpty
+    }
+    It "tells when the daily loss limit is near or reached" {
+        Get-DailyLossState -DayResult -80 -Limit 100 | Should -Be "Near"
+        Get-DailyLossState -DayResult -100 -Limit 100 | Should -Be "Reached"
+        Get-DailyLossState -DayResult -10 -Limit 100 | Should -Be ""
+        Get-DailyLossState -DayResult -50 -Limit 0 | Should -Be ""
+    }
+    It "converts an exchange time on a day to unix seconds" {
+        ConvertTo-IntraTimeSec -Hm "09:30" -Date "2026-12-01" -GmtOffset -18000 | Should -Be 1796135400
+        ConvertTo-IntraTimeSec -Hm "25:00" -Date "2026-12-01" | Should -Be 0
+        ConvertTo-IntraTimeSec -Hm "abc" -Date "2026-12-01" | Should -Be 0
+    }
+}
