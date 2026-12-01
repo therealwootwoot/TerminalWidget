@@ -567,12 +567,12 @@ function Show-PositionDialog {
         $dlg.Controls.Add($g)
         return $g
     }
-    [void](New-V8Label $dlg (Tr "Je Jahr") (S 12) (S 186) (S 200))
-    [void](New-V8Label $dlg (Tr "Je Broker") (S 482) (S 186) (S 200))
-    $years = & $mkGrid @(@("Year", "Jahr", 56, $false), @("Bought", "Gekauft", 90, $true), @("Sold", "Verkauft", 90, $true), @("Divs", "Dividenden", 90, $true), @("Fees", "Gebühren", 76, $true)) (S 12) (S 206) (S 458) (S 126) ($aT -bor $aL)
-    $brokers = & $mkGrid @(@("Broker", "Broker", 110, $false), @("Shares", "Stück", 70, $true), @("Orders", "Orders", 58, $true), @("Volume", "Volumen", 90, $true), @("Fees", "Gebühren", 76, $true)) (S 482) (S 206) (S 446) (S 126) ($aT -bor $aL -bor $aR)
-    [void](New-V8Label $dlg (Tr "Buchungen") (S 12) (S 342) (S 200))
-    $book = & $mkGrid @(@("Date", "Datum", 80, $false), @("Type", "Typ", 70, $false), @("Shares", "Stück", 72, $true), @("Price", "Kurs/Betrag", 90, $true), @("Fee", "Gebühr", 70, $true), @("Cur", "Whg", 46, $false), @("Broker", "Broker", 90, $false), @("Note", "Notiz", 180, $false)) (S 12) (S 362) (S 916) (S 166) ($aT -bor $aB -bor $aL -bor $aR)
+    $lblY = New-V8Label $dlg (Tr "Je Jahr") (S 12) (S 212) (S 200)
+    $lblB = New-V8Label $dlg (Tr "Je Broker") (S 482) (S 212) (S 200)
+    $years = & $mkGrid @(@("Year", "Jahr", 56, $false), @("Bought", "Gekauft", 90, $true), @("Sold", "Verkauft", 90, $true), @("Divs", "Dividenden", 90, $true), @("Fees", "Gebühren", 76, $true)) (S 12) (S 232) (S 458) (S 108) ($aT -bor $aL)
+    $brokers = & $mkGrid @(@("Broker", "Broker", 110, $false), @("Shares", "Stück", 70, $true), @("Orders", "Orders", 58, $true), @("Volume", "Volumen", 90, $true), @("Fees", "Gebühren", 76, $true)) (S 482) (S 232) (S 446) (S 108) ($aT -bor $aL -bor $aR)
+    $lblK = New-V8Label $dlg (Tr "Buchungen") (S 12) (S 348) (S 200)
+    $book = & $mkGrid @(@("Date", "Datum", 80, $false), @("Type", "Typ", 70, $false), @("Shares", "Stück", 72, $true), @("Price", "Kurs/Betrag", 90, $true), @("Fee", "Gebühr", 70, $true), @("Cur", "Whg", 46, $false), @("Broker", "Broker", 90, $false), @("Note", "Notiz", 180, $false)) (S 12) (S 368) (S 916) (S 160) ($aT -bor $aB -bor $aL -bor $aR)
 
     $note = New-V8Label $dlg "" (S 12) (S 534) (S 916) (S 18) -Muted
     $note.AutoEllipsis = $true; $note.Anchor = $aB -bor $aL -bor $aR
@@ -589,9 +589,10 @@ function Show-PositionDialog {
     })
     $bBook.Add_Click({ Show-TransactionDialog -Ticker $script:PosCtl.Ticker; Update-PositionView })
 
-    $script:PosCtl = @{ Dlg = $dlg; Ticker = $sym; TilePanel = $tp; Tiles = @(); Head = $head; Note = $note; Years = $years; Brokers = $brokers; Bookings = $book; Detail = $null; OpenChart = "" }
+    $script:PosCtl = @{ Dlg = $dlg; Ticker = $sym; TilePanel = $tp; Tiles = @(); Head = $head; Note = $note; Years = $years; Brokers = $brokers; Bookings = $book; Detail = $null; OpenChart = ""; Chart = $null; ViewButtons = @(); TableControls = @(); MouseX = -1; Loading = $false }
+    Add-PositionChart -Dlg $dlg -TableControls @($lblY, $lblB, $lblK, $years, $brokers, $book)
     $dlg.Tag = $bClose
-    $dlg.Add_Shown({ param($sender, $e) $sender.ActiveControl = $sender.Tag; Update-PositionView; Start-PositionRates })   # no focus frame around a table
+    $dlg.Add_Shown({ param($sender, $e) $sender.ActiveControl = $sender.Tag; Set-PositionView ([string]$script:Config.PosView); Update-PositionView; Start-PositionRates; Start-PositionHistory })   # no focus frame around a table
     try {
         [void]$dlg.ShowDialog($(if ($null -ne $Owner) { $Owner } else { $form }))
     } finally {

@@ -142,7 +142,7 @@ function Update-AnalysisModel {
         $px = Get-AnalysisPriceNow -Sym $sym -Base $base
         $hasPx = -not [double]::IsNaN($px)
         $value = if ($hasPx) { $pfSh * $px } else { 0.0 }
-        $r = [PSCustomObject]@{ Ticker = $sym; Since = ""; Shares = $pfSh; Value = $value; Cost = 0.0; Unreal = 0.0; Real = 0.0; Div = 0.0; Total = 0.0; Pct = [double]::NaN; Xirr = [double]::NaN; NoPrice = (-not $hasPx); NoBookings = ($null -eq $L) }
+        $r = [PSCustomObject]@{ Ticker = $sym; Since = ""; Shares = $pfSh; Value = $value; Cost = 0.0; Unreal = 0.0; Real = 0.0; Div = 0.0; Total = 0.0; Pct = [double]::NaN; Xirr = [double]::NaN; NoPrice = (-not $hasPx); NoBookings = ($null -eq $L); BookedShares = $(if ($null -ne $L) { [double]$L.Shares } else { [double]::NaN }); DiscOpen = $(if ($null -ne $L) { [double]$L.Discount } else { 0.0 }); DiscAll = $(if ($null -ne $L) { [double]$L.DiscountAll } else { 0.0 }) }
         if ($null -ne $L) {
             $bookedVal = if ($hasPx) { $L.Shares * $px } else { 0.0 }
             $r.Since = $L.FirstDate
@@ -284,6 +284,9 @@ function Get-AnalysisMoreTiles {
         $stats = Get-ReturnStats -Returns $ret -PeriodsPerYear (Get-PeriodsPerYear -Dates ([string[]]@($dates[$st..($dates.Count - 1)]))) -RiskFreePct ([double]$script:Config.RiskFreePct)
     }
     $nan = [double]::NaN
+    # v16.8: yearly figures (volatility, Sharpe) need at least 3 months of history, as on the risk page
+    $shortH = ($dates.Count -gt 0 -and $st -lt $dates.Count -and (Test-ShortHistory -From $dates[$st] -To $dates[$dates.Count - 1]))
+    if ($shortH -and $null -ne $stats) { $stats = [PSCustomObject]@{ Vol = $nan; MaxDd = [double]$stats.MaxDd; Sharpe = $nan } }
     $year = (Get-Date).Year
     $fb = @{}
     foreach ($k in $script:FxFromEur.Keys) { $fb[$k] = [double]$script:FxFromEur[$k] }
@@ -355,7 +358,15 @@ function Update-AnalysisReturns {
     $g.SuspendLayout()
     $g.Rows.Clear()
     $sign = { param($Cell, [double]$V) if (-not [double]::IsNaN($V) -and [math]::Abs($V) -gt 0.004) { $Cell.Style.ForeColor = $(if ($V -ge 0) { $colGreen } else { $colRed }) } }
+    $sepD = [bool]$script:Config.DiscountSeparate
+    $anyD = @($m.Rows | Where-Object { [double]$_.DiscAll -gt 0 }).Count -gt 0
+    $g.Columns["Disc"].Visible = $anyD
+    if ($null -ne $ac.DiscChk) { $ac.DiscChk.Visible = $anyD }
+    $tD = @{ Cost = 0.0; Unreal = 0.0; Real = 0.0; Disc = 0.0 }
     foreach ($r in @($m.Rows | Sort-Object -Property @{ Expression = { $_.Value }; Descending = $true }, Ticker)) {
+        $sp = Split-DiscountResult -Cost ([double]$r.Cost) -Unreal ([double]$r.Unreal) -Real ([double]$r.Real) -DiscOpen ([double]$r.DiscOpen) -DiscAll ([double]$r.DiscAll) -Separate $sepD
+        $tD.Cost += $sp.Cost; $tD.Unreal += $sp.Unreal; $tD.Real += $sp.Real; $tD.Disc += $sp.Disc
+        $r = $r.PSObject.Copy(); $r.Cost = $sp.Cost; $r.Unreal = $sp.Unreal; $r.Real = $sp.Real
         $since = if ($r.Since) { [DateTime]::ParseExact($r.Since, "yyyy-MM-dd", [System.Globalization.CultureInfo]::InvariantCulture).ToString("dd.MM.yy") } elseif ($r.NoBookings) { "ohne Buch." } else { "" }
         $ri = $g.Rows.Add($r.Ticker, $since, $(if ($r.Shares -gt 0) { "{0:N4}" -f $r.Shares } else { "-" }), $(if ($r.NoPrice) { "kein Kurs" } else { "{0:N2}" -f $r.Value }),
             ("{0:N2}" -f $r.Cost), (Format-Signed $r.Unreal), (Format-Signed $r.Real), (Format-Signed $r.Div), (Format-Signed $r.Total),
@@ -364,15 +375,27 @@ function Update-AnalysisReturns {
         foreach ($cn in @("Unreal", "Real", "Div", "Total")) { & $sign $row.Cells[$cn] ([double]$r.$cn) }
         & $sign $row.Cells["Pct"] ([double]$r.Pct)
         & $sign $row.Cells["Xirr"] ([double]$r.Xirr)
+        if ([double]$r.DiscAll -gt 0) {
+            $row.Cells["Disc"].Value = Format-Signed ([double]$r.DiscAll)
+            if ($sepD) { & $sign $row.Cells["Disc"] ([double]$r.DiscAll) } else { $row.Cells["Disc"].Style.ForeColor = $script:Pal.Muted }
+        }
         if ($r.NoBookings) { $row.Cells["Since"].ToolTipText = "Keine Kauf-Buchungen: Einstand aus dem Portfolio-Editor (EK x Stück, heutiger Wechselkurs), kein XIRR" }
+        # v15.1: portfolio and bookings disagree -> say so in the row instead of mixing silently
+        if (-not $r.NoBookings -and -not [double]::IsNaN([double]$r.BookedShares) -and [math]::Abs([double]$r.BookedShares - [double]$r.Shares) -gt (0.0001 * [math]::Max(1.0, [double]$r.Shares))) {
+            $row.Cells[2].Value = "{0:N4} ({1} {2:N4})" -f [double]$r.Shares, (Tr "Buch."), [double]$r.BookedShares
+            $row.Cells[2].Style.ForeColor = $script:Pal.Warn
+            foreach ($c in $row.Cells) { $c.ToolTipText = Tr "Portfolio und Buchungen ergeben verschiedene Stückzahlen. Wert rechnet mit dem Portfolio, Einstand und G/V mit den Buchungen. Bitte in der Buchungsprüfung ansehen." }
+        }
         if ($r.Shares -le 0) { $row.DefaultCellStyle.ForeColor = $script:Pal.Muted }
     }
     $t = $m.Total
+    if ($anyD) { $t = $t.Clone(); $t.Cost = $tD.Cost; $t.Unreal = $tD.Unreal; $t.Real = $tD.Real }
     $ri = $g.Rows.Add("Summe", "", "", ("{0:N2}" -f $t.Value), ("{0:N2}" -f $t.Cost), (Format-Signed $t.Unreal), (Format-Signed $t.Real), (Format-Signed $t.Div), (Format-Signed $t.Total),
         $(if ([double]::IsNaN($t.Pct)) { "-" } else { (Format-Signed $t.Pct "N1") + " %" }), $(if ([double]::IsNaN($m.TotalXirr)) { "-" } else { (Format-Signed ($m.TotalXirr * 100) "N1") + " %" }))
     $row = $g.Rows[$ri]
     $row.DefaultCellStyle.Font = $fontBadge
     $row.DefaultCellStyle.BackColor = $script:Pal.Input
+    if ($anyD) { $row.Cells["Disc"].Value = Format-Signed $tD.Disc }
     foreach ($cn in @("Unreal", "Real", "Div", "Total")) { & $sign $row.Cells[$cn] ([double]$t.$cn) }
     & $sign $row.Cells["Xirr"] ([double]$m.TotalXirr)
     $g.ResumeLayout()
@@ -390,6 +413,7 @@ function Update-AnalysisReturnsView {
     if ($null -eq $ac -or $null -eq $ac.FxGrid -or $null -eq $ac.PerGrid) { return }
     $view = [int]$ac.RetShow.SelectedIndex
     $ac.RetGrid.Visible = ($view -le 0)
+    if ($null -ne $ac.DiscChk -and $view -gt 0) { $ac.DiscChk.Visible = $false }
     $ac.FxGrid.Visible = ($view -eq 1)
     $ac.AtGrid.Visible = ($view -eq 2)
     $ac.PerGrid.Visible = ($view -eq 3)
@@ -1255,20 +1279,24 @@ function Update-AnalysisRisk {
     $sB = if ($hasB) { Get-ReturnStats -Returns $rB -PeriodsPerYear $ppy -RiskFreePct $rf } else { $null }
     $ac.RiskRange.Text = "{0} {1} - {2} ({3} {4}), Benchmark {5}" -f (Tr "Zeitraum"), $dd[0], $dd[$dd.Count - 1], $rP.Count, (Tr "Werte"), $(if ($hasB) { [string]$script:Config.AnalysisBenchmark } else { "-" })
     $fmtP = { param($x, [string]$f = "{0:+0.00;-0.00}%") if ($null -eq $x -or [double]::IsNaN([double]$x)) { "-" } else { $f -f [double]$x } }
+    # v15.1: yearly values from a few days (e.g. -31 % p.a. from 10 days) mislead -> "zu kurz" under 3 months
+    $short = Test-ShortHistory -From $dd[0] -To $dd[$dd.Count - 1]
+    $fmtA = { param($x, [string]$f = "{0:+0.00;-0.00}%") if ($short) { Tr "zu kurz" } else { & $fmtP $x $f } }
+    if ($short) { $ac.RiskRange.Text += "  ·  " + (Tr "Noch zu wenig Verlauf für Jahreswerte (unter 3 Monaten): diese Zeilen sind ausgeblendet.") }
     $dateAt = { param([int]$i) if ($i -ge 0 -and ($i + 1) -lt $dd.Count) { $dd[$i + 1] } else { "" } }
     $add = {
         param([string]$K, [string]$A, [string]$B, $ColorA = $null)
         $i = $g.Rows.Add((Tr $K), $A, $B)
         if ($null -ne $ColorA) { $g.Rows[$i].Cells["Depot"].Style.ForeColor = $ColorA }
     }
-    & $add "Rendite p.a. (zeitgewichtet)" (& $fmtP $sP.AnnReturn) $(if ($hasB) { & $fmtP $sB.AnnReturn } else { "-" }) (Get-SignColor ([double]$sP.AnnReturn))
+    & $add "Rendite p.a. (zeitgewichtet)" (& $fmtA $sP.AnnReturn) $(if ($hasB) { & $fmtA $sB.AnnReturn } else { "-" }) $(if ($short) { $script:Pal.Muted } else { Get-SignColor ([double]$sP.AnnReturn) })
     & $add "Rendite im Zeitraum" (& $fmtP $sP.Total) $(if ($hasB) { & $fmtP $sB.Total } else { "-" })
-    & $add "Volatilität p.a." (& $fmtP $sP.Vol "{0:0.00}%") $(if ($hasB) { & $fmtP $sB.Vol "{0:0.00}%" } else { "-" })
-    & $add "Sharpe" (& $fmtP $sP.Sharpe "{0:0.00}") $(if ($hasB) { & $fmtP $sB.Sharpe "{0:0.00}" } else { "-" })
+    & $add "Volatilität p.a." (& $fmtA $sP.Vol "{0:0.00}%") $(if ($hasB) { & $fmtA $sB.Vol "{0:0.00}%" } else { "-" })
+    & $add "Sharpe" (& $fmtA $sP.Sharpe "{0:0.00}") $(if ($hasB) { & $fmtA $sB.Sharpe "{0:0.00}" } else { "-" })
     # v8.0: Sortino and historic Value-at-Risk
     $so = Get-SortinoRatio -Returns $rP -AnnReturn ([double]$sP.AnnReturn) -PeriodsPerYear $ppy -RiskFreePct $rf
     $soB = if ($hasB) { Get-SortinoRatio -Returns $rB -AnnReturn ([double]$sB.AnnReturn) -PeriodsPerYear $ppy -RiskFreePct $rf } else { [double]::NaN }
-    & $add "Sortino" (& $fmtP $so "{0:0.00}") (& $fmtP $soB "{0:0.00}")
+    & $add "Sortino" (& $fmtA $so "{0:0.00}") (& $fmtA $soB "{0:0.00}")
     $var = Get-HistoricVaR -Returns $rP -Level 95
     $varB = if ($hasB) { Get-HistoricVaR -Returns $rB -Level 95 } else { [double]::NaN }
     $varKey = if ($ppy -gt 150) { "Value-at-Risk 95% (1 Tag, historisch)" } else { "Value-at-Risk 95% (1 Zeitschritt, historisch)" }
@@ -1281,8 +1309,8 @@ function Update-AnalysisRisk {
         $n = [math]::Min($rP.Count, $rB.Count)
         $beta = Get-Beta -R ([double[]]@($rP[0..($n - 1)])) -B ([double[]]@($rB[0..($n - 1)]))
         $corr = Get-Correlation -A ([double[]]@($rP[0..($n - 1)])) -B ([double[]]@($rB[0..($n - 1)]))
-        & $add "Beta zur Benchmark" (& $fmtP $beta "{0:0.00}") "1.00"
-        & $add "Korrelation zur Benchmark" (& $fmtP $corr "{0:0.00}") "1.00"
+        & $add "Beta zur Benchmark" (& $fmtP $beta "{0:0.00}") ("{0:0.00}" -f 1.0)
+        & $add "Korrelation zur Benchmark" (& $fmtP $corr "{0:0.00}") ("{0:0.00}" -f 1.0)
     }
     & $add "Bester Tag" ("{0}  {1}" -f (& $fmtP $sP.Best), (& $dateAt $sP.BestIdx)) $(if ($hasB) { & $fmtP $sB.Best } else { "-" }) $colGreen
     & $add "Schlechtester Tag" ("{0}  {1}" -f (& $fmtP $sP.Worst), (& $dateAt $sP.WorstIdx)) $(if ($hasB) { & $fmtP $sB.Worst } else { "-" }) $colRed
@@ -1316,6 +1344,12 @@ function Update-AnalysisRisk {
     }
     $cg.RowHeadersDefaultCellStyle.BackColor = $script:Pal.Input
     $cg.RowHeadersDefaultCellStyle.ForeColor = $script:Pal.Accent
+    # v15.1: fixed column width (2 tickers no longer stretch over the page), no selection arrow
+    foreach ($col in $cg.Columns) { $col.Width = S 96 }
+    $cg.RowHeadersDefaultCellStyle.SelectionBackColor = $script:Pal.Input
+    $cg.RowHeadersDefaultCellStyle.SelectionForeColor = $script:Pal.Accent
+    $cg.CurrentCell = $null
+    $cg.ClearSelection()
 }
 
 function Update-AnalysisTarget {
@@ -1764,6 +1798,7 @@ function Show-AnalysisPage {
     $ac.Page = $Page
     $script:Config.AnalysisLastPage = $Page
     foreach ($k in $ac.Pages.Keys) { $ac.Pages[$k].Visible = ($k -eq $Page) }
+    if ($null -ne $ac.FitTabs) { & $ac.FitTabs }
     if ($Page -eq "Heat") { Update-AnalysisHeat }
     if ($Page -eq "Bench") { Update-AnalysisBench }
     if ($Page -eq "Income") { Update-AnalysisIncome }

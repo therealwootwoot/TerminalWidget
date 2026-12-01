@@ -176,11 +176,38 @@
 $script:StartWatch = [System.Diagnostics.Stopwatch]::StartNew()
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+# 17.2: this block must run before the first window or control (the splash is one)
+[System.Windows.Forms.Application]::EnableVisualStyles()
+
+# v3.0.1: an exception in any event handler (button click etc.) used to pop up
+# the WinForms "Unbehandelte Ausnahme" dialog. Now it is logged and shown in
+# the status line; the widget keeps running. Must be set before the first window.
+try {
+    [System.Windows.Forms.Application]::SetUnhandledExceptionMode([System.Windows.Forms.UnhandledExceptionMode]::CatchException)
+    [System.Windows.Forms.Application]::add_ThreadException({
+        param($sender, $e)
+        try {
+            $ex = $e.Exception
+            $where = if ($ex -is [System.Management.Automation.IContainsErrorRecord] -and $ex.ErrorRecord.InvocationInfo) { " @ line $($ex.ErrorRecord.InvocationInfo.ScriptLineNumber)" } else { "" }
+            Write-WidgetLog ("UI handler error{0}: {1}" -f $where, $ex.Message) "ERROR"
+            Set-TransientStatus ("Fehler: {0} (Details im Log)" -f $ex.Message) 8
+        } catch { }
+    })
+} catch { }
+
+# v17.1: start phase (step timing; later also the splash) - kept in ui\00-Start.ps1
+$script:StartPart = Join-Path (Join-Path $(if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }) "ui") "00-Start.ps1"
+if (Test-Path $script:StartPart) { . $script:StartPart; Show-StartSplash }
+if (-not (Get-Command Set-StartStep -ErrorAction SilentlyContinue)) { function Set-StartStep { param([string]$Name, [string]$Text = "") } }
+if (-not (Get-Command Add-TwType -ErrorAction SilentlyContinue)) {
+    function Add-TwType { [CmdletBinding()] param([string]$TypeDefinition, [string[]]$ReferencedAssemblies = @()) if (@($ReferencedAssemblies).Count) { Add-Type -TypeDefinition $TypeDefinition -ReferencedAssemblies $ReferencedAssemblies -ErrorAction Stop } else { Add-Type -TypeDefinition $TypeDefinition -ErrorAction Stop } }
+}
+Set-StartStep "WinForms" "Lade Programmteile ..."
 Add-Type -AssemblyName System.Net.Http
 Add-Type -AssemblyName System.Web
 
 try {
-    Add-Type -TypeDefinition @"
+    Add-TwType -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public class Win32WidgetHelperV26 {
@@ -206,7 +233,7 @@ public class Win32WidgetHelperV26 {
     # V7.0: per-monitor DPI awareness (v2, Windows 10 1703+); older systems keep the system-wide awareness
     $pmOk = $false
     try {
-        Add-Type -TypeDefinition @"
+        Add-TwType -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public class TwDpiV7 {
@@ -225,7 +252,7 @@ public class TwDpiV7 {
 # right-aligned shortcuts, separators from the border colour). If this fails to
 # compile, the menus keep the system look.
 try {
-    Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
+    Add-TwType -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -300,7 +327,7 @@ public class TwMenuRendererV7 : ToolStripProfessionalRenderer {
 
 # V7.0: toggle switch (a real CheckBox, so .Checked / CheckedChanged keep working)
 try {
-    Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
+    Add-TwType -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -358,7 +385,7 @@ public class TwToggleV7 : CheckBox {
 
 # V7.0: drop-down with styled items (rounded hover, check mark on the selected item); the combo box API stays the same
 try {
-    Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
+    Add-TwType -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -450,7 +477,7 @@ public class TwComboV7 : ComboBox {
 
 # V7.1: segmented control (a few short choices side by side) and slider
 try {
-    Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
+    Add-TwType -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -616,24 +643,7 @@ public class TwSliderV7 : Control {
     # already loaded, or no compiler: combo boxes and number fields stay
 }
 
-[System.Windows.Forms.Application]::EnableVisualStyles()
-
-# v3.0.1: an exception in any event handler (button click etc.) used to pop up
-# the WinForms "Unbehandelte Ausnahme" dialog. Now it is logged and shown in
-# the status line; the widget keeps running. Must be set before the first window.
-try {
-    [System.Windows.Forms.Application]::SetUnhandledExceptionMode([System.Windows.Forms.UnhandledExceptionMode]::CatchException)
-    [System.Windows.Forms.Application]::add_ThreadException({
-        param($sender, $e)
-        try {
-            $ex = $e.Exception
-            $where = if ($ex -is [System.Management.Automation.IContainsErrorRecord] -and $ex.ErrorRecord.InvocationInfo) { " @ line $($ex.ErrorRecord.InvocationInfo.ScriptLineNumber)" } else { "" }
-            Write-WidgetLog ("UI handler error{0}: {1}" -f $where, $ex.Message) "ERROR"
-            Set-TransientStatus ("Fehler: {0} (Details im Log)" -f $ex.Message) 8
-        } catch { }
-    })
-} catch { }
-
+Set-StartStep "Typen" "Lade Rechenkern ..."
 # Pure logic (indicators, parsing, market hours, holidays) lives in a separate
 # file so it can be unit-tested with Pester without starting the UI (v2.9)
 $script:ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } elseif ($MyInvocation.MyCommand.Path) { Split-Path -Parent $MyInvocation.MyCommand.Path } else { (Get-Location).Path }
@@ -660,7 +670,8 @@ if (-not (Get-Command Get-LayoutNames -ErrorAction SilentlyContinue)) {
     exit 1
 }
 
-$script:AppVersion    = "13.2"
+Set-StartStep "Core" "Lade Einstellungen ..."
+$script:AppVersion    = "17.2"
 $script:SchemaVersion = 5
 $script:AppTitle      = "Terminal Widget v$($script:AppVersion)"
 
@@ -730,6 +741,7 @@ try {
     }
 } catch { }
 if (-not $script:MutexCreated -or $script:OldInstanceRunning) {
+    if (Get-Command Close-StartSplash -ErrorAction SilentlyContinue) { Close-StartSplash }   # v17.1: no splash over the question
     Write-WidgetLog ("Another instance is running (v4: {0}, old version: {1})" -f (-not $script:MutexCreated), $script:OldInstanceRunning) "WARN"
     # The window runs hidden, so show boxes on top of everything
     $mbTop = [System.Windows.Forms.MessageBoxOptions]::DefaultDesktopOnly
@@ -974,6 +986,7 @@ $defaultConfig = [PSCustomObject]@{
     GridLayouts           = [PSCustomObject]@{}
     UserLayouts           = @()
     FirstRunDone          = $false
+    LastSeenVersion       = ""                # last version whose "what's new" was shown
     # v4.7
     Language              = "DE"
     # v4.8
@@ -997,6 +1010,33 @@ $defaultConfig = [PSCustomObject]@{
     NewsKeywordWatch      = $false            # keywords also for watchlist tickers
     NewsKeywordLastAt     = ""                # newest item already checked for keywords (ISO)
     TrayFollowsDepot      = $true             # tray icon colour = depot day result
+    TrayClickGlance       = $true             # one click on the tray icon opens the glance panel
+    LiveTitle             = $true             # window title / taskbar button show today's result
+    GlanceSections        = @()               # glance blocks in the user's order (empty = all)
+    GlanceRows            = 5                 # rows of the movers block
+    GlanceWidth           = 360               # v16.4: width of the glance window (320 - 520)
+    GlanceMoversScope     = "All"             # v16.4: All / Depot / Watch
+    GlanceDatesDepotFirst = $true             # v16.4: depot dates before watchlist dates
+    GlanceNewsDepot       = $true             # v16.4: only news about depot positions
+    GlanceTopMost         = $true             # v16.4: glance stays on top
+    GlanceOpacity         = 100               # v16.4: percent
+    GlanceHover           = $false            # v16.4: open when the pointer rests on the tray icon
+    TrayPill              = $true             # v16.4: tray icon shows the day change as a coloured pill
+    V17Defaults           = $false            # v16.2: one-time switch of changed defaults (news: depot only)
+    DashBlocks            = @()               # dashboard blocks in the user's order (empty = all)
+    DashSpans             = @()               # own block widths, "Id:twelfths"
+    DashPeriod            = "YTD"             # period of the contribution block
+    DashHeroRange         = "5D"              # v15.6: range of the hero chart (5D, 1M, 3M, YTD, 1Y, MAX)
+    DashAllocDim          = "Position"        # v15.6: allocation block by Position, Currency, Sector, Country, Broker
+    DiscountSeparate      = $false            # v15.2: employee discount shown apart (true) or inside the result
+    DashViews             = @()               # own saved dashboard views
+    DashCompare           = $true             # period tiles compare with the benchmark
+    DashMaximized         = $true             # the dashboard opens full screen
+    PosView               = "Chart"           # position window: Chart or Tables
+    PosChartRange         = "1Y"
+    PosChartAvg           = $true
+    PosChartMarks         = $true
+    PosChartLevels        = $true             # own target and price alerts as lines
     PrivacyMode           = $false            # F9: hide amounts, keep percentages
     RecentTickers         = @()               # last opened tickers (search list)
     ShowPrevClose         = $true             # dotted previous-close line in the chart
@@ -1033,6 +1073,8 @@ $defaultConfig = [PSCustomObject]@{
     TerminalSplitPct      = 50                # v5.0: watchlist share when side by side
     TerminalFull          = ""                # v5.0: list shown as a full page (restored at start)
     ReopenAnalysis        = ""                # v5.0: Analyse page that was open when the widget closed
+    AlertListStyle        = "Cards"           # alert list: Cards or Lines
+    AnaHidden             = @()               # analysis pages hidden from the sidebar
     AnalysisLastPage      = "Perf"
     WatchGroups           = @()               # v5.0: @{ Name; Symbols }
     WatchGroup            = ""                # shown group, "" = all
@@ -1151,7 +1193,14 @@ if ([int]$script:Config.FontScale -notin @(Get-FontScaleSteps)) { $script:Config
 if ([string]$script:Config.MonoFont -notin @(Get-MonoFontNames)) { $script:Config.MonoFont = "Consolas" }
 if (-not (Get-NormalizedCurrencyCode ([string]$script:Config.ReportBase))) { $script:Config.ReportBase = "EUR" }
 if ($script:Config.AccentColor -notin @("Sky", "Amber", "Violet", "Eigene", "Windows")) { $script:Config.AccentColor = "Sky" }
-if ([string]$script:Config.UiStyle -notin @(Get-UiStyles)) { $script:Config.UiStyle = "Refined" }
+# v16.6: "Refined" was removed; every install uses Fresh
+if ([string]$script:Config.UiStyle -ne "Fresh") { $script:Config.UiStyle = "Fresh" }
+# v16.2: changed defaults, applied once to existing installs
+if (-not [bool]$script:Config.V17Defaults -and -not $env:TW_SMOKE_TEST) {
+    $script:Config.NewsFilter = "Holdings"   # news: depot only (watchlist via the filter)
+    try { $script:Config.NewsSources = @(Add-SuggestedNewsSources -Sources $script:Config.NewsSources) } catch { }
+    $script:Config.V17Defaults = $true
+}
 # V7.0: Windows high-contrast mode -> Contrast theme
 try {
     if ([bool]$script:Config.FollowHighContrast -and [System.Windows.Forms.SystemInformation]::HighContrast -and [string]$script:Config.Theme -ne "Contrast") {
@@ -1322,9 +1371,11 @@ Read-TransactionsData
 # ------------------------------------------------------------------------------
 function Read-CashData {
     $raw = Load-JsonState -Path $script:CashPath -DefaultValue $null
-    $c = [PSCustomObject]@{ Enabled = $false; Currency = [string]$script:Config.Currency; BaselineIds = @(); Entries = (New-Object System.Collections.Generic.List[object]) }
+    # v15.4: FromTrades = buys, sells and dividends change the balance (off: only deposits, withdrawals, interest, fees)
+    $c = [PSCustomObject]@{ Enabled = $false; Currency = [string]$script:Config.Currency; BaselineIds = @(); Entries = (New-Object System.Collections.Generic.List[object]); FromTrades = $false }
     if ($null -ne $raw) {
         if ($null -ne $raw.Enabled) { $c.Enabled = [bool]$raw.Enabled }
+        if ($null -ne $raw.PSObject.Properties["FromTrades"]) { $c.FromTrades = [bool]$raw.FromTrades }
         if ($raw.Currency) { $c.Currency = ([string]$raw.Currency).ToUpper() }
         $c.BaselineIds = @(@($raw.BaselineIds) | Where-Object { $_ } | ForEach-Object { [string]$_ })
         foreach ($e in @($raw.Entries)) {
@@ -1337,7 +1388,7 @@ function Read-CashData {
 
 function Save-CashData {
     $c = $script:Cash
-    Save-JsonState -Path $script:CashPath -Data ([PSCustomObject]@{ Enabled = [bool]$c.Enabled; Currency = [string]$c.Currency; BaselineIds = @($c.BaselineIds); Entries = $c.Entries.ToArray() })
+    Save-JsonState -Path $script:CashPath -Data ([PSCustomObject]@{ Enabled = [bool]$c.Enabled; Currency = [string]$c.Currency; BaselineIds = @($c.BaselineIds); Entries = $c.Entries.ToArray(); FromTrades = [bool]$c.FromTrades })
 }
 
 function Add-CashEntry {
@@ -1353,7 +1404,8 @@ function Get-CashInfo {
     $c = $script:Cash
     if ($null -eq $c -or -not [bool]$c.Enabled) { return $null }
     $cur = if ($Currency) { $Currency } else { [string]$script:Config.Currency }
-    $mv = @(Get-CashMovements -Transactions $script:Transactions.ToArray() -Entries $c.Entries.ToArray() -ExcludeIds @($c.BaselineIds))
+    $trades = if ([bool]$c.FromTrades) { $script:Transactions.ToArray() } else { @() }
+    $mv = @(Get-CashMovements -Transactions $trades -Entries $c.Entries.ToArray() -ExcludeIds @($c.BaselineIds))
     $rates = @{}
     foreach ($m in $mv) {
         $mc = [string]$m.Currency
@@ -1798,14 +1850,67 @@ function Set-EventEntry {
 # v7.1.1: load time per part goes to the log and to HEALTH. 13-Startup runs the
 # message loop, so its load time is not measured; "window shown after" covers it.
 $script:StartupParts = New-Object System.Collections.Generic.List[string]
+Set-StartStep "Hauptskript" "Lade Depot und gespeicherte Kurse ..."
+function Get-StartPartText {
+    # v17.1: splash text for the part that comes AFTER the given one
+    param([string]$Done)
+    switch ($Done) {
+        "02-Data"        { return "Lade Design ..." }
+        "03-Theme"       { return "Baue Charts ..." }
+        "04-ChartRender" { return "Baue Charts ..." }
+        "05-ChartViews"  { return "Lade News ..." }
+        "05b-News"       { return "Baue Hauptfenster ..." }
+        "06-MainWindow"  { return "Baue Hauptfenster ..." }
+        "12d-Depot"      { return "Baue Dashboard ..." }
+        "12e-Overview"   { return "Baue Kurzblick ..." }
+        "12i-V17"        { return "Fenster wird vorbereitet ..." }
+        default          { return "Baue Menüs und Fenster ..." }
+    }
+}
 Write-WidgetLog ("Startup: main script ready after {0} ms" -f $script:StartWatch.ElapsedMilliseconds)
-foreach ($twPart in @("02-Data", "03-Theme", "04-ChartRender", "05-ChartViews", "05b-News", "06-MainWindow", "07-Events", "08-Analysis", "09-Dialogs", "10-Palette", "11-System", "12-Shell", "12b-Custom", "12c-Alerts", "12d-Depot", "12e-Overview", "13-Startup")) {
+Write-WidgetLog ("Startup: splash {0}" -f $(if ($script:SplashInfo) { $script:SplashInfo } else { "not started (ui\00-Start.ps1 missing?)" }))
+# v17.1: rarely used parts are loaded the first time one of their functions is called
+# (stubs with the same names load the part, then call the real function). They only
+# define functions and $script: values, so loading them later changes nothing else.
+# After the window is shown, the rest is loaded in the background one part per second.
+$script:LazyParts = [ordered]@{}
+foreach ($lz in @("08-Analysis", "11-System", "12g-PositionChart", "12h-WhatsNew")) { $script:LazyParts[$lz] = @{ Loaded = $false } }
+function Import-LazyPart {
+    param([string]$Name, [string]$By = "")
+    $lp = $script:LazyParts[$Name]
+    if ($null -eq $lp -or $lp.Loaded) { return }
+    $lp.Loaded = $true
+    $t0 = $script:StartWatch.ElapsedMilliseconds
+    $code = [IO.File]::ReadAllText((Join-Path (Join-Path $script:ScriptDir "ui") "$Name.ps1"), [Text.Encoding]::UTF8)
+    # top-level functions go to the script scope (as with a normal dot-source of the file)
+    $code = [regex]::Replace($code, '(?m)^function\s+(?!script:|global:)', 'function script:')
+    . ([ScriptBlock]::Create($code))
+    Write-WidgetLog ("Startup: part {0} loaded on demand ({1}) in {2} ms" -f $Name, $(if ($By) { $By } else { "background" }), ($script:StartWatch.ElapsedMilliseconds - $t0))
+}
+function Register-LazyPart {
+    param([string]$Name)
+    $text = [IO.File]::ReadAllText((Join-Path (Join-Path $script:ScriptDir "ui") "$Name.ps1"), [Text.Encoding]::UTF8)
+    # the part's own $script: start values (single lines) are set now, so nothing finds them empty
+    foreach ($m in [regex]::Matches($text, '(?m)^\$script:\w+\s*=.*$')) { . ([ScriptBlock]::Create($m.Value)) }
+    foreach ($m in [regex]::Matches($text, '(?m)^function\s+([A-Za-z0-9_-]+)')) {
+        $fn = $m.Groups[1].Value
+        Set-Item -Path ("function:script:" + $fn) -Value ([ScriptBlock]::Create("Import-LazyPart '$Name' '$fn'; & '$fn' @args"))
+    }
+}
+function Import-NextLazyPart {
+    # background warm-up: one part per call; $false when all are loaded
+    foreach ($k in @($script:LazyParts.Keys)) { if (-not $script:LazyParts[$k].Loaded) { Import-LazyPart $k; return $true } }
+    return $false
+}
+foreach ($twPart in @("02-Data", "03-Theme", "04-ChartRender", "05-ChartViews", "05b-News", "06-MainWindow", "07-Events", "08-Analysis", "09-Dialogs", "10-Palette", "11-System", "12-Shell", "12b-Custom", "12c-Alerts", "12d-Depot", "12e-Overview", "12f-Glance", "12g-PositionChart", "12h-WhatsNew", "12i-V17", "13-Startup")) {
     $twPartStart = $script:StartWatch.ElapsedMilliseconds
     if ($twPart -eq "13-Startup") { Write-WidgetLog ("Startup: parts 02-12 loaded after {0} ms" -f $twPartStart) }
-    . (Join-Path (Join-Path $script:ScriptDir "ui") "$twPart.ps1")
+    if ($script:LazyParts.Contains($twPart) -and -not $env:TW_NO_LAZY) { Register-LazyPart $twPart }
+    else { if ($script:LazyParts.Contains($twPart)) { $script:LazyParts[$twPart].Loaded = $true }; . (Join-Path (Join-Path $script:ScriptDir "ui") "$twPart.ps1") }
     if ($twPart -ne "13-Startup") {
         $twPartMs = $script:StartWatch.ElapsedMilliseconds - $twPartStart
         $script:StartupParts.Add(("{0} {1} ms" -f $twPart, $twPartMs))
+        Set-StartStep $twPart (Get-StartPartText $twPart)
         Write-WidgetLog ("Startup part {0}: {1} ms" -f $twPart, $twPartMs)
     }
 }

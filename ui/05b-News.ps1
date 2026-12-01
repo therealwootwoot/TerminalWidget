@@ -3,6 +3,7 @@
 # Loaded right after 05-ChartViews (which creates the news tab). Logic in Core.
 # ==============================================================================
 $script:NewsPath        = Join-Path $script:DataDir "news.json"
+$script:NewsActive      = $false     # 17.2: true after the first view of the news list
 $script:NewsHistory     = @()
 $script:NewsSaved       = @()
 $script:NewsRead        = New-Object System.Collections.Generic.HashSet[string]
@@ -35,8 +36,21 @@ function Import-NewsState {
     $script:NewsItems = @($script:NewsHistory)
 }
 
+function Enable-News {
+    # 17.2: news has the lowest priority: saved news and feeds load when the news list is first shown
+    if ($script:NewsActive -or $script:IsClosing) { return }
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    Import-NewsState
+    $script:NewsActive = $true
+    Update-NewsFilterCombo
+    Update-NewsViews
+    $script:NextNewsLoad = Get-Date
+    Write-WidgetLog ("News: saved news loaded on first view in {0} ms" -f $watch.ElapsedMilliseconds)
+}
+
 function Save-NewsState {
     if ($script:SmokeMode) { return }
+    if (-not $script:NewsActive) { return }   # 17.2: never overwrite news.json before it was read
     # marks of items that are gone are dropped
     $known = New-Object System.Collections.Generic.HashSet[string]
     foreach ($n in (@($script:NewsHistory) + @($script:NewsSaved))) { if ($null -ne $n) { [void]$known.Add([string]$n.Key) } }
@@ -253,7 +267,7 @@ function Receive-FeedResults {
 function Start-NewsLoad {
     # asks every switched-on source that is due (-Force: all of them)
     param([switch]$Force)
-    if ($script:IsClosing -or $script:NewsLoading) { return }
+    if ($script:IsClosing -or $script:NewsLoading -or -not $script:NewsActive) { return }
     $now = Get-Date
     $global = [int]$script:Config.NewsRefreshMinutes
     $symbols = @(Get-NewsSymbols -Holdings @($script:Portfolio.Keys | Sort-Object) -Watchlist @($script:Config.Watchlist) -Max 40)
@@ -901,7 +915,6 @@ function Show-FeedManager {
     $d.Dispose()
 }
 
-Import-NewsState
 Update-NewsFilterCombo
 Set-NewsLayout
 Refresh-NewsGrid

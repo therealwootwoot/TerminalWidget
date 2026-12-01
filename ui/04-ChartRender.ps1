@@ -709,7 +709,41 @@ $form.TopMost = [bool]$script:Config.TopMost
 
 # System Tray Icon
 $trayIcon = New-Object System.Windows.Forms.NotifyIcon
-$trayIcon.Icon = [System.Drawing.SystemIcons]::Application
+# 17.2: fixed candlestick icon for the tray, the window and the taskbar
+function New-CandleIcon {
+    # drawn on a 16 x 16 grid and scaled; whole pixels keep the small size sharp
+    param([int]$Size)
+    $bmp = New-Object System.Drawing.Bitmap $Size, $Size
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    try {
+        $g.Clear([System.Drawing.Color]::Transparent)
+        $u = $Size / 16.0
+        $fill = {
+            param($Color, [double]$X, [double]$Y, [double]$W, [double]$H)
+            $left = [int][math]::Round($X * $u); $top = [int][math]::Round($Y * $u)
+            $br = New-Object System.Drawing.SolidBrush($Color)
+            $g.FillRectangle($br, $left, $top, [math]::Max(1, [int][math]::Round(($X + $W) * $u) - $left), [math]::Max(1, [int][math]::Round(($Y + $H) * $u) - $top))
+            $br.Dispose()
+        }
+        $dark = [System.Drawing.Color]::FromArgb(28, 28, 32)
+        $green = [System.Drawing.Color]::FromArgb(34, 197, 94)
+        $red = [System.Drawing.Color]::FromArgb(239, 68, 68)
+        # dark square with cut corners
+        & $fill $dark 1 0 14 16
+        & $fill $dark 0 1 16 14
+        # three candles: body 4 wide, wick 2 wide
+        & $fill $green 2 6 2 9;  & $fill $green 1 8 4 5
+        & $fill $red   7 4 2 9;  & $fill $red   6 6 4 5
+        & $fill $green 12 1 2 10; & $fill $green 11 3 4 6
+    } finally { $g.Dispose() }
+    $handle = $bmp.GetHicon()
+    $bmp.Dispose()
+    return $handle
+}
+$script:TrayIconHandle = New-CandleIcon -Size ([math]::Max(16, [System.Windows.Forms.SystemInformation]::SmallIconSize.Width))
+$script:AppIconHandle = New-CandleIcon -Size 32
+$trayIcon.Icon = [System.Drawing.Icon]::FromHandle($script:TrayIconHandle)
+$form.Icon = [System.Drawing.Icon]::FromHandle($script:AppIconHandle)
 $trayIcon.Text = "Terminal Widget v$($script:AppVersion)"
 $trayIcon.Visible = $true
 
@@ -727,15 +761,7 @@ foreach ($ln in @("Ticker", "Compact", "Standard", "Terminal")) {
     [void]$miLayout.DropDownItems.Add($tmi)
 }
 [void]$trayMenu.Items.Add($miLayout)
-# v5.3: the style is reachable without the settings window
-$miStyle = New-Object System.Windows.Forms.ToolStripMenuItem("Stil")
-foreach ($sn in @("Refined", "Fresh")) {
-    $smi = New-Object System.Windows.Forms.ToolStripMenuItem($sn)
-    $smi.Tag = $sn
-    $smi.Add_Click({ param($sender, $e) [void](Invoke-TerminalCommand ("STYLE " + ([string]$sender.Tag).ToUpper())) })
-    [void]$miStyle.DropDownItems.Add($smi)
-}
-[void]$trayMenu.Items.Add($miStyle)
+# v16.6: the style menu is gone (only one style left)
 $miSettings = New-Object System.Windows.Forms.ToolStripMenuItem("Einstellungen ...")
 $miSettings.Add_Click({ Show-MainWindow; Show-SettingsDialog })
 [void]$trayMenu.Items.Add($miSettings)
@@ -759,7 +785,7 @@ function Set-DarkScrollBars {
     try {
         if (-not ("TwUxThemeV71" -as [type])) {
             if (-not [int]$script:Pal.DwmDark) { return }   # nothing was ever darkened
-            Add-Type -TypeDefinition @"
+            Add-TwType -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public class TwUxThemeV71 {
@@ -1179,13 +1205,7 @@ $lmiWatch.Tag = "Opt:Watch"
 $lmiPort = New-Object System.Windows.Forms.ToolStripMenuItem("Terminal: Portfolio")
 $lmiPort.Tag = "Opt:Portfolio"
 [void]$layoutMenu.Items.Add($lmiPort)
-# v5.3: style right here (it used to hide deep in the settings)
 [void]$layoutMenu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
-foreach ($sn in @("Refined", "Fresh")) {
-    $lmiS = New-Object System.Windows.Forms.ToolStripMenuItem(("Stil: {0}" -f $sn))
-    $lmiS.Tag = "Style:$sn"
-    [void]$layoutMenu.Items.Add($lmiS)
-}
 $lmiSet = New-Object System.Windows.Forms.ToolStripMenuItem("Einstellungen ...")
 $lmiSet.Tag = "Settings"
 [void]$layoutMenu.Items.Add($lmiSet)
@@ -1602,6 +1622,28 @@ $pnlChartControls.Controls.Add($btnFullscreen)
 Set-Tip $btnFullscreen "Chart im Vollbild (F11 oder Doppelklick auf den Chart)"
 
 
+# v16.0: drawing tools also in the normal chart (before only in full screen / right click)
+$btnDrawMenu = New-Object System.Windows.Forms.Button
+Style-FlatButton -Btn $btnDrawMenu -BgColor $script:Pal.Card -FgColor $script:Pal.Accent -BorderColor $script:Pal.Border
+$btnDrawMenu.Font = $fontUi
+$btnDrawMenu.Text = (Tr "Zeichnen") + " " + [string][char]0x25BE
+$pnlChartControls.Controls.Add($btnDrawMenu)
+Set-Tip $btnDrawMenu "Linie, Trendlinie, Fibonacci, Zone oder Textnotiz in den Chart zeichnen (gespeichert je Ticker)"
+$btnDrawMenu.Add_Click({
+    param($sender, $e)
+    $m = New-Object System.Windows.Forms.ContextMenuStrip
+    foreach ($dk in @(@("H", "Horizontale Linie"), @("T", "Trendlinie (D)"), @("F", "Fibonacci"), @("R", "Zone (Rechteck)"), @("N", "Textnotiz"))) {
+        $it = New-Object System.Windows.Forms.ToolStripMenuItem((Tr $dk[1])); $it.Tag = $dk[0]
+        $it.Add_Click({ param($s2, $e2) Set-DrawMode ([string]$s2.Tag) })
+        [void]$m.Items.Add($it)
+    }
+    [void]$m.Items.Add("-")
+    $clr = New-Object System.Windows.Forms.ToolStripMenuItem((Tr "Alle Zeichnungen dieses Tickers löschen"))
+    $clr.Add_Click({ [void](Invoke-TerminalCommand "DRAW CLEAR") })
+    [void]$m.Items.Add($clr)
+    $m.Show($sender, (New-Object System.Drawing.Point(0, $sender.Height)))
+})
+
 # Chart button bar: toggles sized to their text, CSV + Vollbild right-aligned
 $script:ChartToggleButtons = @($btnChartType, $btnToggleVol, $btnToggleSma, $btnToggleVwap, $btnToggleBb, $btnToggleRsi, $btnToggleExt)
 function Update-ChartControlsLayout {
@@ -1615,6 +1657,9 @@ function Update-ChartControlsLayout {
     $btnFullscreen.SetBounds(($pnlChartControls.ClientSize.Width - $fw), (S 4), $fw, (S 25))
     $cw = [System.Windows.Forms.TextRenderer]::MeasureText($btnExportCsv.Text, $btnExportCsv.Font).Width + (S 18)
     $btnExportCsv.SetBounds(($btnFullscreen.Left - (S 4) - $cw), (S 4), $cw, (S 25))
+    $dw = [System.Windows.Forms.TextRenderer]::MeasureText($btnDrawMenu.Text, $btnDrawMenu.Font).Width + (S 18)
+    $btnDrawMenu.SetBounds(($btnExportCsv.Left - (S 4) - $dw), (S 4), $dw, (S 25))
+    $btnDrawMenu.Visible = ($btnDrawMenu.Left -gt $bx)
 }
 Update-ChartControlsLayout
 

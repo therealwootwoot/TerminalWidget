@@ -27,6 +27,30 @@ function Write-KpiTiles {
     }
 }
 
+function Get-AnalysisNavGroups {
+    return @(
+        @{ Name = "Überblick"; Pages = @("Perf", "Ret", "Months", "Heat") }
+        @{ Name = "Zusammensetzung"; Pages = @("Alloc", "Target", "Risk") }
+        @{ Name = "Erträge"; Pages = @("Div", "Income") }
+        @{ Name = "Einordnung"; Pages = @("Contrib", "Bench", "Trades") }
+    )
+}
+
+function Set-AnalysisPageHidden {
+    param([string]$Page, [bool]$Hidden)
+    $list = @($script:Config.AnaHidden | Where-Object { $_ -and $_ -ne $Page })
+    if ($Hidden) { $list += $Page }
+    $script:Config.AnaHidden = @($list)
+    Save-Config
+    $ac = $script:AnaCtl
+    if ($null -eq $ac) { return }
+    if ($Hidden -and [string]$ac.Page -eq $Page) {
+        $next = @(@($ac.PageButtons.Keys) | Where-Object { $list -notcontains $_ })
+        if ($next.Count -gt 0) { Show-AnalysisPage ([string]$next[0]); return }
+    }
+    & $ac.FitTabs
+}
+
 function Show-AnalysisDialog {
     param([string]$Page = "")
     if ($null -ne $script:AnaCtl) { return }
@@ -37,10 +61,10 @@ function Show-AnalysisDialog {
     $aL = [System.Windows.Forms.AnchorStyles]::Left; $aR = [System.Windows.Forms.AnchorStyles]::Right
     $aAll = $aT -bor $aB -bor $aL -bor $aR
 
-    $dlg = New-DialogForm -Title "Portfolio-Analyse - $($script:AppTitle)" -W (S 1000) -H (S 640) -Key "Analyse"
+    $dlg = New-DialogForm -Title "Portfolio-Analyse - $($script:AppTitle)" -W (S 1140) -H (S 660) -Key "Analyse"
     $dlg.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::Sizable
     $dlg.MaximizeBox = $true
-    $dlg.MinimumSize = New-Object System.Drawing.Size((S 860), (S 520))
+    $dlg.MinimumSize = New-Object System.Drawing.Size((S 960), (S 540))
     $dlg.KeyPreview = $true
 
     $mkBtn = {
@@ -83,6 +107,31 @@ function Show-AnalysisDialog {
     Set-DynTip $pageBtns["Ret"] "Ergebnis und Jahresrendite je Position" "XIRR"
     Set-DynTip $pageBtns["Alloc"] "Aufteilung nach Position, Währung, Sektor und Land" "ALLOCATION"
 
+    # 14.0: the pages are a grouped sidebar; headings are placed by FitTabs
+    $navHeads = [ordered]@{}
+    foreach ($grp in (Get-AnalysisNavGroups)) {
+        $hl = New-Object System.Windows.Forms.Label
+        $hl.Text = Tr $grp.Name; $hl.ForeColor = $p.Muted; $hl.Font = $fontUi; $hl.UseMnemonic = $false
+        $hl.SetBounds((S 14), (S 10), (S 136), (S 18))
+        $dlg.Controls.Add($hl)
+        $navHeads[$grp.Name] = $hl
+    }
+    $navMenu = New-Object System.Windows.Forms.ContextMenuStrip
+    foreach ($k in $pageBtns.Keys) {
+        $pageBtns[$k].TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+        $pageBtns[$k].Tag = $k
+        $pageBtns[$k].ContextMenuStrip = $navMenu
+    }
+    $navHide = New-Object System.Windows.Forms.ToolStripMenuItem((Tr "Diese Seite ausblenden"))
+    $navHide.Add_Click({
+        param($sender, $e)
+        $src = $sender.Owner.SourceControl
+        if ($null -ne $src) { Set-AnalysisPageHidden -Page ([string]$src.Tag) -Hidden $true }
+    })
+    $navAll = New-Object System.Windows.Forms.ToolStripMenuItem((Tr "Alle Seiten zeigen"))
+    $navAll.Add_Click({ $script:Config.AnaHidden = @(); Save-Config; & $script:AnaCtl.FitTabs })
+    [void]$navMenu.Items.Add($navHide); [void]$navMenu.Items.Add($navAll)
+
     $lblBase = New-Object System.Windows.Forms.Label
     $lblBase.SetBounds((S 560), (S 41), (S 44), (S 18)); $lblBase.Anchor = $aT -bor $aR; $lblBase.Text = "Basis:"
     $dlg.Controls.Add($lblBase)
@@ -106,14 +155,14 @@ function Show-AnalysisDialog {
     Set-DynTip $btnReload "Kursverläufe, Wechselkurse und Profile neu von Yahoo laden"
 
     $lblStatus = New-Object System.Windows.Forms.Label
-    $lblStatus.SetBounds((S 12), (S 42), (S 536), (S 18)); $lblStatus.Anchor = $aT -bor $aL -bor $aR
+    $lblStatus.SetBounds((S 164), (S 14), (S 400), (S 18)); $lblStatus.Anchor = $aT -bor $aL -bor $aR
     $lblStatus.AutoEllipsis = $true; $lblStatus.ForeColor = $p.Muted
     $dlg.Controls.Add($lblStatus)
 
     $pages = [ordered]@{}
     foreach ($k in @("Perf", "Ret", "Alloc", "Div", "Risk", "Target", "Heat", "Contrib", "Bench", "Income", "Months", "Trades")) {
         $pn = New-Object System.Windows.Forms.Panel
-        $pn.SetBounds((S 12), (S 64), (S 976), (S 564))
+        $pn.SetBounds((S 164), (S 44), (S 976), (S 564))
         $pn.Anchor = $aAll
         $pn.BackColor = $p.BodyBg
         $dlg.Controls.Add($pn)
@@ -188,7 +237,7 @@ function Show-AnalysisDialog {
     Style-DataGrid -Grid $grid
     foreach ($cd in @(@("Ticker", "Ticker", 80, ""), @("Since", "Seit", 70, ""), @("Shares", "Stück", 84, ""), @("Value", "Wert", 96, "PRICE"), @("Cost", "Einstand", 96, "EK"),
                       @("Unreal", "Unrealisiert", 96, "UNREALIZED"), @("Real", "Realisiert", 90, "REALIZED"), @("Div", "Dividenden", 86, ""),
-                      @("Total", "Gesamt", 96, "TOTALRET"), @("Pct", "Gesamt %", 74, "TOTALRET"), @("Xirr", "XIRR p.a.", 74, "XIRR"))) {
+                      @("Total", "Gesamt", 96, "TOTALRET"), @("Pct", "Gesamt %", 74, "TOTALRET"), @("Xirr", "XIRR p.a.", 74, "XIRR"), @("Disc", "Rabatt", 84, ""))) {
         $ci = $grid.Columns.Add($cd[0], $cd[1])
         $col = $grid.Columns[$ci]
         $col.FillWeight = [float](S $cd[2])
@@ -197,6 +246,11 @@ function Show-AnalysisDialog {
         if ($cd[3]) { $col.ToolTipText = Get-GlossaryShort -Key $cd[3] }
     }
     $grid.AutoSizeColumnsMode = [System.Windows.Forms.DataGridViewAutoSizeColumnsMode]::Fill
+    # v15.2: employee discount, shown after the dividends and only when there is one
+    $grid.Columns["Disc"].HeaderText = Tr "Rabatt"
+    $grid.Columns["Disc"].DisplayIndex = $grid.Columns["Div"].DisplayIndex + 1
+    $grid.Columns["Disc"].Visible = $false
+    $grid.Columns["Disc"].ToolTipText = Tr "Rabatt (Mitarbeiterkauf): Marktkurs am Kauftag minus bezahlter Preis. Getrennt gezeigt: Einstand und Unrealisiert rechnen mit dem Marktkurs, der Rabatt steht in dieser Spalte. Sonst ist er im Ergebnis enthalten und hier nur zur Info."
     $grid.Add_CellDoubleClick({
         param($sender, $e)
         if ($e.RowIndex -lt 0 -or $e.RowIndex -ge $sender.Rows.Count - 1) { return }   # the last row is the sum
@@ -211,6 +265,14 @@ function Show-AnalysisDialog {
     $pr.Controls.Add($lblRv)
     $cbRv = New-V8Combo $pr @((Tr "Ergebnis je Position"), (Tr "Währungseffekt"), (Tr "Stand an einem Tag"), (Tr "Zeitraum")) (Tr "Ergebnis je Position") (S 70) (S 1) (S 200)
     $cbRv.AccessibleName = Tr "Anzeigen"
+    # v15.2: employee discount apart or inside the result (default: inside)
+    $chkDisc = New-Object System.Windows.Forms.CheckBox
+    $chkDisc.Text = Tr "Rabatt getrennt zeigen"; $chkDisc.ForeColor = $p.Text
+    $chkDisc.SetBounds((S 796), (S 2), (S 180), (S 22)); $chkDisc.Anchor = $aT -bor $aR
+    $chkDisc.Checked = [bool]$script:Config.DiscountSeparate
+    $chkDisc.Visible = $false
+    $chkDisc.Add_CheckedChanged({ param($sender, $e) $script:Config.DiscountSeparate = $sender.Checked; Save-Config; $script:DiscCache.Key = ""; Update-AnalysisReturns; Update-AllUiViews })
+    $pr.Controls.Add($chkDisc)
     $lblFxInfo = New-Object System.Windows.Forms.Label
     $lblFxInfo.SetBounds((S 284), (S 4), (S 690), (S 18)); $lblFxInfo.Anchor = $aT -bor $aL -bor $aR; $lblFxInfo.AutoEllipsis = $true
     $lblFxInfo.ForeColor = $p.Muted
@@ -351,7 +413,7 @@ function Show-AnalysisDialog {
         Dlg = $dlg; Status = $lblStatus; Reload = $btnReload; Base = $cbBase; Bench = $tbBench; BaseLabel = $lblBase; BenchLabel = $lblBench
         Pages = $pages; PageButtons = $pageBtns; Page = "Perf"
         Chart = $chart; Sum = $lblSum; KpiPanel = $kpiPanel; Kpi = @(); RangeButtons = $rangeBtns; HoverIdx = -1; Geom = $null
-        RetGrid = $grid; RetNote = $lblRetNote
+        RetGrid = $grid; RetNote = $lblRetNote; DiscChk = $chkDisc
         Bars = $bars; AllocWarn = $lblWarn; ProfGrid = $pg; DimButtons = $dimBtns; Dim = "Position"; Groups = @()
         Model = $null; Failed = @()
     }
@@ -507,7 +569,7 @@ function Show-AnalysisDialog {
     $lblRiskRange.SetBounds((S 300), (S 4), (S 660), (S 18)); $lblRiskRange.ForeColor = $p.Muted; $lblRiskRange.Anchor = $aT -bor $aL -bor $aR
     $pk.Controls.Add($lblRiskRange)
     $gRisk = New-Object System.Windows.Forms.DataGridView
-    $gRisk.SetBounds(0, (S 28), (S 476), (S 300)); $gRisk.Anchor = $aT -bor $aL
+    $gRisk.SetBounds(0, (S 28), (S 640), (S 340)); $gRisk.Anchor = $aT -bor $aL   # v15.1: wider and taller, nothing cut off
     Style-DataGrid -Grid $gRisk
     foreach ($cn in @("Kennzahl", "Depot", "Benchmark")) { [void]$gRisk.Columns.Add($cn, $cn) }
     $gRisk.AutoSizeColumnsMode = [System.Windows.Forms.DataGridViewAutoSizeColumnsMode]::Fill
@@ -515,19 +577,19 @@ function Show-AnalysisDialog {
     foreach ($cn in @("Depot", "Benchmark")) { $gRisk.Columns[$cn].DefaultCellStyle.Alignment = [System.Windows.Forms.DataGridViewContentAlignment]::MiddleRight }
     $pk.Controls.Add($gRisk)
     $lblRiskNote = New-Object System.Windows.Forms.Label
-    $lblRiskNote.SetBounds((S 490), (S 28), (S 486), (S 300)); $lblRiskNote.Anchor = $aT -bor $aL -bor $aR; $lblRiskNote.ForeColor = $p.Muted
+    $lblRiskNote.SetBounds((S 654), (S 28), (S 322), (S 340)); $lblRiskNote.Anchor = $aT -bor $aL -bor $aR; $lblRiskNote.ForeColor = $p.Muted
     $lblRiskNote.Text = "Berechnet aus der Wertentwicklung (Seite 1) mit herausgerechneten Ein- und Auszahlungen (zeitgewichtet). Volatilität = Schwankung der Tagesrenditen aufs Jahr hochgerechnet. Max. Drawdown = größter Verlust vom Hoch bis zum Tief. Beta = wie stark das Depot mit der Benchmark mitgeht (1 = gleich stark). Zeitraum wie auf Seite 1 gewählt (6M / 1J / 3J / Max)."
     $pk.Controls.Add($lblRiskNote)
     $lblCorr = New-Object System.Windows.Forms.Label
-    $lblCorr.SetBounds(0, (S 336), (S 976), (S 18)); $lblCorr.Font = $fontUiBold; $lblCorr.ForeColor = $p.Accent
+    $lblCorr.SetBounds(0, (S 376), (S 976), (S 18)); $lblCorr.Font = $fontUiBold; $lblCorr.ForeColor = $p.Accent
     $lblCorr.Text = "Korrelation der Positionen (Tagesrenditen, letzte 12 Monate): 1 = laufen gleich, 0 = unabhängig, -1 = gegenläufig"
     $pk.Controls.Add($lblCorr)
     $gCorr = New-Object System.Windows.Forms.DataGridView
-    $gCorr.SetBounds(0, (S 358), (S 976), (S 206)); $gCorr.Anchor = $aT -bor $aB -bor $aL -bor $aR
+    $gCorr.SetBounds(0, (S 398), (S 976), (S 166)); $gCorr.Anchor = $aT -bor $aB -bor $aL -bor $aR
     Style-DataGrid -Grid $gCorr
     $gCorr.RowHeadersVisible = $true
     $gCorr.RowHeadersWidth = S 90
-    $gCorr.AutoSizeColumnsMode = [System.Windows.Forms.DataGridViewAutoSizeColumnsMode]::Fill
+    $gCorr.AutoSizeColumnsMode = [System.Windows.Forms.DataGridViewAutoSizeColumnsMode]::None
     $pk.Controls.Add($gCorr)
     $nRf.Add_ValueChanged({ param($sender, $e) $script:Config.RiskFreePct = [double]$sender.Value; Save-JsonState -Path $script:ConfigPath -Data $script:Config; Update-AnalysisRisk })
     $script:AnaCtl.RiskGrid = $gRisk; $script:AnaCtl.CorrGrid = $gCorr; $script:AnaCtl.RiskRange = $lblRiskRange
@@ -837,6 +899,7 @@ function Show-AnalysisDialog {
 
     # 9.0: the page buttons share the width left of "Export" (they overlapped it on narrower screens)
     $script:AnaCtl.ExportBtn = $btnExp
+    $script:AnaCtl.NavHeads = $navHeads
     $fitTabs = {
         $ac = $script:AnaCtl
         if ($null -eq $ac -or $ac.Dlg.IsDisposed) { return }
@@ -845,21 +908,24 @@ function Show-AnalysisDialog {
         $cw = $ac.Dlg.ClientSize.Width; $ch = $ac.Dlg.ClientSize.Height
         if ($cw -le 0 -or $ch -le 0) { return }
         $ac.ExportBtn.Left = $cw - (S 112)
-        $ac.Reload.Left = $cw - (S 152)
-        $ac.Bench.Left = $ac.Reload.Left - (S 98)
-        $ac.BenchLabel.Left = $ac.Bench.Left - (S 72)
-        $ac.Base.Left = $ac.BenchLabel.Left - (S 72)
-        $ac.BaseLabel.Left = $ac.Base.Left - (S 44)
-        $ac.Status.Width = [math]::Max((S 100), $ac.BaseLabel.Left - (S 12) - $ac.Status.Left)
-        foreach ($pn in @($ac.Pages.Values)) { $pn.SetBounds((S 12), (S 64), ($cw - (S 24)), ($ch - (S 76))) }
-        $btns = @($ac.PageButtons.Values)
-        $need = @($btns | ForEach-Object { [double]([System.Windows.Forms.TextRenderer]::MeasureText([string]$_.Text, $_.Font).Width) })
-        $w = Get-FittedWidths -Natural ([double[]]$need) -Available ($ac.ExportBtn.Left - (S 12) - (S 8)) -Gap (S 4) -Pad (S 16)
-        $x = S 12
-        for ($i = 0; $i -lt $btns.Count; $i++) {
-            $btns[$i].SetBounds([int]$x, $btns[$i].Top, [int]$w[$i], $btns[$i].Height)
-            $btns[$i].AutoEllipsis = $true
-            $x += $w[$i] + (S 4)
+        $ac.Reload.SetBounds(($ac.ExportBtn.Left - (S 118)), (S 10), (S 110), (S 26))
+        $ac.Bench.SetBounds(($ac.Reload.Left - (S 98)), (S 11), (S 90), (S 24))
+        $ac.BenchLabel.SetBounds(($ac.Bench.Left - (S 74)), (S 14), (S 72), (S 18))
+        $ac.Base.SetBounds(($ac.BenchLabel.Left - (S 70)), (S 11), (S 62), (S 24))
+        $ac.BaseLabel.SetBounds(($ac.Base.Left - (S 46)), (S 14), (S 44), (S 18))
+        $ac.Status.Width = [math]::Max((S 100), $ac.BaseLabel.Left - (S 8) - $ac.Status.Left)
+        foreach ($pn in @($ac.Pages.Values)) { $pn.SetBounds((S 164), (S 44), ($cw - (S 176)), ($ch - (S 56))) }
+        $hidden = @($script:Config.AnaHidden | ForEach-Object { [string]$_ })
+        $y = S 10
+        foreach ($grp in (Get-AnalysisNavGroups)) {
+            $shown = @($grp.Pages | Where-Object { $hidden -notcontains $_ -or $_ -eq [string]$ac.Page })
+            $head = $ac.NavHeads[$grp.Name]
+            $head.Visible = ($shown.Count -gt 0)
+            foreach ($k in $grp.Pages) { $ac.PageButtons[$k].Visible = ($shown -contains $k) }
+            if ($shown.Count -eq 0) { continue }
+            $head.Top = $y; $y += S 20
+            foreach ($k in $shown) { $ac.PageButtons[$k].SetBounds((S 10), $y, (S 144), (S 26)); $ac.PageButtons[$k].AutoEllipsis = $true; $y += S 28 }
+            $y += S 8
         }
     }
     $script:AnaCtl.FitTabs = $fitTabs
@@ -2015,6 +2081,8 @@ function Invoke-TerminalCommand {
             "TRADES" { Show-AnalysisDialog -Page "Trades" }
             "AUDIT"  { Show-BookingCheck }
             "KOPIE"  { Show-MirrorDialog }
+            "BLICK"  { Show-Glance }
+            "NEU"    { Show-WhatsNew }
             "STICHTAG" { $script:AnaWantView = 2; Show-AnalysisDialog -Page "Ret"; $script:AnaWantView = -1 }
             "ZEITRAUM" { $script:AnaWantView = 3; Show-AnalysisDialog -Page "Ret"; $script:AnaWantView = -1 }
             "MONAT"  { Show-AnalysisDialog -Page "Months" }
@@ -2042,9 +2110,8 @@ function Invoke-TerminalCommand {
             }
             "STYLE"  {
                 # v5.2: STYLE / STYLE FRESH / STYLE REFINED (+ ROWS COMPACT|NORMAL|COMFORTABLE)
-                if ($arg0 -in @("FRESH", "REFINED")) { $script:Config.UiStyle = $(if ($arg0 -eq "FRESH") { "Fresh" } else { "Refined" }) }
-                elseif (-not $arg0) { $script:Config.UiStyle = $(if ([string]$script:Config.UiStyle -eq "Fresh") { "Refined" } else { "Fresh" }) }
-                else { return "STYLE / STYLE FRESH / STYLE REFINED" }
+                # v16.6: only one style left
+                $script:Config.UiStyle = "Fresh"
                 Save-JsonState -Path $script:ConfigPath -Data $script:Config
                 Apply-ThemeToAllControls
                 Set-TransientStatus ("Design: {0}" -f $script:Config.UiStyle) 3

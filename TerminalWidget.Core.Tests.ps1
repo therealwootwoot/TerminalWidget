@@ -2107,8 +2107,10 @@ Describe "Design (v5.2)" {
         $f.CardRadius | Should -BeGreaterThan 0
         $f.Gap | Should -BeGreaterThan $r.Gap
         $f.RowH | Should -Be 32
-        (Get-UiSpec -Style "nonsense" -Density "Compact").Style | Should -Be "Refined"
-        (Get-UiSpec -Density "Compact").RowH | Should -Be 21
+        # v16.6: anything but the old "Refined" value is Fresh now
+        (Get-UiSpec -Style "nonsense" -Density "Compact").Style | Should -Be "Fresh"
+        (Get-UiSpec -Style "Refined" -Density "Compact").RowH | Should -Be 21
+        @(Get-UiStyles) -join "," | Should -Be "Fresh"
     }
     It "reads the Windows accent colour" {
         (ConvertFrom-AbgrDword -Value 0xFFD77800) -join "," | Should -Be "0,120,215"
@@ -3905,5 +3907,245 @@ Describe "Second copy (13.2)" {
         (Get-MirrorHealth -Dir "x" -Last "2026-05-09T10:00:00" -ErrorText "" -Now $now).State | Should -Be "OK"
         (Get-MirrorHealth -Dir "x" -Last "2026-05-01T10:00:00" -ErrorText "" -Now $now).State | Should -Be "WARN"
         (Get-MirrorHealth -Dir "x" -Last "2026-05-10T10:00:00" -ErrorText "weg" -Now $now).State | Should -Be "WARN"
+    }
+}
+
+Describe "Taskbar glance (13.4)" {
+    It "keeps the chosen blocks in the user's order and never ends empty" {
+        (Get-SectionList -Saved @("b", "x", "b", "A") -Choices @("A", "B", "C")) -join "," | Should -Be "B,A"
+        (Get-SectionList -Saved @() -Choices @("A", "B")) -join "," | Should -Be "A,B"
+        (Switch-SectionItem -List @("A") -Name "A" -Choices @("A", "B")) -join "," | Should -Be "A"
+        (Move-SectionItem -List @("A", "B", "C") -Name "C" -By -1) -join "," | Should -Be "A,C,B"
+    }
+    It "opens next to the taskbar" {
+        $b = @{ X = 0; Y = 0; W = 1920; H = 1080 }
+        $p = Get-FlyoutPosition -Bounds $b -Work @{ X = 0; Y = 0; W = 1920; H = 1040 } -W 360 -H 500
+        "$($p.X),$($p.Y)" | Should -Be "1552,532"
+        (Get-FlyoutPosition -Bounds $b -Work @{ X = 0; Y = 40; W = 1920; H = 1040 } -W 360 -H 500).Y | Should -Be 48
+    }
+    It "sorts moves by size in both directions" {
+        $m = Get-GlanceMovers -Positions @(@{ Live = $true; Sym = "A"; DayPct = 1.0; Day = 5 }) -Watch @(@{ Sym = "B"; DayPct = -3.0 })
+        ($m | ForEach-Object { $_.Sym }) -join "," | Should -Be "B,A"
+    }
+}
+
+Describe "Dashboard (13.6)" {
+    It "builds the four periods" {
+        $r = Get-DashRanges -Today ([DateTime]"2026-11-30")
+        ($r | ForEach-Object { $_.From }) -join "," | Should -Be "2026-11-29,2026-10-31,2025-12-31,2025-11-30"
+    }
+    It "packs blocks into rows, stretches the last one and scrolls when too low" {
+        $b = @(@{ Id = "a"; Span = 12; MinH = 100; Grow = 0 }, @{ Id = "b"; Span = 7; MinH = 200; Grow = 1 }, @{ Id = "c"; Span = 4; MinH = 200; Grow = 1 })
+        $l = Get-DashLayout -Blocks $b -Width 1000 -Height 600 -Margin 10 -Gap 10
+        $l.Rows | Should -Be 2
+        ($l.Rects["c"].X + $l.Rects["c"].W) | Should -Be 990
+        ($l.Rects["b"].Y + $l.Rects["b"].H) | Should -Be 590
+        (Get-DashLayout -Blocks $b -Width 1000 -Height 200 -Margin 10 -Gap 10).TotalH | Should -Be 330
+    }
+    It "keeps own widths" {
+        Get-BlockSpan -Saved (Set-BlockSpan -Saved @("a:4", "b:6") -Id "a" -Span 8) -Id "a" -Default 12 | Should -Be 8
+        Get-BlockSpan -Saved @("a:99") -Id "a" -Default 5 | Should -Be 5
+    }
+    It "measures concentration and the fall from the high without counting purchases" {
+        (Get-ConcentrationStats -Values 50, 50).Effective | Should -Be 2
+        $d = Get-DrawdownStats -Dates "2026-01-01", "2026-01-02", "2026-01-03" -Value 100, 200, 180 -Invested 100, 200, 200
+        [math]::Round($d.Max, 2) | Should -Be -10
+        $d.PeakDate | Should -Be "2026-01-02"
+    }
+    It "adds up booked dividends" {
+        $l = @{ X = [PSCustomObject]@{ CfDates = @("2025-03-01", "2025-12-20", "2026-03-01"); CfAmounts = @(10.0, 5.0, 12.0); CfKinds = @("D", "D", "D") } }
+        $s = Get-DividendSums -Ledger $l -Today ([DateTime]"2026-11-30")
+        $s.ThisYear | Should -Be 12
+        $s.LastYearToDate | Should -Be 10
+        $s.LastYear | Should -Be 15
+        $s.Last12 | Should -Be 17
+    }
+}
+
+Describe "Position chart (13.8)" {
+    It "brings bookings to today's shares and keeps the moving average cost" {
+        $b = @([PSCustomObject]@{ Date = "2026-01-05"; Type = "Kauf"; Ticker = "X"; Shares = 1; Price = 100; Fee = 2; Currency = "USD" }
+               [PSCustomObject]@{ Date = "2026-03-05"; Type = "Verkauf"; Ticker = "X"; Shares = 2; Price = 60; Fee = 0; Currency = "USD" })
+        $r = Get-PositionChartData -Bookings $b -Ticker "X" -Currency "USD" -Splits @{ X = @(@{ Date = "2026-02-01"; Ratio = 4.0 }) }
+        $r.Markers[0].Price | Should -Be 25
+        $r.Markers[0].Shares | Should -Be 4
+        $r.Steps[0].Avg | Should -Be 25.5
+        $r.Steps[1].Avg | Should -Be 25.5
+        $r.Steps[1].Shares | Should -Be 2
+    }
+    It "finds days and ranges in a daily series" {
+        $d = [string[]]@("2025-01-02", "2025-12-01", "2026-01-02", "2026-03-02")
+        Get-DateIndex -Dates $d -Date "2026-01-01" | Should -Be 1
+        Get-DateIndex -Dates $d -Date "2024-01-01" | Should -Be -1
+        Get-RangeStartIndex -Dates $d -Months 3 | Should -Be 2
+        Get-RangeStartIndex -Dates $d -Months 0 | Should -Be 0
+    }
+}
+
+Describe "Comparison, records and views (14.4)" {
+    It "measures the time-weighted return of a window without counting purchases" {
+        $d = [string[]]@("2026-01-01", "2026-01-02", "2026-01-03")
+        [math]::Round((Get-TwrBetween -Dates $d -Value 100, 210, 231 -Invested 100, 200, 200 -From "2026-01-01" -To "2026-01-03"), 4) | Should -Be 21
+        [double]::IsNaN((Get-TwrBetween -Dates $d -Value 100, 210, 231 -Invested 100, 200, 200 -From "2026-01-03" -To "2026-01-04")) | Should -Be $true
+    }
+    It "finds best and worst day and the running streak, ignoring flat days" {
+        $d = [string[]]@("2026-01-01", "2026-01-02", "2026-01-03", "2026-01-04", "2026-01-05")
+        $r = Get-ReturnRecords -Dates $d -Value 100, 90, 90, 99, 108.9 -Invested 100, 100, 100, 100, 100
+        $r.Days | Should -Be 3
+        $r.Streak | Should -Be 2
+        $r.WorstDay.Date | Should -Be "2026-01-02"
+    }
+    It "saves and replaces own views" {
+        $v = Set-SavedView -Views @() -Name "A" -Blocks @("Value") -Spans @()
+        $v = Set-SavedView -Views $v -Name "A" -Blocks @("Risk") -Spans @()
+        @($v).Count | Should -Be 1
+        @($v)[0].Blocks[0] | Should -Be "Risk"
+        @(Set-SavedView -Views $v -Name " " -Blocks @() -Spans @()).Count | Should -Be 1
+    }
+}
+
+Describe "What's new (15.0)" {
+    It "lists everything for an older install and nothing when already seen" {
+        @(Get-WhatsNewItems -Since "" -Current "15.0").Count | Should -Be 7
+        @(Get-WhatsNewItems -Since "15.0" -Current "15.0").Count | Should -Be 0
+        @(Get-WhatsNewItems -Since "14.2" -Current "15.0").Count | Should -Be 2
+        @(Get-WhatsNewItems -Since "x" -Current "y").Count | Should -Be 0
+    }
+}
+
+Describe "Test fixes (15.1)" {
+    BeforeAll {
+        $script:Tx151 = @(
+            [pscustomobject]@{ Ticker = "ABBN.SW"; Type = "Kauf"; Date = "2026-11-01"; Shares = 40; Price = 59.4; Fee = 0; Currency = "CHF" },
+            [pscustomobject]@{ Ticker = "ABBN.SW"; Type = "Kauf"; Date = "2026-11-16"; Shares = 40; Price = 59.4; Fee = 0; Currency = "CHF" }
+        )
+    }
+    It "counts booked shares so a double buy can be shown" {
+        Get-BookedShareCount -Transactions $script:Tx151 -Ticker "abbn.sw" | Should -Be 80
+        [double]::IsNaN((Get-BookedShareCount -Transactions $script:Tx151 -Ticker "SOFI")) | Should -Be $true
+    }
+    It "finds a similar booking within a month, not a different one" {
+        (Find-SimilarBooking -Transactions $script:Tx151 -Type "Kauf" -Ticker "ABBN.SW" -Shares 40 -Price 59.5 -Date "2026-11-20").Date | Should -Be "2026-11-01"
+        Find-SimilarBooking -Transactions $script:Tx151 -Type "Kauf" -Ticker "ABBN.SW" -Shares 41 -Price 59.4 -Date "2026-11-20" | Should -BeNullOrEmpty
+        Find-SimilarBooking -Transactions $script:Tx151 -Type "Verkauf" -Ticker "ABBN.SW" -Shares 40 -Price 59.4 -Date "2026-11-20" | Should -BeNullOrEmpty
+        Find-SimilarBooking -Transactions $script:Tx151 -Type "Kauf" -Ticker "ABBN.SW" -Shares 40 -Price 59.4 -Date "2027-03-01" | Should -BeNullOrEmpty
+    }
+    It "treats under three months as too short for yearly values" {
+        Test-ShortHistory -From "2026-11-16" -To "2026-11-30" | Should -Be $true
+        Test-ShortHistory -From "2026-01-01" -To "2026-11-30" | Should -Be $false
+        Test-ShortHistory -From "x" -To "2026-11-30" | Should -Be $true
+    }
+    It "keeps a month when one flow value is missing" {
+        $m = @(Get-MonthlyReturns -Dates @("2026-10-30", "2026-11-02", "2026-11-03") -Value 100, 101, 102 -Invested 100, ([double]::NaN), 100)
+        $m.Count | Should -Be 1
+        [double]::IsNaN($m[0].Pct) | Should -Be $false
+    }
+}
+
+Describe "Employee shares, result parts, dashboard 2 (15.2 - 15.6)" {
+    It "keeps the employee discount of open shares and reduces it on a sale" {
+        $tx = @(
+            [pscustomobject]@{ Ticker = "ABBN.SW"; Type = "Kauf"; Date = "2026-11-16"; Shares = 40; Price = 59.4; Fee = 0; Currency = "EUR"; MarketPrice = 69.4 },
+            [pscustomobject]@{ Ticker = "ABBN.SW"; Type = "Verkauf"; Date = "2026-11-20"; Shares = 10; Price = 70; Fee = 0; Currency = "EUR" }
+        )
+        $L = (Get-PortfolioLedger -Transactions $tx -Base "EUR")["ABBN.SW"]
+        [math]::Round($L.DiscountAll, 2) | Should -Be 400
+        [math]::Round($L.Discount, 2) | Should -Be 300
+        $sp = Get-ResultSplit -Ledger (Get-PortfolioLedger -Transactions $tx -Base "EUR")
+        [math]::Round($sp.DiscAll, 2) | Should -Be 400
+    }
+    It "moves the discount out of cost and P/L only when shown apart, total unchanged" {
+        $a = Split-DiscountResult -Cost 1000 -Unreal 300 -Real 50 -DiscOpen 200 -DiscAll 250 -Separate $true
+        $a.Cost | Should -Be 1200; $a.Unreal | Should -Be 100; $a.Real | Should -Be 0; $a.Disc | Should -Be 250
+        ($a.Unreal + $a.Real + $a.Disc) | Should -Be 350
+        (Split-DiscountResult -Cost 1000 -Unreal 300 -Real 50 -DiscOpen 200 -DiscAll 250 -Separate $false).Unreal | Should -Be 300
+    }
+    It "finds a close on the day or shortly before" {
+        $d = [string[]]@("2026-11-13", "2026-11-16"); $c = [double[]]@(68, 69)
+        Get-CloseAtOrBefore -Dates $d -Closes $c -Date "2026-11-15" | Should -Be 68
+        [double]::IsNaN((Get-CloseAtOrBefore -Dates $d -Closes $c -Date "2026-12-30")) | Should -Be $true
+        [double]::IsNaN((Get-CloseAtOrBefore -Dates $d -Closes $c -Date "2026-01-01")) | Should -Be $true
+    }
+    It "prefers stored daily values and marks the rest as rebuilt" {
+        $m = Merge-DailySnapshots -Dates @("2026-11-27", "2026-11-30") -Value 100, 110 -Snapshots @{ "2026-11-30" = 111.5 }
+        $m.Value[1] | Should -Be 111.5
+        $m.Rebuilt[0] | Should -Be $true
+        $m.Rebuilt[1] | Should -Be $false
+        $s = Set-DailySnapshot -Snapshots @{ "2026-01-01" = 1.0; "2026-01-02" = 2.0 } -Date "2026-01-03" -Value 3 -MaxDays 2
+        $s.Count | Should -Be 2
+        $s.ContainsKey("2026-01-01") | Should -Be $false
+    }
+    It "gives hero range starts" {
+        $t = [DateTime]"2026-11-30"
+        Get-HeroRangeStart -Range "1M" -Today $t | Should -Be "2026-10-30"
+        Get-HeroRangeStart -Range "YTD" -Today $t | Should -Be "2025-12-31"
+        Get-HeroRangeStart -Range "MAX" -Today $t | Should -Be ""
+    }
+    It "builds daily returns without counting purchases" {
+        $m = Get-DailyReturnMap -Dates @("2026-11-27", "2026-11-30") -Value 100, 210 -Invested 100, 200
+        [math]::Round($m["2026-11-30"], 4) | Should -Be 10
+    }
+    It "groups expected dividends into the next 12 months" {
+        $r = @(Get-DividendMonths -Items @([pscustomobject]@{ Date = "2027-05-10"; Value = 30 }, [pscustomobject]@{ Date = "2027-05-20"; Value = 5 }, [pscustomobject]@{ Date = "2028-01-01"; Value = 9 }) -Today ([DateTime]"2026-11-30"))
+        $r.Count | Should -Be 12
+        $r[0].Key | Should -Be "2026-11"
+        ($r | Where-Object { $_.Key -eq "2027-05" }).Amount | Should -Be 35
+    }
+}
+
+Describe "News, glance, tray (16.2 - 16.4)" {
+    It "adds the suggested feeds once, without doubles" {
+        $a = @(Add-SuggestedNewsSources -Sources @())
+        $a.Count | Should -Be @(Get-SuggestedNewsSources).Count
+        @(Add-SuggestedNewsSources -Sources $a).Count | Should -Be $a.Count
+        @($a | Where-Object { $_.Url -like "*derstandard.at/rss/wirtschaft" }).Count | Should -Be 1
+        ($a | Where-Object { $_.Name -like "ABB*" }).Ticker | Should -Be "ABBN.SW"
+    }
+    It "puts depot dates first" {
+        $d = @([pscustomobject]@{ Ticker = "NVDA"; Days = 2 }, [pscustomobject]@{ Ticker = "ABBN.SW"; Days = 9 })
+        (@(Select-GlanceDates -Dates $d -Held @("abbn.sw") -DepotFirst $true))[0].Ticker | Should -Be "ABBN.SW"
+        (@(Select-GlanceDates -Dates $d -Held @("abbn.sw") -DepotFirst $false))[0].Ticker | Should -Be "NVDA"
+    }
+}
+
+Describe "Start phase (17.1)" {
+    It "compiles a helper type once into the cache and loads the DLL next time" {
+        $dir = Join-Path ([IO.Path]::GetTempPath()) ("tw-typecache-test-{0}" -f [Guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        $part = Join-Path (Join-Path $PSScriptRoot "ui") "00-Start.ps1"
+        $exe = (Get-Process -Id $PID).Path
+        $cmd = '$env:TW_SMOKE_TEST = "1"; $env:TW_SMOKE_DIR = "' + $dir + '"; Add-Type -AssemblyName System.Windows.Forms; . "' + $part + '"; Add-TwType -TypeDefinition "public class TwCacheProbe171 { public static int Answer() { return 42; } }"; [TwCacheProbe171]::Answer()'
+        # Windows PowerShell 5.1 drops inner quotes of a plain -Command argument: pass it encoded
+        $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
+        $first = & $exe -NoProfile -EncodedCommand $enc
+        @(Get-ChildItem -Path (Join-Path $dir "typecache") -Filter "tw-*.dll" | Where-Object { $_.Name -notlike "*.part.dll" }).Count | Should -Be 1
+        $second = & $exe -NoProfile -EncodedCommand $enc
+        "$first".Trim() | Should -Be "42"
+        "$second".Trim() | Should -Be "42"
+        Remove-Item -Path $dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    It "writes one line per start with the steps" {
+        $dir = Join-Path ([IO.Path]::GetTempPath()) ("tw-start-test-{0}" -f [Guid]::NewGuid().ToString("N"))
+        $script:StartWatch = [System.Diagnostics.Stopwatch]::StartNew()
+        . (Join-Path (Join-Path $PSScriptRoot "ui") "00-Start.ps1")
+        Set-StartStep "A"; Set-StartStep "B"
+        Write-StartTimes -Dir $dir -Version "17.1"
+        $l = @(Get-Content -Path (Join-Path $dir "startup-times.log") -Encoding UTF8)
+        $l.Count | Should -Be 1
+        $l[0] | Should -Match "v17\.1 .*A=\d+; B=\d+"
+        Write-StartTimes -Dir $dir -Version "17.2" -VisibleMs 5
+        @(Get-Content -Path (Join-Path $dir "startup-times.log") -Encoding UTF8)[1] | Should -Match "sichtbar nach 5 ms \| fertig nach \d+ ms"
+        Remove-Item -Path $dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Describe "Fixes (17.2)" {
+    It "keeps the booking in the position chart from overwriting the top edge" {
+        $code = Get-Content -Path (Join-Path (Join-Path $PSScriptRoot "ui") "12g-PositionChart.ps1") -Raw
+        $code | Should -Not -CMatch '\$t\s*='
+    }
+    It "sets the exception mode before the splash creates the first control" {
+        $code = Get-Content -Path (Join-Path $PSScriptRoot "TerminalWidget.ps1") -Raw
+        $code.IndexOf("SetUnhandledExceptionMode(") | Should -BeLessThan $code.IndexOf("Show-StartSplash }")
     }
 }

@@ -161,7 +161,7 @@ function Invoke-SettingsPreview {
     $sc = $script:SettingsCtl
     if ($null -eq $sc -or $sc.Building) { return }
     $cfg = $script:Config
-    $cfg.UiStyle    = if ([string]$sc.Style.SelectedItem -like "Fresh*") { "Fresh" } else { "Refined" }
+    $cfg.UiStyle    = "Fresh"
     $cfg.Theme      = [string]$sc.Theme.SelectedItem
     $acc = [string]$sc.Accent.SelectedItem
     if ($acc -ne "Eigene" -or $script:NewColors.Accent) { $cfg.AccentColor = $acc; $cfg.AccentHex = [string]$script:NewColors.Accent }
@@ -532,19 +532,15 @@ function Show-SettingsDialog {
 
     # ================= Design (style first: it has to be findable) =================
     & $beginPage "Design"
-    $dsMap = @{ "Refined" = "Refined - wie gewohnt, feiner"; "Fresh" = "Fresh - Karten, mehr Luft" }
-    $lStyle = & $mkLabel "Stil" "Refined: gleiche Anordnung, feinere Linien und runde Knöpfe. Fresh: abgerundete Karten, mehr Abstand, Akzentlinie unter dem Kopf. Befehl STYLE schaltet um, auch im Layout-Menü und im Tray-Menü." ""
-    $lStyle.Font = $fontUiBold
+    # v16.6: "Refined" removed - the style choice is gone, the hidden combo only keeps the old code paths simple
     $cbStyle = New-Object System.Windows.Forms.ComboBox
     $cbStyle.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
     $cbStyle.Visible = $false
-    [void]$cbStyle.Items.Add($dsMap["Refined"]); [void]$cbStyle.Items.Add($dsMap["Fresh"])
-    $cbStyle.SelectedIndex = $(if ([string]$cfg.UiStyle -eq "Fresh") { 1 } else { 0 })
+    [void]$cbStyle.Items.Add("Fresh")
+    $cbStyle.SelectedIndex = 0
     $lay.Host.Controls.Add($cbStyle)
-    & $register $cbStyle $lStyle "UiStyle" $dsMap["Refined"] "Style Design Aussehen Look Refined Fresh Karten feiner"
-    $lay.Y += S 26
     $styleCards = @()
-    foreach ($si in @(@{ Ix = 0; T = "Refined"; D = "wie gewohnt, feiner" }, @{ Ix = 1; T = "Fresh"; D = "Karten, mehr Luft" })) {
+    foreach ($si in @()) {
         $b = New-Object System.Windows.Forms.Button
         $b.SetBounds(($X0 + $si.Ix * (S 236)), $lay.Y, (S 226), (S 58))
         Style-FlatButton -Btn $b -BgColor $p.Card -FgColor $p.Text -BorderColor $p.Border
@@ -557,7 +553,6 @@ function Show-SettingsDialog {
         $lay.Host.Controls.Add($b)
         $styleCards += $b
     }
-    $lay.Y += S 66
     & $addNote "Auch ohne dieses Fenster: Befehl STYLE, Layout-Menü (oben rechts) und Tray-Menü." 1 | Out-Null
     & $addSection "Vorschau"
     $pvPanel = New-Object System.Windows.Forms.Panel
@@ -677,7 +672,8 @@ function Show-SettingsDialog {
     $curItems = @("Auto") + @(Get-DisplayCurrencies)
     $cbCur = & $addCombo -Label "Währung (Auto = Währung des Tickers)" -Items $curItems -Value $(if ([bool]$cfg.AutoCurrency) { "Auto" } else { [string]$cfg.Currency }) -Tip "Auto: jeder Kurs und Chart in der Währung des Tickers, das Depot bleibt in der Basiswährung. Sonst alles in der gewählten Währung (auch Taste W)." -Key "Currency" -Default "Auto" -Words "Basiswährung EUR USD CHF GBP Currency"
     $nRf = & $addNum -Label "Risikofreier Zins für die Sharpe Ratio (%)" -Min 0 -Max 10 -Value ([double]$cfg.RiskFreePct) -Tip "Wird in der Analyse (Risiko) von der Rendite abgezogen" -Step 0.1 -Decimals 1 -Key "RiskFreePct" -Default ([double]$dc.RiskFreePct) -Words "Sharpe Risiko Zins"
-    $chkTrayDepot = & $addCheck -Label "Tray-Symbol in der Farbe des Depot-Tages (statt Ticker)" -Value ([bool]$cfg.TrayFollowsDepot) -Tip "Grün / Rot / Grau nach dem heutigen Ergebnis des Depots. Ohne Positionen: aktiver Ticker." -Key "TrayFollowsDepot" -Default ([bool]$dc.TrayFollowsDepot)
+    $chkGlance = & $addCheck -Label "Ein Klick auf das Tray-Symbol öffnet den Kurzblick" -Value ([bool]$cfg.TrayClickGlance) -Tip "Kleine Übersicht an der Taskleiste. Doppelklick öffnet weiterhin das Widget." -Key "TrayClickGlance" -Default ([bool]$dc.TrayClickGlance) -Words "Kurzblick Taskleiste Glance BLICK"
+    $chkTitle = & $addCheck -Label "Fenstertitel und Taskleiste zeigen das Tagesergebnis" -Value ([bool]$cfg.LiveTitle) -Tip "Nur Prozentwerte, auch im Privat-Modus unbedenklich" -Key "LiveTitle" -Default ([bool]$dc.LiveTitle) -Words "Titel Taskleiste"
     & $addSection "Werkzeuge (speichert und öffnet)"
     $openAfter = { param([scriptblock]$Then) $script:SettingsThen = $Then; $script:SettingsCtl.Ok.PerformClick() }
     $script:SettingsOpenAfter = $openAfter
@@ -948,7 +944,7 @@ function Show-SettingsDialog {
     }
     # style cards show the current choice (the preview is still off while building)
     $cbStyle.SelectedIndex = -1
-    $cbStyle.SelectedIndex = $(if ([string]$cfg.UiStyle -eq "Fresh") { 1 } else { 0 })
+    $cbStyle.SelectedIndex = 0   # v16.6: only Fresh is left
     $start = if ($Page -and $pageIds -contains $Page) { $Page } elseif ($pageIds -contains [string]$cfg.SettingsPage) { [string]$cfg.SettingsPage } else { "Design" }
     Show-SettingsPage $start
     Update-SettingsMarkers
@@ -997,7 +993,7 @@ function Show-SettingsDialog {
     $cfg.AccentColor           = [string]$cbAccent.SelectedItem
     $cfg.TopMost               = [bool]$chkTop.Checked
     $cfg.CompactTape           = [bool]$chkTape.Checked
-    $cfg.UiStyle               = if ([string]$cbStyle.SelectedItem -like "Fresh*") { "Fresh" } else { "Refined" }
+    $cfg.UiStyle               = "Fresh"
     $cfg.RowDensity            = switch ([string]$cbRows.SelectedItem) { "Kompakt" { "Compact" } "Bequem" { "Comfortable" } default { "Normal" } }
     $cfg.TapeSpeed             = switch ([string]$cbTapeSp.SelectedItem) { "Langsam" { "Slow" } "Schnell" { "Fast" } default { "Normal" } }
     $cfg.ZebraRows             = [bool]$chkZebra.Checked
@@ -1035,7 +1031,8 @@ function Show-SettingsDialog {
     $cfg.FollowHighContrast    = [bool]$chkHc.Checked
     $cfg.DayChangePill         = [bool]$chkPill.Checked
     $cfg.PerMonitorDpi         = [bool]$chkPerMon.Checked
-    $cfg.TrayFollowsDepot      = [bool]$chkTrayDepot.Checked
+    $cfg.TrayClickGlance       = [bool]$chkGlance.Checked
+    $cfg.LiveTitle             = [bool]$chkTitle.Checked
     $cfg.SnapToEdges           = [bool]$chkSnap.Checked
     $cfg.RiskFreePct           = [double]$nRf.Value
     $newCur = [string]$cbCur.SelectedItem

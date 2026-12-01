@@ -1839,6 +1839,7 @@ function Get-PortfolioLedger {
             CfAmounts = (New-Object System.Collections.Generic.List[double])
             CfKinds = (New-Object System.Collections.Generic.List[string]); Approx = $false; Clamped = $false
             CostNative = 0.0; Mixed = $false     # v12.6: cost in the booking currency (currency effect)
+            Discount = 0.0; DiscountAll = 0.0    # v15.2: employee discount (market price - price paid) of the open / all shares
         }
         $spl = @(Get-SplitEvents -Splits $Splits -Ticker $sym)
         $k = 0
@@ -1864,6 +1865,11 @@ function Get-PortfolioLedger {
                     if ($cur -eq $L.Currency) { $L.CostNative += ($q * $px) + $fee } else { $L.Mixed = $true }
                     $L.CfDates.Add($date); $L.CfAmounts.Add(-$cv.Value); $L.CfKinds.Add("B")
                     if ($cv.Approx) { $L.Approx = $true }
+                    $mp = if ($tx.PSObject.Properties["MarketPrice"]) { [double]$tx.MarketPrice } else { 0.0 }
+                    if ($mp -gt $px) {
+                        $dv = (Convert-AmountOnDate -Amount ($q * ($mp - $px)) -From $cur -To $base -Date $date -History $History -FallbackFromEur $FallbackFromEur).Value
+                        $L.Discount += $dv; $L.DiscountAll += $dv
+                    }
                 }
                 "Verkauf" {
                     if ($q -le 0 -or $px -le 0) { continue }
@@ -1871,13 +1877,14 @@ function Get-PortfolioLedger {
                     if ($q -le 0) { continue }
                     $costPart = ($L.Cost / $L.Shares) * $q
                     $L.CostNative -= ($L.CostNative / $L.Shares) * $q
+                    $L.Discount -= ($L.Discount / $L.Shares) * $q
                     $pr = Convert-AmountOnDate -Amount ($q * $px) -From $cur -To $base -Date $date -History $History -FallbackFromEur $FallbackFromEur
                     $fe = Convert-AmountOnDate -Amount $fee -From $cur -To $base -Date $date -History $History -FallbackFromEur $FallbackFromEur
                     $L.Realized += ($pr.Value - $costPart - $fe.Value)
                     $L.Fees += $fe.Value
                     $L.Cost -= $costPart
                     $L.Shares -= $q
-                    if ($L.Shares -le 0.000001) { $L.Shares = 0.0; $L.Cost = 0.0; $L.CostNative = 0.0; $L.Mixed = $false }
+                    if ($L.Shares -le 0.000001) { $L.Shares = 0.0; $L.Cost = 0.0; $L.CostNative = 0.0; $L.Mixed = $false; $L.Discount = 0.0 }
                     $L.CfDates.Add($date); $L.CfAmounts.Add($pr.Value - $fe.Value); $L.CfKinds.Add("S")
                     if ($pr.Approx -or $fe.Approx) { $L.Approx = $true }
                 }
@@ -3146,6 +3153,7 @@ function Get-TerminalFunctions {
         "FXE"    = @{ Scope = "G";  Desc = "Währungseffekt: welcher Teil des Ergebnisses kommt vom Kurs, welcher vom Wechselkurs" }
         "STICHTAG" = @{ Scope = "G";  Desc = "Depot an einem früheren Tag: Bestand, Wert und Gewinn" }
         "ZEITRAUM" = @{ Scope = "G";  Desc = "Ergebnis zwischen zwei Tagen: Kursentwicklung, Käufe, Verkäufe, Dividenden" }
+        "BLICK"  = @{ Scope = "G";  Desc = "Kurzblick an der Taskleiste: Depot heute, stärkste Bewegungen, Alarme, Termine" }
         "KOPIE"  = @{ Scope = "G";  Desc = "Zweitkopie: tägliche Sicherung zusätzlich in einen Ordner deiner Wahl" }
         "AUDIT"  = @{ Scope = "G";  Desc = "Buchungsprüfung: Fehler und Lücken in den Buchungen finden" }
         "TRADES" = @{ Scope = "G";  Desc = "Alle Verkäufe ausgewertet: Trefferquote, Haltedauer, Kurs seit dem Verkauf" }
@@ -4213,7 +4221,12 @@ function Get-MonthlyReturns {
         if ($key -ne $cur) { & $flush $cur $factor $days; $cur = $key; $factor = 1.0; $days = 0 }
         $dI = if ($null -ne $Invested -and $Invested.Count -gt $i) { [double]$Invested[$i] - [double]$Invested[$i - 1] } else { 0.0 }
         $dD = if ($null -ne $Dividends -and $Dividends.Count -gt $i) { [double]$Dividends[$i] - [double]$Dividends[$i - 1] } else { 0.0 }
-        $factor *= ([double]$Value[$i] + $dD - $dI) / $v0
+        # v15.1: a missing flow value (NaN) must not turn the whole month into NaN
+        if ([double]::IsNaN($dI) -or [double]::IsInfinity($dI)) { $dI = 0.0 }
+        if ([double]::IsNaN($dD) -or [double]::IsInfinity($dD)) { $dD = 0.0 }
+        $step = ([double]$Value[$i] + $dD - $dI) / $v0
+        if ([double]::IsNaN($step) -or [double]::IsInfinity($step) -or $step -le 0) { continue }
+        $factor *= $step
         $days++
     }
     & $flush $cur $factor $days
@@ -5033,8 +5046,9 @@ function Get-AlignedIndex {
 # Windows accent colour
 # ------------------------------------------------------------------------------
 function Get-UiSpec {
-    param([string]$Style = "Refined", [string]$Density = "Normal")
-    $fresh = ($Style -eq "Fresh")
+    param([string]$Style = "Fresh", [string]$Density = "Normal")
+    # v16.6: only Fresh is left; "Refined" (old saved value) is still understood here for the tests of old data
+    $fresh = ($Style -ne "Refined")
     $row = switch ($Density) { "Compact" { 21 } "Comfortable" { 30 } default { 25 } }
     if ($fresh) { $row += 2 }
     return [PSCustomObject]@{
@@ -5051,7 +5065,7 @@ function Get-UiSpec {
     }
 }
 
-function Get-UiStyles { return @("Refined", "Fresh") }
+function Get-UiStyles { return @("Fresh") }   # v16.6: the second style "Refined" was removed
 
 # ------------------------------------------------------------------------------
 # V7.0: design tokens - scales, accent states, contrast
@@ -5849,7 +5863,7 @@ function Get-PortableSettingKeys {
         "UiStyle", "RowDensity", "TapeSpeed", "ZebraRows", "UseIcons", "ShowStatusBar", "PortSimOpen", "WatchDetail", "ShowToasts", "PerMonitorDpi", "DayChangePill", "Animations", "FollowHighContrast",
         "ShowTrayNotifications", "NotifyMarketOpen", "NotifyEarnings", "QuietFrom", "QuietTo",
         "Layout", "Opacity", "TerminalShowWatch", "TerminalShowPortfolio", "TerminalChartPct", "CompactShow",
-        "UpDownScheme", "UpColor", "DownColor", "ShowArrows", "PriceFlash", "TrayFollowsDepot", "SnapToEdges",
+        "UpDownScheme", "UpColor", "DownColor", "ShowArrows", "PriceFlash", "TrayFollowsDepot", "TrayClickGlance", "LiveTitle", "GlanceSections", "GlanceRows", "AlertListStyle", "AnaHidden", "DashBlocks", "DashSpans", "DashPeriod", "DashViews", "DashCompare", "PosView", "PosChartRange", "PosChartAvg", "PosChartMarks", "PosChartLevels", "SnapToEdges",
         "GlobalHotkey", "MonoFont", "FontScale", "AlignNumbersRight", "RoundCorners",
         "NewsRefreshMinutes", "NewsMoveThreshold", "NewsKeywords", "NewsKeywordWatch", "NewsMuted",
         "TooltipMode", "TooltipDelayMs", "HoverCards",
@@ -8456,4 +8470,547 @@ function Get-CombinedTrend {
     }
     if ($used -eq 0) { return @() }
     return $sum
+}
+
+# ---- 13.4: taskbar glance, live window title, selectable blocks ----
+function Get-SectionList {
+    # The user's chosen blocks, in his order. Unknown and double names are
+    # dropped. Nothing saved (or nothing valid) = the default list.
+    param($Saved, [string[]]$Choices, [string[]]$Default = @())
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($s in @($Saved)) {
+        $hit = @($Choices | Where-Object { $_ -eq [string]$s })
+        if ($hit.Count -gt 0 -and -not $out.Contains($hit[0])) { $out.Add($hit[0]) }
+    }
+    if ($out.Count -eq 0) { return @($(if (@($Default).Count) { $Default } else { $Choices })) }
+    return @($out.ToArray())
+}
+
+function Switch-SectionItem {
+    # Turn one block on (appended at the end) or off. The last block stays.
+    param($List, [string]$Name, [string[]]$Choices)
+    $cur = @(Get-SectionList -Saved $List -Choices $Choices)
+    if ($cur -contains $Name) {
+        if ($cur.Count -le 1) { return $cur }
+        return @($cur | Where-Object { $_ -ne $Name })
+    }
+    if ($Choices -notcontains $Name) { return $cur }
+    return @($cur) + @($Name)
+}
+
+function Move-SectionItem {
+    # Move one block up (-1) or down (+1) in the user's order
+    param([string[]]$List, [string]$Name, [int]$By)
+    $l = New-Object System.Collections.Generic.List[string]
+    foreach ($x in @($List)) { $l.Add($x) }
+    $i = $l.IndexOf($Name)
+    if ($i -lt 0) { return @($l.ToArray()) }
+    $j = [math]::Max(0, [math]::Min($l.Count - 1, $i + $By))
+    $l.RemoveAt($i); $l.Insert($j, $Name)
+    return @($l.ToArray())
+}
+
+function Get-FlyoutPosition {
+    # A panel next to the taskbar: Windows can have it on any of the four
+    # sides; the working area tells which one. Bounds/Work: @{X;Y;W;H}
+    param($Bounds, $Work, [int]$W, [int]$H, [int]$Margin = 8)
+    $x = $Work.X + $Work.W - $W - $Margin
+    $y = $Work.Y + $Work.H - $H - $Margin
+    if ($Work.Y -gt $Bounds.Y) { $y = $Work.Y + $Margin }        # taskbar on top
+    elseif ($Work.X -gt $Bounds.X) { $x = $Work.X + $Margin }    # taskbar left
+    return [PSCustomObject]@{ X = [int][math]::Max($Work.X, $x); Y = [int][math]::Max($Work.Y, $y) }
+}
+
+function Get-LiveTitle {
+    # Window title (also the text on the taskbar button). Percentages only,
+    # so it is safe in privacy mode. NaN = unknown, left out.
+    param([string]$Ticker, [string]$PriceText, [double]$TickerPct = [double]::NaN, [double]$DepotPct = [double]::NaN, [string]$AppTitle, [string]$DepotWord = "Depot")
+    $inv = [System.Globalization.CultureInfo]::CurrentCulture
+    $parts = @()
+    if (-not [double]::IsNaN($DepotPct)) { $parts += [string]::Format($inv, "{0} {1:+0.00;-0.00;0.00}%", $DepotWord, $DepotPct) }
+    if ($Ticker -and $PriceText) {
+        $t = "$Ticker $PriceText"
+        if (-not [double]::IsNaN($TickerPct)) { $t += [string]::Format($inv, " {0:+0.00;-0.00;0.00}%", $TickerPct) }
+        $parts += $t
+    }
+    if ($parts.Count -eq 0) { return $AppTitle }
+    $lead = if (-not [double]::IsNaN($DepotPct)) { $DepotPct } else { $TickerPct }
+    $arrow = switch (Get-DirectionKey -Pct $lead) { "up" { [string][char]0x25B2 + " " } "down" { [string][char]0x25BC + " " } default { "" } }
+    return ($arrow + ($parts -join ([string][char]0x20 + [char]0x00B7 + " ")) + " - " + $AppTitle)
+}
+
+function Get-GlanceMovers {
+    # Today's biggest moves, up or down, over positions and watchlist
+    param($Positions, $Watch, [int]$Count = 5)
+    $all = @()
+    foreach ($p in @($Positions)) { if ($null -ne $p -and $p.Live -and -not [double]::IsNaN([double]$p.DayPct)) { $all += [PSCustomObject]@{ Sym = $p.Sym; Pct = [double]$p.DayPct; Held = $true; Money = [double]$p.Day } } }
+    foreach ($w in @($Watch)) { if ($null -ne $w) { $all += [PSCustomObject]@{ Sym = $w.Sym; Pct = [double]$w.DayPct; Held = $false; Money = [double]::NaN } } }
+    return @($all | Sort-Object @{ Expression = { [math]::Abs($_.Pct) }; Descending = $true }, @{ Expression = { $_.Sym } } | Select-Object -First $Count)
+}
+
+# ---- 13.6: dashboard (periods, block layout, concentration, drawdown, income) ----
+function Get-DashRanges {
+    # -> the periods of the dashboard; "From" counts from the end of that day
+    param([DateTime]$Today = (Get-Date))
+    $t = $Today.Date
+    $monday = $t.AddDays(-((([int]$t.DayOfWeek) + 6) % 7))
+    $f = { param([DateTime]$d) $d.ToString("yyyy-MM-dd") }
+    return @(
+        [PSCustomObject]@{ Id = "Week"; Label = "Diese Woche"; From = (& $f $monday.AddDays(-1)); To = (& $f $t) }
+        [PSCustomObject]@{ Id = "Month"; Label = "Dieser Monat"; From = (& $f (New-Object DateTime($t.Year, $t.Month, 1)).AddDays(-1)); To = (& $f $t) }
+        [PSCustomObject]@{ Id = "YTD"; Label = "Seit Jahresbeginn"; From = (& $f (New-Object DateTime(($t.Year - 1), 12, 31))); To = (& $f $t) }
+        [PSCustomObject]@{ Id = "Year"; Label = "12 Monate"; From = (& $f $t.AddYears(-1)); To = (& $f $t) }
+    )
+}
+
+function Get-BlockSpan {
+    # width of a block in twelfths; Saved: "Id:span"
+    param($Saved, [string]$Id, [int]$Default)
+    foreach ($s in @($Saved)) {
+        $p = ([string]$s) -split ':'
+        if ($p.Count -eq 2 -and $p[0] -eq $Id) {
+            $n = 0
+            if ([int]::TryParse($p[1], [ref]$n) -and $n -ge 3 -and $n -le 12) { return $n }
+        }
+    }
+    return $Default
+}
+
+function Set-BlockSpan {
+    param($Saved, [string]$Id, [int]$Span)
+    $keep = @(@($Saved) | Where-Object { $_ -and (([string]$_) -split ':')[0] -ne $Id })
+    if ($Span -gt 0) { $keep += "{0}:{1}" -f $Id, $Span }
+    return @($keep)
+}
+
+function Get-DashLayout {
+    # Blocks in order, each @{ Id; Span (3..12 of 12); MinH; Grow }, packed into
+    # rows. The last block of a row takes the width that is left. Rows share
+    # spare height by Grow; if the window is too low, TotalH is larger than Height.
+    param($Blocks, [int]$Width, [int]$Height, [int]$Margin = 14, [int]$Gap = 12)
+    $rows = New-Object System.Collections.Generic.List[object]
+    $cur = New-Object System.Collections.Generic.List[object]
+    $used = 0
+    foreach ($b in @($Blocks)) {
+        $sp = [math]::Max(1, [math]::Min(12, [int]$b.Span))
+        if ($used + $sp -gt 12 -and $cur.Count -gt 0) { $rows.Add($cur.ToArray()); $cur.Clear(); $used = 0 }
+        $cur.Add($b); $used += $sp
+    }
+    if ($cur.Count -gt 0) { $rows.Add($cur.ToArray()) }
+    $minH = @(); $grow = @()
+    foreach ($r in $rows) {
+        $h = 0; $g = 0.0
+        foreach ($b in @($r)) { $h = [math]::Max($h, [int]$b.MinH); $g = [math]::Max($g, [double]$b.Grow) }
+        $minH += $h; $grow += $g
+    }
+    $need = 2 * $Margin + $Gap * [math]::Max(0, $rows.Count - 1)
+    foreach ($h in $minH) { $need += $h }
+    $spare = [math]::Max(0, $Height - $need)
+    $sumG = 0.0; foreach ($g in $grow) { $sumG += $g }
+    $rects = @{}
+    $y = $Margin
+    $inner = $Width - 2 * $Margin
+    for ($i = 0; $i -lt $rows.Count; $i++) {
+        $r = @($rows[$i])
+        $h = [int]$minH[$i] + $(if ($sumG -gt 0) { [int][math]::Floor($spare * $grow[$i] / $sumG) } else { 0 })
+        $unit = ($inner - $Gap * ($r.Count - 1))
+        $total = 0; foreach ($b in $r) { $total += [math]::Max(1, [math]::Min(12, [int]$b.Span)) }
+        $x = $Margin
+        for ($k = 0; $k -lt $r.Count; $k++) {
+            $w = if ($k -eq $r.Count - 1) { $Margin + $inner - $x } else { [int][math]::Floor($unit * [math]::Max(1, [math]::Min(12, [int]$r[$k].Span)) / $total) }
+            $rects[[string]$r[$k].Id] = [PSCustomObject]@{ X = $x; Y = $y; W = $w; H = $h }
+            $x += $w + $Gap
+        }
+        $y += $h + $Gap
+    }
+    $totalH = if ($rows.Count -gt 0) { $y - $Gap + $Margin } else { 2 * $Margin }
+    return [PSCustomObject]@{ Rects = $rects; TotalH = [int]$totalH; Rows = $rows.Count }
+}
+
+function Get-ConcentrationStats {
+    # how much hangs on a few positions. Effective = number of equally large
+    # positions with the same concentration (1 / sum of squared weights)
+    param([double[]]$Values)
+    $v = @(@($Values) | Where-Object { $_ -gt 0 } | Sort-Object -Descending)
+    if ($v.Count -eq 0) { return $null }
+    $sum = 0.0; foreach ($x in $v) { $sum += $x }
+    $sq = 0.0; foreach ($x in $v) { $sq += ($x / $sum) * ($x / $sum) }
+    $top3 = 0.0; foreach ($x in @($v | Select-Object -First 3)) { $top3 += $x }
+    return [PSCustomObject]@{ Count = $v.Count; Top1 = $v[0] / $sum * 100.0; Top3 = $top3 / $sum * 100.0; Effective = 1.0 / $sq }
+}
+
+function Get-DrawdownStats {
+    # distance from the high, from a flow-free index (buying and selling is no gain or loss)
+    param([string[]]$Dates, [double[]]$Value, [double[]]$Invested, [double[]]$Dividends = $null)
+    if ($null -eq $Dates -or $null -eq $Value -or $Value.Count -lt 2) { return $null }
+    $idx = 1.0; $peak = 1.0; $peakDate = [string]$Dates[0]
+    $max = 0.0; $maxDate = ""; $days = 0
+    for ($i = 1; $i -lt $Value.Count; $i++) {
+        $v0 = [double]$Value[$i - 1]
+        if ($v0 -le 0 -or [double]::IsNaN($v0) -or [double]::IsNaN([double]$Value[$i])) { continue }
+        $dI = if ($null -ne $Invested) { [double]$Invested[$i] - [double]$Invested[$i - 1] } else { 0.0 }
+        $dD = if ($null -ne $Dividends) { [double]$Dividends[$i] - [double]$Dividends[$i - 1] } else { 0.0 }
+        $idx *= ([double]$Value[$i] + $dD - $dI) / $v0
+        $days++
+        if ($idx -ge $peak) { $peak = $idx; $peakDate = [string]$Dates[$i] }
+        $dd = ($idx / $peak - 1.0) * 100.0
+        if ($dd -lt $max) { $max = $dd; $maxDate = [string]$Dates[$i] }
+    }
+    if ($days -eq 0) { return $null }
+    return [PSCustomObject]@{ Current = ($idx / $peak - 1.0) * 100.0; PeakDate = $peakDate; Max = $max; MaxDate = $maxDate; Days = $days }
+}
+
+function Get-DividendSums {
+    # booked dividends (base currency, from the ledger) for the dashboard
+    param([hashtable]$Ledger, [DateTime]$Today = (Get-Date))
+    $t = $Today.Date
+    $todayIso = $t.ToString("yyyy-MM-dd")
+    $year = $t.ToString("yyyy"); $last = [string]($t.Year - 1)
+    $sameDayLast = $t.AddYears(-1).ToString("yyyy-MM-dd")
+    $from12 = $sameDayLast
+    $res = @{ ThisYear = 0.0; LastYearToDate = 0.0; LastYear = 0.0; Last12 = 0.0; Months = (New-Object double[] 12) }
+    $first = (New-Object DateTime($t.Year, $t.Month, 1)).AddMonths(-11)
+    if ($null -ne $Ledger) {
+        foreach ($L in @($Ledger.Values)) {
+            for ($i = 0; $i -lt $L.CfDates.Count; $i++) {
+                if ([string]$L.CfKinds[$i] -ne "D") { continue }
+                $d = [string]$L.CfDates[$i]; $a = [double]$L.CfAmounts[$i]
+                if ([string]::CompareOrdinal($d, $todayIso) -gt 0) { continue }
+                if ($d.StartsWith($year)) { $res.ThisYear += $a }
+                if ($d.StartsWith($last)) {
+                    $res.LastYear += $a
+                    if ([string]::CompareOrdinal($d, $sameDayLast) -le 0) { $res.LastYearToDate += $a }
+                }
+                if ([string]::CompareOrdinal($d, $from12) -gt 0) { $res.Last12 += $a }
+                $m = ([int]$d.Substring(0, 4) - $first.Year) * 12 + [int]$d.Substring(5, 2) - $first.Month
+                if ($m -ge 0 -and $m -lt 12) { $res.Months[$m] += $a }
+            }
+        }
+    }
+    return [PSCustomObject]$res
+}
+
+# ---- 13.8: price chart of one position ----
+function Get-PositionChartData {
+    # Bookings of ONE symbol, brought to the price series: in today's share units
+    # (Yahoo closes are split adjusted) and in the currency of the series.
+    # -> @{ Markers = @(@{ Date; Kind B|S|D; Price; Shares; Booking }); Steps = @(@{ Date; Avg; Shares }) }
+    # Avg = moving average cost per share including buy fees; NaN while nothing is held.
+    param([array]$Bookings, [string]$Ticker, [string]$Currency, [hashtable]$Splits = @{}, [hashtable]$History = @{}, [hashtable]$FallbackFromEur = @{})
+    $markers = New-Object System.Collections.Generic.List[object]
+    $steps = New-Object System.Collections.Generic.List[object]
+    $shares = 0.0; $cost = 0.0
+    $order = @{ "Kauf" = 0; "Dividende" = 1; "Verkauf" = 2 }
+    foreach ($t in @($Bookings | Where-Object { $order.ContainsKey([string]$_.Type) } | Sort-Object @{ Expression = { [string]$_.Date } }, @{ Expression = { $order[[string]$_.Type] } })) {
+        $d = [string]$t.Date
+        $type = [string]$t.Type
+        if ($type -eq "Dividende") {
+            $markers.Add([PSCustomObject]@{ Date = $d; Kind = "D"; Price = [double]::NaN; Shares = 0.0; Booking = $t })
+            continue
+        }
+        $f = Get-SplitFactorAfter -Splits $Splits -Ticker $Ticker -Date $d
+        if ($f -le 0) { $f = 1.0 }
+        $n = [double]$t.Shares * $f
+        if ($n -le 0) { continue }
+        $px = (Convert-AmountOnDate -Amount ([double]$t.Price) -From ([string]$t.Currency) -To $Currency -Date $d -History $History -FallbackFromEur $FallbackFromEur).Value / $f
+        if ($type -eq "Kauf") {
+            $fee = (Convert-AmountOnDate -Amount ([double]$t.Fee) -From ([string]$t.Currency) -To $Currency -Date $d -History $History -FallbackFromEur $FallbackFromEur).Value
+            $shares += $n; $cost += $n * $px + $fee
+        } else {
+            $sold = [math]::Min($n, $shares)
+            if ($shares -gt 0) { $cost -= $cost * ($sold / $shares) }
+            $shares -= $sold
+            if ($shares -le 0.000001) { $shares = 0.0; $cost = 0.0 }
+        }
+        $markers.Add([PSCustomObject]@{ Date = $d; Kind = $(if ($type -eq "Kauf") { "B" } else { "S" }); Price = $px; Shares = $n; Booking = $t })
+        $steps.Add([PSCustomObject]@{ Date = $d; Avg = $(if ($shares -gt 0) { $cost / $shares } else { [double]::NaN }); Shares = $shares })
+    }
+    return [PSCustomObject]@{ Markers = $markers.ToArray(); Steps = $steps.ToArray() }
+}
+
+function Get-RangeStartIndex {
+    # first index of a daily series inside the range; Months 0 = everything
+    param([string[]]$Dates, [int]$Months)
+    if ($null -eq $Dates -or $Dates.Count -eq 0) { return 0 }
+    if ($Months -le 0) { return 0 }
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $cut = [DateTime]::ParseExact($Dates[$Dates.Count - 1], "yyyy-MM-dd", $inv).AddMonths(-$Months).ToString("yyyy-MM-dd")
+    for ($i = 0; $i -lt $Dates.Count; $i++) { if ([string]::CompareOrdinal($Dates[$i], $cut) -ge 0) { return [math]::Max(0, [math]::Min($i, $Dates.Count - 2)) } }
+    return 0
+}
+
+function Get-DateIndex {
+    # last index on or before Date; -1 = before the series starts
+    param([string[]]$Dates, [string]$Date)
+    $lo = 0; $hi = $Dates.Count - 1; $res = -1
+    while ($lo -le $hi) {
+        $mid = [int][math]::Floor(($lo + $hi) / 2)
+        if ([string]::CompareOrdinal($Dates[$mid], $Date) -le 0) { $res = $mid; $lo = $mid + 1 } else { $hi = $mid - 1 }
+    }
+    return $res
+}
+
+# ---- 14.4 / 14.6: comparison per period, records, saved dashboard views ----
+function Get-TwrBetween {
+    # time-weighted return in percent from the end of From to the end of To; NaN = no data
+    param([string[]]$Dates, [double[]]$Value, [double[]]$Invested, [double[]]$Dividends = $null, [string]$From, [string]$To)
+    $f = 1.0; $days = 0
+    if ($null -eq $Dates -or $null -eq $Value) { return [double]::NaN }
+    for ($i = 1; $i -lt $Value.Count; $i++) {
+        $d = [string]$Dates[$i]
+        if ([string]::CompareOrdinal($d, $From) -le 0 -or [string]::CompareOrdinal($d, $To) -gt 0) { continue }
+        $v0 = [double]$Value[$i - 1]
+        if ($v0 -le 0 -or [double]::IsNaN($v0) -or [double]::IsNaN([double]$Value[$i])) { continue }
+        $dI = if ($null -ne $Invested) { [double]$Invested[$i] - [double]$Invested[$i - 1] } else { 0.0 }
+        $dD = if ($null -ne $Dividends) { [double]$Dividends[$i] - [double]$Dividends[$i - 1] } else { 0.0 }
+        $f *= ([double]$Value[$i] + $dD - $dI) / $v0
+        $days++
+    }
+    if ($days -eq 0) { return [double]::NaN }
+    return ($f - 1.0) * 100.0
+}
+
+function Get-ReturnRecords {
+    # best and worst day / month, share of days up, and the running streak
+    param([string[]]$Dates, [double[]]$Value, [double[]]$Invested, [double[]]$Dividends = $null)
+    if ($null -eq $Dates -or $null -eq $Value -or $Value.Count -lt 2) { return $null }
+    $best = $null; $worst = $null; $up = 0; $n = 0; $streak = 0
+    for ($i = 1; $i -lt $Value.Count; $i++) {
+        $v0 = [double]$Value[$i - 1]
+        if ($v0 -le 0 -or [double]::IsNaN($v0) -or [double]::IsNaN([double]$Value[$i])) { continue }
+        $dI = if ($null -ne $Invested) { [double]$Invested[$i] - [double]$Invested[$i - 1] } else { 0.0 }
+        $dD = if ($null -ne $Dividends) { [double]$Dividends[$i] - [double]$Dividends[$i - 1] } else { 0.0 }
+        $pct = ((([double]$Value[$i] + $dD - $dI) / $v0) - 1.0) * 100.0
+        # weekends and holidays without any change are no trading days
+        if ([math]::Abs($pct) -lt 0.00001) { continue }
+        $n++
+        if ($pct -gt 0) { $up++; $streak = if ($streak -gt 0) { $streak + 1 } else { 1 } }
+        else { $streak = if ($streak -lt 0) { $streak - 1 } else { -1 } }
+        if ($null -eq $best -or $pct -gt $best.Pct) { $best = [PSCustomObject]@{ Date = [string]$Dates[$i]; Pct = $pct } }
+        if ($null -eq $worst -or $pct -lt $worst.Pct) { $worst = [PSCustomObject]@{ Date = [string]$Dates[$i]; Pct = $pct } }
+    }
+    if ($n -eq 0) { return $null }
+    $months = @(Get-MonthlyReturns -Dates $Dates -Value $Value -Invested $Invested -Dividends $Dividends | Sort-Object Pct)
+    return [PSCustomObject]@{ Days = $n; UpShare = $up / $n * 100.0; Streak = $streak; BestDay = $best; WorstDay = $worst
+        BestMonth = $(if ($months.Count) { $months[$months.Count - 1] } else { $null }); WorstMonth = $(if ($months.Count) { $months[0] } else { $null }) }
+}
+
+function Get-DashPresets {
+    return @(
+        [PSCustomObject]@{ Name = "Kompakt"; Blocks = @("Value", "Periods", "Positions", "Alerts", "Dates"); Spans = @("Positions:12", "Alerts:6", "Dates:6") }
+        [PSCustomObject]@{ Name = "Anleger"; Blocks = @("Value", "Periods", "Months", "Movers", "Allocation", "Risk", "Income", "Records"); Spans = @("Allocation:4") }
+        [PSCustomObject]@{ Name = "Alles"; Blocks = @(); Spans = @() }
+    )
+}
+
+function Set-SavedView {
+    # add or replace a named dashboard view; empty name = no change
+    param($Views, [string]$Name, [string[]]$Blocks, [string[]]$Spans)
+    $n = ([string]$Name).Trim()
+    if (-not $n) { return @($Views) }
+    $keep = @(@($Views) | Where-Object { $null -ne $_ -and [string]$_.Name -and [string]$_.Name -ne $n })
+    $keep += [PSCustomObject]@{ Name = $n; Blocks = @($Blocks); Spans = @($Spans) }
+    return @($keep)
+}
+
+# ---- 15.0: what is new since the version that ran before ----
+function Get-WhatsNewItems {
+    # Since = version seen last ("" = older than 15.0). Open = window the entry can jump to, or "".
+    param([string]$Since = "", [string]$Current = "15.0")
+    $all = @(
+        @("13.4", "Blick in der Taskleiste", "Linksklick auf das Tray-Symbol: Depotwert, größte Bewegungen, Alarme und Termine. Rechtsklick darin passt ihn an.", "Glance"),
+        @("13.6", "Neues Dashboard (F6)", "Ersetzt die alte Übersicht. Blöcke wählen, sortieren und in der Breite ändern über 'Anpassen'.", "Dashboard"),
+        @("13.8", "Kurschart je Position", "Deine Käufe, Verkäufe, Dividenden und der Einstandskurs im Verlauf.", ""),
+        @("14.0", "Analyse mit Seitenleiste", "Die Seiten sind nach Themen gruppiert. Rechtsklick auf die Leiste blendet Seiten aus.", "Analysis"),
+        @("14.2", "Alarme als Karten", "Mit Abstand zum Auslöser. Per Rechtsklick geht es zurück zur Zeilenliste.", ""),
+        @("14.6", "Vergleich, Rekorde, Ansichten", "Index-Vergleich je Zeitraum, beste und schwächste Tage, eigene Dashboard-Ansichten speichern.", "Dashboard"),
+        @("14.8", "Ziele und Alarme im Chart", "Eigener Zielkurs und Kursalarme als Linien im Positionschart.", ""),
+        @("15.1", "Doppelte Buchungen fallen auf", "Nachfrage beim Buchen, Hinweis im Dashboard, wenn Portfolio und Buchungen nicht zusammenpassen.", "Dashboard"),
+        @("15.2", "Mitarbeiteraktien", "Kauf mit Rabatt: bezahlter Preis und Marktkurs. Historie > Rechtsklick auf einen Kauf. Rabatt getrennt oder im Gewinn (Analyse > Rendite).", "Analysis"),
+        @("15.4", "Zahlen, denen man trauen kann", "Zeiträume zeitgewichtet, Buchgewinn / realisiert / Dividenden getrennt. Cash nur noch aus Ein- und Auszahlungen.", "Dashboard"),
+        @("15.6", "Dashboard 2", "Zeitraum im großen Chart, Aufteilung nach Währung / Sektor / Land / Broker, Kalender der Tagesrenditen, Dividenden der nächsten 12 Monate.", "Dashboard"),
+        @("16.0", "Zeichnen im Chart", "Knopf 'Zeichnen' unter dem Chart: Linie, Trendlinie, Fibonacci, Zone, Notiz. Unterstützung und Widerstand stören die Kerzen nicht mehr.", ""),
+        @("16.2", "News: nur Depot", "Standard ist jetzt 'Depot'. Neue Quellen: finanzen.ch, cash.ch, Handelsblatt, Der Standard, ABB-Pressemitteilungen.", ""),
+        @("16.4", "Tray und Kurzblick", "Tagesergebnis als farbige Pille im Tray-Symbol. Kurzblick: Breite, Inhalt, Deckkraft, Öffnen beim Darüberfahren, Block 'Börsen und Währungen'.", "Glance"),
+        @("16.6", "Aufgeräumt", "Der zweite Stil 'Refined' ist entfernt, alles läuft im Stil Fresh.", "")
+    )
+    $cur = $null; $old = $null
+    if (-not [version]::TryParse($Current, [ref]$cur)) { return @() }
+    if (-not [version]::TryParse($Since, [ref]$old)) { $old = [version]"0.0" }
+    return @(foreach ($e in $all) {
+        $v = [version]$e[0]
+        if ($v -gt $old -and $v -le $cur) { [PSCustomObject]@{ Version = $e[0]; Title = $e[1]; Text = $e[2]; Open = $e[3] } }
+    })
+}
+
+# ------------------------------------------------------------------------------
+# v15.1+: pure helpers for the versions after the 15.0 test
+# ------------------------------------------------------------------------------
+function Get-BookedShareCount {
+    # share count of one ticker from its bookings (splits applied); NaN without a booking
+    param([array]$Transactions, [string]$Ticker, [hashtable]$Splits = @{})
+    $L = (Get-PortfolioLedger -Transactions $Transactions -Splits $Splits)[$Ticker.ToUpper()]
+    if ($null -eq $L) { return [double]::NaN }
+    return [double]$L.Shares
+}
+
+function Test-ShortHistory {
+    # v15.1: yearly values (p.a., volatility, Sharpe, VaR) from fewer days than this are hidden
+    param([string]$From, [string]$To, [int]$MinDays = 90)
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $a = [DateTime]::MinValue; $b = [DateTime]::MinValue
+    if (-not [DateTime]::TryParseExact($From, "yyyy-MM-dd", $inv, [System.Globalization.DateTimeStyles]::None, [ref]$a)) { return $true }
+    if (-not [DateTime]::TryParseExact($To, "yyyy-MM-dd", $inv, [System.Globalization.DateTimeStyles]::None, [ref]$b)) { return $true }
+    return (($b - $a).TotalDays -lt $MinDays)
+}
+
+function Find-SimilarBooking {
+    # v15.1: an existing booking of the same ticker and type with (almost) the same shares and price
+    # within +-31 days -> the first match or $null (protects against entering a buy twice)
+    param([array]$Transactions, [string]$Type, [string]$Ticker, [double]$Shares, [double]$Price, [string]$Date, [int]$Days = 31)
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $d0 = [DateTime]::MinValue
+    if (-not [DateTime]::TryParseExact($Date, "yyyy-MM-dd", $inv, [System.Globalization.DateTimeStyles]::None, [ref]$d0)) { return $null }
+    foreach ($tx in @($Transactions)) {
+        if ($null -eq $tx -or ([string]$tx.Ticker).ToUpper() -ne $Ticker.ToUpper() -or [string]$tx.Type -ne $Type) { continue }
+        if ([math]::Abs([double]$tx.Shares - $Shares) -gt (0.0001 * [math]::Max(1.0, $Shares))) { continue }
+        if ($Price -gt 0 -and [double]$tx.Price -gt 0 -and [math]::Abs([double]$tx.Price / $Price - 1.0) -gt 0.03) { continue }
+        $d1 = [DateTime]::MinValue
+        if (-not [DateTime]::TryParseExact([string]$tx.Date, "yyyy-MM-dd", $inv, [System.Globalization.DateTimeStyles]::None, [ref]$d1)) { continue }
+        if ([math]::Abs(($d1 - $d0).TotalDays) -le $Days) { return $tx }
+    }
+    return $null
+}
+
+function Get-CloseAtOrBefore {
+    # v15.2: close on Date or the last one before it, at most MaxDays back; NaN otherwise
+    param([string[]]$Dates, [double[]]$Closes, [string]$Date, [int]$MaxDays = 7)
+    if ($null -eq $Dates -or $null -eq $Closes -or $Dates.Count -eq 0) { return [double]::NaN }
+    $i = Get-DateIndex -Dates $Dates -Date $Date
+    if ($i -lt 0 -or $i -ge $Closes.Count) { return [double]::NaN }
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $a = [DateTime]::MinValue; $b = [DateTime]::MinValue
+    if (-not [DateTime]::TryParseExact([string]$Dates[$i], "yyyy-MM-dd", $inv, [System.Globalization.DateTimeStyles]::None, [ref]$a)) { return [double]::NaN }
+    if (-not [DateTime]::TryParseExact($Date, "yyyy-MM-dd", $inv, [System.Globalization.DateTimeStyles]::None, [ref]$b)) { return [double]::NaN }
+    if (($b - $a).TotalDays -gt $MaxDays) { return [double]::NaN }
+    $v = [double]$Closes[$i]
+    if ($v -le 0) { return [double]::NaN }
+    return $v
+}
+
+function Split-DiscountResult {
+    # v15.2: the same total, shown with the employee discount apart (Separate) or inside (default)
+    # In: values on the price-paid basis. Out: Cost, Unreal, Real, Disc (column value)
+    param([double]$Cost, [double]$Unreal, [double]$Real, [double]$DiscOpen, [double]$DiscAll, [bool]$Separate)
+    if (-not $Separate -or $DiscAll -le 0) { return [PSCustomObject]@{ Cost = $Cost; Unreal = $Unreal; Real = $Real; Disc = $DiscAll } }
+    return [PSCustomObject]@{ Cost = $Cost + $DiscOpen; Unreal = $Unreal - $DiscOpen; Real = $Real - ($DiscAll - $DiscOpen); Disc = $DiscAll }
+}
+
+function Get-ResultSplit {
+    # v15.4: parts of the total result from the booking ledger (base currency):
+    # realized, dividends, employee discount (open / all)
+    param([hashtable]$Ledger)
+    $o = [PSCustomObject]@{ Realized = 0.0; Dividends = 0.0; DiscOpen = 0.0; DiscAll = 0.0 }
+    if ($null -eq $Ledger) { return $o }
+    foreach ($L in $Ledger.Values) {
+        $o.Realized += [double]$L.Realized; $o.Dividends += [double]$L.Dividends
+        if ($L.PSObject.Properties["Discount"]) { $o.DiscOpen += [double]$L.Discount; $o.DiscAll += [double]$L.DiscountAll }
+    }
+    return $o
+}
+
+function Get-HeroRangeStart {
+    # v15.6: first date of a dashboard hero range ("1M", "3M", "YTD", "1Y", "MAX"); "" = whole series
+    param([string]$Range, [DateTime]$Today = (Get-Date))
+    $t = $Today.Date
+    switch ($Range.ToUpper()) {
+        "1M"  { return $t.AddMonths(-1).ToString("yyyy-MM-dd") }
+        "3M"  { return $t.AddMonths(-3).ToString("yyyy-MM-dd") }
+        "YTD" { return (New-Object DateTime(($t.Year - 1), 12, 31)).ToString("yyyy-MM-dd") }
+        "1Y"  { return $t.AddYears(-1).ToString("yyyy-MM-dd") }
+        default { return "" }
+    }
+}
+
+function Merge-DailySnapshots {
+    # v15.4: stored daily depot values win over the rebuilt ones; days without a stored value keep the rebuilt value
+    # (marked in Rebuilt). Snapshots: date -> value. -> @{ Dates; Value; Rebuilt (bool[]) }
+    param([string[]]$Dates, [double[]]$Value, [hashtable]$Snapshots = @{})
+    $n = if ($null -eq $Dates) { 0 } else { [math]::Min($Dates.Count, $Value.Count) }
+    $v = New-Object double[] $n; $rb = New-Object bool[] $n
+    for ($i = 0; $i -lt $n; $i++) {
+        $d = [string]$Dates[$i]
+        if ($null -ne $Snapshots -and $Snapshots.ContainsKey($d) -and [double]$Snapshots[$d] -gt 0) { $v[$i] = [double]$Snapshots[$d]; $rb[$i] = $false }
+        else { $v[$i] = [double]$Value[$i]; $rb[$i] = $true }
+    }
+    return [PSCustomObject]@{ Dates = @($Dates | Select-Object -First $n); Value = $v; Rebuilt = $rb }
+}
+
+function Set-DailySnapshot {
+    # v15.4: one value per day (the last one of the day wins); keeps at most MaxDays entries
+    param([hashtable]$Snapshots, [string]$Date, [double]$Value, [int]$MaxDays = 3700)
+    if ($null -eq $Snapshots) { $Snapshots = @{} }
+    if ($Value -gt 0 -and $Date) { $Snapshots[$Date] = [math]::Round($Value, 2) }
+    if ($Snapshots.Count -gt $MaxDays) {
+        foreach ($k in @($Snapshots.Keys | Sort-Object | Select-Object -First ($Snapshots.Count - $MaxDays))) { $Snapshots.Remove($k) }
+    }
+    return $Snapshots
+}
+
+function Get-DailyReturnMap {
+    # v15.6: date -> daily return in percent, deposits / withdrawals taken out (calendar heatmap)
+    param([string[]]$Dates, [double[]]$Value, [double[]]$Invested, [double[]]$Dividends = $null)
+    $out = @{}
+    if ($null -eq $Dates -or $null -eq $Value) { return $out }
+    for ($i = 1; $i -lt [math]::Min($Dates.Count, $Value.Count); $i++) {
+        $v0 = [double]$Value[$i - 1]; $v1 = [double]$Value[$i]
+        if ($v0 -le 0 -or [double]::IsNaN($v0) -or [double]::IsNaN($v1)) { continue }
+        $dI = if ($null -ne $Invested -and $Invested.Count -gt $i) { [double]$Invested[$i] - [double]$Invested[$i - 1] } else { 0.0 }
+        $dD = if ($null -ne $Dividends -and $Dividends.Count -gt $i) { [double]$Dividends[$i] - [double]$Dividends[$i - 1] } else { 0.0 }
+        if ([double]::IsNaN($dI)) { $dI = 0.0 }; if ([double]::IsNaN($dD)) { $dD = 0.0 }
+        $r = (($v1 + $dD - $dI) / $v0 - 1.0) * 100.0
+        if (-not [double]::IsNaN($r) -and -not [double]::IsInfinity($r)) { $out[[string]$Dates[$i]] = $r }
+    }
+    return $out
+}
+
+function Get-DividendMonths {
+    # v15.6: expected dividends of the next 12 months grouped by month -> 12 entries @{ Key "yyyy-MM"; Amount }
+    param([array]$Items, [DateTime]$Today = (Get-Date))
+    $first = New-Object DateTime($Today.Year, $Today.Month, 1)
+    $map = [ordered]@{}
+    for ($m = 0; $m -lt 12; $m++) { $map[$first.AddMonths($m).ToString("yyyy-MM")] = 0.0 }
+    foreach ($it in @($Items)) {
+        if ($null -eq $it -or -not $it.Date) { continue }
+        $k = ([string]$it.Date).Substring(0, 7)
+        if ($map.Contains($k)) { $map[$k] = [double]$map[$k] + [double]$it.Value }
+    }
+    return @(foreach ($k in $map.Keys) { [PSCustomObject]@{ Key = $k; Amount = [double]$map[$k] } })
+}
+
+function Select-GlanceDates {
+    # v16.4: upcoming dates, those of held positions first (each group keeps its date order)
+    param($Dates, [string[]]$Held = @(), [bool]$DepotFirst = $true)
+    $all = @($Dates | Where-Object { $null -ne $_ })
+    if (-not $DepotFirst) { return $all }
+    $h = @($Held | ForEach-Object { ([string]$_).ToUpper() })
+    return @(@($all | Where-Object { $h -contains ([string]$_.Ticker).ToUpper() }) + @($all | Where-Object { $h -notcontains ([string]$_.Ticker).ToUpper() }))
+}
+
+function Get-SuggestedNewsSources {
+    # v16.2: Swiss / German-language business news and company press releases (checked 2026-11-30).
+    # cash.ch has no public feed address: its articles come through a Google News search per company.
+    return @(
+        [PSCustomObject]@{ Name = "finanzen.ch"; Url = "https://www.finanzen.ch/rss/news"; Group = "CH / DE"; Minutes = 30 }
+        [PSCustomObject]@{ Name = "cash.ch (über Google News)"; Url = "https://news.google.com/rss/search?q=site:cash.ch+{name}&hl=de&gl=CH&ceid=CH:de"; Group = "CH / DE"; Minutes = 60 }
+        [PSCustomObject]@{ Name = "Handelsblatt Finanzen"; Url = "https://www.handelsblatt.com/contentexport/feed/finanzen"; Group = "CH / DE"; Minutes = 30 }
+        [PSCustomObject]@{ Name = "Der Standard Wirtschaft"; Url = "https://www.derstandard.at/rss/wirtschaft"; Group = "CH / DE"; Minutes = 30 }
+        [PSCustomObject]@{ Name = "ABB Pressemitteilungen"; Url = "https://api.news.e.abb.com/api/public/rss/35f6d47b43604f939c675e469cf68571"; Group = "Unternehmen"; Ticker = "ABBN.SW"; Minutes = 120 }
+    )
+}
+
+function Add-SuggestedNewsSources {
+    # adds the suggestions that are not there yet (by address), switched on
+    param($Sources)
+    return @(ConvertTo-NewsSourceList (@($Sources) + @(Get-SuggestedNewsSources)))
 }

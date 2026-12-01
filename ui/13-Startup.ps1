@@ -210,6 +210,90 @@ $lstAlerts.Add_MouseUp({
     $alertMenu.Show($sender, $e.Location)
 })
 
+# ---- 14.2: alert list as cards (or the old one-line list) ----
+$script:AlertCardInfo = @{}
+
+function Set-AlertListStyle {
+    param([string]$Style)
+    if ($Style -ne "Lines") { $Style = "Cards" }
+    $script:Config.AlertListStyle = $Style
+    # the two item heights need a new handle, so switch the mode off and on
+    $lstAlerts.DrawMode = [System.Windows.Forms.DrawMode]::Normal
+    if ($Style -eq "Cards") {
+        $lstAlerts.ItemHeight = S 46
+        $lstAlerts.DrawMode = [System.Windows.Forms.DrawMode]::OwnerDrawFixed
+        $lstAlerts.ItemHeight = S 46
+        $lstAlerts.HorizontalScrollbar = $false
+    } else {
+        $lstAlerts.ItemHeight = $fontMono.Height + 2
+        $lstAlerts.HorizontalScrollbar = $true
+    }
+    $lstAlerts.Invalidate()
+}
+
+function Update-AlertCardInfo {
+    $map = @{}
+    if ([string]$script:Config.AlertListStyle -ne "Lines") {
+        foreach ($r in @(Get-AlertOverviewRows)) { $map[[string]$r.Id] = $r }
+    }
+    $script:AlertCardInfo = $map
+}
+
+function Write-AlertCard {
+    param($Sender, $E)
+    $p = $script:Pal
+    $g = $E.Graphics
+    $i = $E.Index
+    $back = New-Object System.Drawing.SolidBrush($p.Input)
+    $g.FillRectangle($back, $E.Bounds); $back.Dispose()
+    if ($i -lt 0) { return }
+    $b = $E.Bounds
+    if ($i -ge $script:Alerts.Count) {
+        # empty state: the help lines stay plain text
+        [System.Windows.Forms.TextRenderer]::DrawText($g, (Tr-Status ([string]$Sender.Items[$i])), $fontUi, (New-Object System.Drawing.Point(($b.X + (S 8)), ($b.Y + (S 6)))), $p.Muted)
+        return
+    }
+    $a = $script:Alerts[$i]
+    $row = $script:AlertCardInfo[[string]$a.Id]
+    $status = if ($null -ne $row) { [string]$row.Status } else { Get-AlertStatusName -Alert $a }
+    $selected = (($E.State -band [System.Windows.Forms.DrawItemState]::Selected) -ne 0)
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $card = New-Object System.Drawing.RectangleF([float]($b.X + (S 3)), [float]($b.Y + (S 2)), [float]($b.Width - (S 7)), [float]($b.Height - (S 4)))
+    $fill = New-Object System.Drawing.SolidBrush($(if ($selected) { $p.AccentSubtle } else { $p.Card }))
+    Fill-RoundedRect $g $fill $card ([float](S 6)) $null 0; $fill.Dispose()
+    $col = switch ($status) { "Hit" { $p.Warn } "Active" { $p.Accent } default { $p.Muted } }
+    $bar = New-Object System.Drawing.SolidBrush($col)
+    $g.FillRectangle($bar, ($b.X + (S 7)), ($b.Y + (S 9)), (S 3), ($b.Height - (S 18))); $bar.Dispose()
+    $x = $b.X + (S 16); $w = $b.Width - (S 26)
+    $right = switch ($status) {
+        "Hit"     { Tr "ausgelöst" }
+        "Paused"  { Tr "Pause" }
+        "Expired" { Tr "abgelaufen" }
+        default   { if ($null -ne $row) { [string]$row.Gap } else { "" } }
+    }
+    Write-OvText $g ([string]$a.Ticker) $fontUiBold $(if ($status -in @("Paused", "Expired")) { $p.Muted } else { $p.Text }) $x ($b.Y + (S 5)) ($w - (S 90)) (S 18)
+    Write-OvText $g $right $fontUiBold $col ($x + $w - (S 90)) ($b.Y + (S 5)) (S 90) (S 18) "Right"
+    $what = if ($null -ne $row) { [string]$row.What } else { Format-AlertBody -Alert $a }
+    if ($null -ne $row -and $row.Now -and $row.Now -ne [string][char]0x2013) { $what += "  " + [char]0x00B7 + "  " + (Tr "jetzt") + " " + $row.Now }
+    if ($a.Note) { $what += "  " + [char]0x00B7 + "  " + $a.Note }
+    Write-OvText $g $what $fontUi $p.Muted $x ($b.Y + (S 23)) $w (S 17)
+    # how close: full line = about to fire, empty = 20 % or more to go
+    if ($status -eq "Active" -and $null -ne $row -and $row.Score -lt [double]::MaxValue) {
+        $near = [math]::Max(0.0, 1.0 - [math]::Min(20.0, [double]$row.Score) / 20.0)
+        $track = New-Object System.Drawing.SolidBrush($p.Input); $g.FillRectangle($track, $x, ($b.Bottom - (S 6)), $w, (S 2)); $track.Dispose()
+        $nb = New-Object System.Drawing.SolidBrush($col); $g.FillRectangle($nb, $x, ($b.Bottom - (S 6)), [int]($w * $near), (S 2)); $nb.Dispose()
+    }
+}
+
+$lstAlerts.IntegralHeight = $false
+$lstAlerts.Add_DrawItem({ param($sender, $e) try { Write-AlertCard -Sender $sender -E $e } catch { Write-WidgetLog "Alert card: $($_.Exception.Message)" "WARN" } })
+$lstAlerts.Add_Resize({ param($sender, $e) $sender.Invalidate() })
+$miAlStyle = New-Object System.Windows.Forms.ToolStripMenuItem((Tr "Als Karten anzeigen"))
+$miAlStyle.Add_Click({ Set-AlertListStyle $(if ([string]$script:Config.AlertListStyle -eq "Lines") { "Cards" } else { "Lines" }); Save-Config; Refresh-WatchlistAndAlerts })
+[void]$alertMenu.Items.Add($miAlStyle)
+$alertMenu.Add_Opening({ $miAlStyle.Checked = ([string]$script:Config.AlertListStyle -ne "Lines") })
+Set-AlertListStyle ([string]$script:Config.AlertListStyle)
+
 # Header Ticker Dropdown & Live Search Events
 $btnTickerDrop.Add_Click({
     $lstCurrencyDropdown.Visible = $false
@@ -614,6 +698,10 @@ $uiTimer.Add_Tick({
         if ($form.Visible) { Update-MarketStatusUi; Update-StatusLine }
         Check-MarketOpenNotifications
         if ($script:PushPending.Count -gt 0) { Pump-PushTasks }
+        if ($script:StartupDone -and $form.Visible -and -not $script:WhatsNewChecked -and -not $script:SmokeMode) {
+            $script:WhatsNewChecked = $true
+            Invoke-WhatsNewOnce
+        }
         if ($script:StartupDone -and -not [bool]$script:Config.FirstRunDone -and $form.Visible -and -not $script:TourShown -and -not $script:SmokeMode) {
             $script:TourShown = $true
             Show-WelcomeTour
@@ -627,7 +715,9 @@ $uiTimer.Add_Tick({
             Request-DailySignals  # v5.7
         }
         # v4.9: news feed (also in the background, for the unread count)
-        if ($script:StartupDone -and $nowTick -ge $script:NextNewsLoad) {
+        # 17.2: the first view of the news list switches news on (after the start work is done)
+        if ($script:StartWorkDone -and -not $script:NewsActive -and $form.Visible -and $viewNews.Visible) { Enable-News }
+        if ($script:StartupDone -and $script:NewsActive -and $nowTick -ge $script:NextNewsLoad) {
             $allClosed = Test-AllPrioClosed
             $script:NextNewsLoad = $nowTick.AddMinutes(1)
             $script:NewsAllClosed = $allClosed
@@ -656,18 +746,50 @@ function Register-ArrowKeysAsInput {
 }
 Register-ArrowKeysAsInput -Root $form
 
+$script:StartWorkDone = $false
+$script:VisibleMs = 0L
+function Complete-StartWork {
+    # 17.2: the part of the start that can wait until the window is on screen
+    if ($script:IsClosing) { return }
+    try {
+        Set-StartStep "Einblenden+Pause"
+        Refresh-AllMarketData -Force
+        Set-StartStep "Kursabruf starten"
+        Evaluate-GlobalAlerts
+        Set-StartStep "Alarme"
+        Update-AllUiViews
+        if ($script:MigratedFromOld) {
+            Set-TransientStatus "Daten aus v3 übernommen (alter Ordner unverändert)" 8
+        }
+        try { Show-CurrencyMismatchNotice } catch { Write-WidgetLog "Currency check failed: $($_.Exception.Message)" "WARN" }
+    } catch {
+        Write-WidgetLog "Start work failed: $($_.Exception.Message)" "ERROR"
+    } finally {
+        $pollTimer.Start()
+        $uiTimer.Start()
+        $script:AfterStartAutostart = $true   # v17.1: Update-OldAutostart runs after the window is visible (warm-up timer)
+        $script:StartWorkDone = $true
+        Set-StartStep "Start-Abschluss"
+        if (Get-Command Write-StartTimes -ErrorAction SilentlyContinue) { Write-StartTimes -Dir $script:DataDir -Version $script:AppVersion -VisibleMs $script:VisibleMs }
+    }
+}
+
 $form.Add_Shown({
     Flush-ErrorsToLog
+    Set-StartStep "13-Startup+Anzeigen"   # v17.1: start times per step -> startup-times.log
     $script:StartupMs = [int]$script:StartWatch.ElapsedMilliseconds
-    Write-WidgetLog ("Widget v{0} window shown after {1} ms" -f $script:AppVersion, $script:StartupMs)
+    Write-WidgetLog ("Widget v{0} window built after {1} ms (still invisible)" -f $script:AppVersion, $script:StartupMs)
     $txtPortTicker.Text = $script:Config.ActiveTicker
     Apply-ThemeToAllControls
+    Set-StartStep "Design anwenden"
     $wasMax = [bool]$script:Config.WindowMaximized
     Apply-Layout ([string]$script:Config.Layout)
+    if ($null -ne $script:FadeTimer) { $script:FadeTarget = [double]$form.Opacity; $form.Opacity = 0 }   # v17.1: still invisible
     Apply-TooltipMode
     if ($wasMax -and -not [bool]$script:Config.CompactMode) {
         $form.WindowState = [System.Windows.Forms.FormWindowState]::Maximized
     }
+    Set-StartStep "Layout"
     $script:StartupDone = $true
     Add-FocusRings $form
     Update-PrivacyIndicator
@@ -688,17 +810,59 @@ $form.Add_Shown({
     }
     # Start with focus on a button, not the search box (which used to pop the dropdown open)
     if (-not $script:Config.CompactMode) { $tabButtons[$script:Config.ActiveTab].Select() } else { $btnCompact.Select() }
-    Refresh-AllMarketData -Force
-    Evaluate-GlobalAlerts
+    # 17.2: draw from the cached quotes and show the window; everything else follows
     Update-AllUiViews
-    $pollTimer.Start()
-    $uiTimer.Start()
-    try { Update-OldAutostart } catch { }
-    if ($script:MigratedFromOld) {
-        Set-TransientStatus "Daten aus v3 übernommen (alter Ordner unverändert)" 8
+    Set-StartStep "Ansichten"
+    $script:VisibleMs = [long]$script:StartWatch.ElapsedMilliseconds
+    $script:StartupMs = [int]$script:VisibleMs   # HEALTH: time until the window is visible
+    Write-WidgetLog ("Widget v{0} visible after {1} ms" -f $script:AppVersion, $script:VisibleMs)
+    Start-MainFadeIn
+    if ($script:SmokeMode) { Complete-StartWork }
+    else {
+        $script:StartWorkTimer = New-Object System.Windows.Forms.Timer
+        $script:StartWorkTimer.Interval = 300   # long enough for the fade-in
+        $script:StartWorkTimer.Add_Tick({ $script:StartWorkTimer.Stop(); Complete-StartWork })
+        $script:StartWorkTimer.Start()
     }
-    try { Show-CurrencyMismatchNotice } catch { Write-WidgetLog "Currency check failed: $($_.Exception.Message)" "WARN" }
+    # v17.1: after the window is visible, load the rarely used parts in the background, one per tick
+    $script:WarmTimer = New-Object System.Windows.Forms.Timer
+    $script:WarmTimer.Interval = $(if ($script:SmokeMode) { 200 } else { 1200 })
+    $script:WarmTimer.Add_Tick({
+        try {
+            if ($script:AfterStartAutostart) { $script:AfterStartAutostart = $false; try { Update-OldAutostart } catch { }; return }
+            if (-not (Get-Command Import-NextLazyPart -ErrorAction SilentlyContinue) -or -not (Import-NextLazyPart)) { $script:WarmTimer.Stop() }
+        } catch { $script:WarmTimer.Stop(); Write-WidgetLog "Warm-up: $($_.Exception.Message)" "WARN" }
+    })
+    $script:WarmTimer.Start()
 })
+
+# v17.1: the window is built invisible (Opacity 0 until everything in Shown is done),
+# then fades in to the user's opacity in about 150 ms; the splash closes at the same time
+$script:FadeTarget = 1.0
+function Start-MainFadeIn {
+    if (Get-Command Close-StartSplash -ErrorAction SilentlyContinue) { $closeSplash = $true } else { $closeSplash = $false }
+    if ($script:SmokeMode -or $null -eq $script:FadeTimer) {
+        if ($null -ne $script:FadeTimer -or $form.Opacity -lt 0.01) { $form.Opacity = $script:FadeTarget }
+        if ($closeSplash) { Close-StartSplash }
+        return
+    }
+    $script:FadeTimer.Start()
+}
+if (-not $script:SmokeMode) {
+    $script:FadeTarget = [math]::Max(0.3, [math]::Min(1.0, [double]$script:Config.Opacity / 100.0))
+    if ($script:FadeTarget -le 0) { $script:FadeTarget = 1.0 }
+    $form.Opacity = 0
+    $script:FadeTimer = New-Object System.Windows.Forms.Timer
+    $script:FadeTimer.Interval = 15
+    $script:FadeTimer.Add_Tick({
+        $o = [math]::Min($script:FadeTarget, $form.Opacity + 0.12)
+        if ($o -ge $script:FadeTarget - 0.001) {
+            $script:FadeTimer.Stop()
+            $form.Opacity = $script:FadeTarget
+            if (Get-Command Close-StartSplash -ErrorAction SilentlyContinue) { Close-StartSplash }
+        } else { $form.Opacity = $o }
+    })
+} else { $script:FadeTimer = $null }
 
 $form.Add_FormClosing({
     $script:IsClosing = $true
@@ -913,6 +1077,7 @@ function Invoke-SmokeTest {
     # v5.0 Stage A
     Invoke-SmokeStep "Cash account" {
         $script:Cash.Enabled = $true
+        $script:Cash.FromTrades = $true   # v15.4: off by default; the savings plan step below checks the debit
         $script:Cash.Currency = "EUR"
         $script:Cash.BaselineIds = @($script:Transactions | ForEach-Object { [string]$_.Id })
         Add-CashEntry -Kind "Start" -Amount 1000
@@ -938,6 +1103,10 @@ function Invoke-SmokeTest {
         if ($pl.LastBooked -and $ci.Balance -ge 1500) { throw "the plan's buys did not reduce the cash ($($ci.Balance))" }
         [void]$script:SavingsPlans.Remove($pl)
         Save-SavingsPlans
+        # v15.4: without the option, trades do not change the balance
+        $script:Cash.FromTrades = $false
+        $ci2 = Get-CashInfo -Currency "EUR"
+        if ([math]::Abs($ci2.Balance - 1500) -gt 0.01) { throw "cash without trades should be 1500, is $($ci2.Balance)" }
     }
     # v5.0 Stage B
     Invoke-SmokeStep "Chart types + trades" {
@@ -1273,9 +1442,9 @@ function Invoke-SmokeTest {
         $form.WindowState = [System.Windows.Forms.FormWindowState]::Normal
         $form.SetBounds($wa.X, $wa.Y, [math]::Min($wa.Width, 1600), [math]::Min($wa.Height, 1000))
         Apply-Layout "Terminal"; Set-ActiveTab -TabName "Watchlist"; & $pump
+        # v16.6: "Refined" is gone - STYLE REFINED keeps Fresh
         $script:Config.Theme = "Dark"; [void](Invoke-TerminalCommand "STYLE REFINED"); & $pump
-        if ($script:UiSpec.Fresh) { throw "STYLE REFINED did not switch" }
-        & $shot "01-refined-dark-terminal"
+        if (-not $script:UiSpec.Fresh) { throw "STYLE REFINED must stay on Fresh now" }
         [void](Invoke-TerminalCommand "STYLE FRESH"); & $pump
         if (-not $script:UiSpec.Fresh) { throw "STYLE FRESH did not switch" }
         if ($script:IconFont -and $btnSettings.Text -ne [string][char]0xE713) { throw "settings button has no icon ('$($btnSettings.Text)')" }
@@ -1297,7 +1466,7 @@ function Invoke-SmokeTest {
         [void](Invoke-TerminalCommand "STYLE REFINED")
         Apply-Layout "Compact"; & $pump
         $script:Config.TapeSpeed = "Fast"; for ($k = 0; $k -lt 10; $k++) { Start-Sleep -Milliseconds 20; & $pump }
-        & $shot "06-refined-compact-tape"
+        & $shot "06-fresh-compact-tape"
         $script:Config.TapeSpeed = "Normal"
         Apply-Layout "Terminal"; Set-ActiveTab -TabName "Watchlist"; & $pump
     } 20000
@@ -1309,11 +1478,15 @@ function Invoke-SmokeTest {
         $script:Ov.Canvas.Refresh()
         if ($script:Ov.Hits.Count -lt 3) { return "overview rows: $($script:Ov.Hits.Count)" }
         & $script:SmokeShot "22-overview" $script:Ov.Dlg
+        $script:SmokeNotes.Add("dashboard: periods $(@($script:Ov.Deep.Periods.Keys).Count), months $(@($script:Ov.Deep.Months).Count), scroll $($script:Ov.Canvas.Height)/$($script:Ov.Scroll.ClientSize.Height)")
+        $script:Ov.Scroll.AutoScrollPosition = New-Object System.Drawing.Point(0, 5000); [System.Windows.Forms.Application]::DoEvents()
+        & $script:SmokeShot "66-dashboard-lower" $script:Ov.Dlg
+        $script:Ov.Scroll.AutoScrollPosition = New-Object System.Drawing.Point(0, 0)
         $keepT = $script:Config.Theme; $script:Config.Theme = "Light"; $script:Pal = Get-ThemeColors; $script:Ov.Canvas.BackColor = $script:Pal.BodyBg; $script:Ov.Canvas.Refresh()
         & $script:SmokeShot "23-overview-light" $script:Ov.Dlg
         $script:Config.Theme = $keepT; $script:Pal = Get-ThemeColors
         return ""
-    } 2500 } 4000
+    } 9000 } 12000
     Invoke-SmokeStep "V10.2 overview clicks + privacy" {
         $keepTicker = [string]$script:Config.ActiveTicker
         $keepGoal = $script:Config.DepotGoals
@@ -1503,7 +1676,12 @@ function Invoke-SmokeTest {
                 if (@($ac.Kpi).Count -ne 10) { return "standard tiles: $(@($ac.Kpi).Count)" }
                 $pg = $ac.Pages["Perf"]; $free = $ac.Dlg.ClientSize.Width - $pg.Right
                 if ($free -ne (S 12) -or ($ac.Dlg.ClientSize.Height - $pg.Bottom) -ne (S 12)) { return "analysis page does not fill the window: right $free, bottom $($ac.Dlg.ClientSize.Height - $pg.Bottom)" }
-                if ($ac.Reload.Right -ne $ac.ExportBtn.Right -and [math]::Abs($ac.Dlg.ClientSize.Width - $ac.Reload.Right - (S 12)) -gt 2) { return "reload button not at the right edge: $($ac.Reload.Bounds)" }
+                if ($ac.Reload.Right -ge $ac.ExportBtn.Left -or $ac.Status.Right -gt $ac.BaseLabel.Left) { return "header row overlaps: $($ac.Reload.Bounds) $($ac.Status.Bounds)" }
+                $low = (@($ac.PageButtons.Values | ForEach-Object { $_.Bottom }) | Measure-Object -Maximum).Maximum
+                if ($low -gt $ac.Dlg.ClientSize.Height) { return "sidebar does not fit: $low of $($ac.Dlg.ClientSize.Height)" }
+                Set-AnalysisPageHidden -Page "Heat" -Hidden $true
+                if ($ac.PageButtons["Heat"].Visible) { return "hidden page still listed" }
+                $script:Config.AnaHidden = @(); & $ac.FitTabs
                 $ac.Dlg.Refresh()
                 & $script:SmokeShot "33-analysis-tiles" $ac.Dlg
                 $twoRows = $ac.KpiPanel.Height; $chartH = $ac.Chart.Height
@@ -1561,6 +1739,16 @@ function Invoke-SmokeTest {
                 $c.Dlg.Refresh()
                 if (@($c.Tiles).Count -ne 10) { return "tiles: $(@($c.Tiles).Count)" }
                 if ($c.Bookings.Rows.Count -lt 1 -or $c.Years.Rows.Count -lt 1 -or $c.Brokers.Rows.Count -lt 1) { return "tables: bookings $($c.Bookings.Rows.Count), years $($c.Years.Rows.Count), brokers $($c.Brokers.Rows.Count)" }
+                Set-PositionView "Chart"; $c.MouseX = [int]($c.Chart.Width * 0.55); $c.Chart.Invalidate(); $c.Dlg.Refresh()
+                & $script:SmokeShot "67-position-chart" $c.Dlg
+                Set-OwnTarget -Sym "NVDA" -Price 190 -Currency "USD"; $c.Chart.Refresh()
+                if (@(Get-PositionLevels -Sym "NVDA" -Currency "USD" | Where-Object { $_.Kind -eq "Target" }).Count -ne 1) { return "own target is no chart line" }
+                & $script:SmokeShot "69-position-levels" $c.Dlg
+                Set-OwnTarget -Sym "NVDA" -Price 0 -Currency ""
+                $c.MouseX = -1; $script:Config.PosChartRange = "Max"; Set-PositionView "Chart"; $c.Dlg.Refresh()
+                & $script:SmokeShot "68-position-chart-all" $c.Dlg
+                $script:Config.PosChartRange = "1Y"
+                Set-PositionView "Tables"; $c.Dlg.Refresh()
                 & $script:SmokeShot "44-position" $c.Dlg
                 $script:Config.PrivacyMode = $true; Update-PositionView; $c.Dlg.Refresh()
                 foreach ($t in @($c.Tiles | Where-Object { $_.Id -in @("Value", "Cost", "Unreal", "Total", "Real", "Div", "Fees") })) {
@@ -1870,6 +2058,26 @@ function Invoke-SmokeTest {
             Remove-Item -Path $box -Recurse -Force -ErrorAction SilentlyContinue
         }
     } 9000
+    Invoke-SmokeStep "V13.4 taskbar glance" {
+        Show-Glance
+        try {
+            [System.Windows.Forms.Application]::DoEvents()
+            if ($null -eq $script:Gl) { throw "glance not open" }
+            $script:Gl.Pinned = $true
+            $script:Gl.Form.Refresh()
+            if ($script:Gl.Hits.Count -lt 4) { throw "glance rows: $($script:Gl.Hits.Count)" }
+            & $script:SmokeShot "65-glance" $script:Gl.Form
+            if (-not $form.Text.EndsWith($script:AppTitle)) { throw "window title: $($form.Text)" }
+        } finally { Close-Glance }
+    } 3000
+    Invoke-SmokeStep "V15.0 what is new" {
+        & $probeRun { Show-WhatsNew } {
+            $d = [System.Windows.Forms.Application]::OpenForms | Where-Object { $_.Text -eq (Tr "Was ist neu") } | Select-Object -First 1
+            if (-not $d) { return "what's new window did not open" }
+            & $script:SmokeShot "70-whats-new" $d
+            $d.Close(); return ""
+        } 900
+    } 8000
     Invoke-SmokeStep "V12.0 full report" {
         $keepP = $script:Config.PrivacyMode
         try {
@@ -2175,36 +2383,36 @@ function Invoke-SmokeTest {
     } 900
     # v5.3: settings pages, style findable, search, markers, reset, preview, Ctrl+K, settings file
     Invoke-SmokeStep "Settings pages" {
-        $styleBefore = [string]$script:Config.UiStyle
+        $zebraBefore = [bool]$script:Config.ZebraRows
         & $probeRun { Show-SettingsDialog -Page "Display" } {
             $sc = $script:SettingsCtl
             if ($null -eq $sc) { return "window not open" }
             if ($sc.Pages.Count -ne 8) { return "pages: $($sc.Pages.Count)" }
             $wa = [System.Windows.Forms.Screen]::FromControl($sc.Dlg).WorkingArea
             if ($sc.Dlg.Height -gt $wa.Height) { return "window $($sc.Dlg.Height) px is taller than the screen ($($wa.Height) px)" }
-            foreach ($q in @("stil", "Style", "Fresh", "Refined")) {
+            # v16.6: the style choice is gone; the zebra rows stand in for "changed marker / reset"
+            foreach ($q in @("zebra", "Zebra-Zeilen")) {
                 Show-SettingsPage "Display"
                 $sc.Search.Text = $q; [System.Windows.Forms.Application]::DoEvents()
                 if ($sc.Cur -ne "Design") { return "search '$q' opened page '$($sc.Cur)'" }
                 }
             $sc.Search.Text = ""
-            $eS = @($sc.Reg | Where-Object { $_.Key -eq "UiStyle" })[0]
-            $sc.Style.SelectedIndex = 0; [System.Windows.Forms.Application]::DoEvents()
-            if ($script:UiSpec.Fresh -or $eS.Changed) { return "live preview did not switch to Refined" }
-            $sc.Style.SelectedIndex = 1; [System.Windows.Forms.Application]::DoEvents()
-            if (-not $script:UiSpec.Fresh) { return "live preview did not switch to Fresh" }
-            if (-not $eS.Changed -or -not $eS.Marker.Visible) { return "no 'changed' marker for Fresh" }
+            $eZ = @($sc.Reg | Where-Object { $_.Key -eq "ZebraRows" })[0]
+            if ($null -eq $eZ) { return "zebra setting not registered" }
+            $z0 = [bool]$sc.Zebra.Checked
+            $sc.Zebra.Checked = -not $z0; [System.Windows.Forms.Application]::DoEvents()
+            if (([bool]$sc.Zebra.Checked -ne [bool]$eZ.Default) -and (-not $eZ.Changed -or -not $eZ.Marker.Visible)) { return "no 'changed' marker for zebra rows" }
             & $script:SmokeShot "10-settings-design-page" $sc.Dlg
             Show-SettingsPage "Design"
             $sc.Reset.PerformClick(); [System.Windows.Forms.Application]::DoEvents()
-            if ($sc.Style.SelectedIndex -ne 0 -or $eS.Changed -or $script:UiSpec.Fresh) { return "reset page did not restore the style" }
+            if ($eZ.Changed) { return "reset page did not restore the zebra rows" }
             foreach ($id in @($sc.PageIds)) { Show-SettingsPage $id; [System.Windows.Forms.Application]::DoEvents() }
             $sc.Search.Text = "push"; [System.Windows.Forms.Application]::DoEvents()
             if ($sc.Cur -ne "Alerts") { return "search 'push' opened page '$($sc.Cur)'" }
             & $script:SmokeShot "11-settings-search" $sc.Dlg
             return ""
         } 2500
-        if ([string]$script:Config.UiStyle -ne $styleBefore) { throw "Cancel did not undo the preview ($($script:Config.UiStyle))" }
+        if ([bool]$script:Config.ZebraRows -ne $zebraBefore) { throw "Cancel did not undo the preview (zebra $($script:Config.ZebraRows))" }
     } 6000
     Invoke-SmokeStep "SET opens the right page" {
         & $probeRun { [void](Invoke-TerminalCommand "SET ZEBRA") } {
@@ -2218,17 +2426,12 @@ function Invoke-SmokeTest {
         $script:SettingsIndexCache = $null
         $ix = @(Get-SettingsPaletteEntries)
         if ($ix.Count -lt 40) { throw "only $($ix.Count) settings in the index" }
-        if (@($ix | Where-Object { $_.Text -eq "SET STIL" }).Count -eq 0) { throw "SET STIL missing" }
         if (@(Get-MenuPaletteEntries).Count -lt 8) { throw "menu entries missing" }
         $sug = @(Get-CommandSuggestions -Text "zebra" -Extra (Get-PaletteExtras) | ForEach-Object { $_.Text })
         if (@($sug | Where-Object { $_ -like "SET ZEBRA*" }).Count -eq 0) { throw "'zebra' finds no setting: $($sug -join ', ')" }
-        $m = Invoke-MenuEntry "Stil: Fresh"; & $pump
-        if ($m -or -not $script:UiSpec.Fresh) { throw "MENU Stil: Fresh failed ($m)" }
-        # (the English step before has translated the tray menu: "Stil" may read "Style")
-        $trayRef = @(Get-MenuPaletteEntries | Where-Object { $_.Where -eq "Tray" -and [string]$_.Search -like "* > Refined" })
-        if ($trayRef.Count -eq 0) { throw "tray menu has no style entry" }
-        $m = Invoke-MenuEntry ([string]$trayRef[0].Search); & $pump
-        if ($m -or $script:UiSpec.Fresh) { throw "MENU $($trayRef[0].Search) (tray) failed ($m)" }
+        # v16.6: the style menus are gone; a tray menu entry still runs from the palette
+        $trayRef = @(Get-MenuPaletteEntries | Where-Object { $_.Where -eq "Tray" })
+        if ($trayRef.Count -eq 0) { throw "tray menu has no entries in the palette" }
     }
     Invoke-SmokeStep "Settings file" {
         $tmp = Join-Path $env:TEMP ("tw-settings-{0}.json" -f $PID)
