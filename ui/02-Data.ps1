@@ -115,6 +115,7 @@ $script:TransientUntil    = [DateTime]::MinValue
 $script:ActiveGmtOffset   = 0
 $script:LastCacheSave     = [DateTime]::MinValue
 $script:ActiveSeriesKey   = ""
+$script:WarmupCache       = @{}   # 18.0: "TICKER|timeframe" -> earlier bars for the indicators
 $script:LastDataTime      = $null
 $script:FsForm            = $null
 $script:FsCanvas          = $null
@@ -1078,6 +1079,16 @@ function New-RefreshPlan {
     foreach ($u in $fxUrlMap.Values) { $urlList.Add($u) }
     $urlList.Add($activeChartUrl)
 
+    # 18.0: earlier bars so that SMA / RSI start at the left edge; fetched at most once an hour per ticker and timeframe
+    $warmKey = "$active|$tf"
+    $warmUrl = ""
+    $warm = $script:WarmupCache[$warmKey]
+    if ($null -eq $warm -or ($now - $warm.At).TotalMinutes -ge 60) {
+        $wp = Get-WarmupParams -Tf $tf
+        $warmUrl = Get-ChartUrl -Symbol $active -Interval $wp.Interval -Range $wp.Range -PrePost:$useExt
+        if (-not $urlList.Contains($warmUrl)) { $urlList.Add($warmUrl) }
+    }
+
     # Comparison ticker: same interval/range as the active chart
     $compare = ([string]$script:Config.CompareTicker).ToUpper()
     $compareUrl = ""
@@ -1127,6 +1138,8 @@ function New-RefreshPlan {
         FxUrlMap       = $fxUrlMap
         QuoteUrlMap    = $quoteUrlMap
         ActiveChartUrl = $activeChartUrl
+        WarmKey        = $warmKey
+        WarmUrl        = $warmUrl
         FallbackUrl    = $fallbackUrl
         Fallbacks      = $fallbacks
         Compare        = $compare
@@ -1314,6 +1327,12 @@ function Apply-RefreshResults {
     }
 
     if ($null -ne $res0 -and $null -ne $res0.indicators -and $null -ne $res0.indicators.quote -and @($res0.indicators.quote).Count -gt 0) {
+        if ($Plan.WarmUrl -and $null -ne $fetched[$Plan.WarmUrl]) {
+            try {
+                $wc = ConvertFrom-IntradayChart -Json $fetched[$Plan.WarmUrl]
+                if ($null -ne $wc) { $script:WarmupCache[$Plan.WarmKey] = @{ At = $Plan.Now; Bars = @($wc.Bars); Currency = [string]$wc.Currency } }
+            } catch { Write-WidgetLog "Chart warm-up $($Plan.WarmKey): $($_.Exception.Message)" "WARN" }
+        }
         Build-ActiveChartSeries -Res0 $res0 -Plan $Plan
         $cmpRes = if ($Plan.CompareUrl) { Get-ChartResult $fetched[$Plan.CompareUrl] } else { $null }
         Build-CompareSeries -R $cmpRes -Plan $Plan

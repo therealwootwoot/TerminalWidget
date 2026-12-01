@@ -671,7 +671,7 @@ if (-not (Get-Command Get-LayoutNames -ErrorAction SilentlyContinue)) {
 }
 
 Set-StartStep "Core" "Lade Einstellungen ..."
-$script:AppVersion    = "17.3"
+$script:AppVersion    = "18.0"
 $script:SchemaVersion = 5
 $script:AppTitle      = "Terminal Widget v$($script:AppVersion)"
 
@@ -865,7 +865,7 @@ function Backup-DataFiles {
     # Returns the backup folder, or "" when there was nothing to copy / it failed.
     param([string]$Reason = "manuell")
     try {
-        $files = @(@("config.json", "portfolio.json", "alerts.json", "transactions.json", "profiles.json", "events.json", "alert-log.json", "cash.json", "savingsplans.json", "drawings.json", "notes.json", "news.json") |
+        $files = @(@("config.json", "portfolio.json", "alerts.json", "transactions.json", "profiles.json", "events.json", "alert-log.json", "cash.json", "savingsplans.json", "drawings.json", "notes.json", "news.json", "intraday.json", "intraday-journal.json") |
             ForEach-Object { Join-Path $script:DataDir $_ } | Where-Object { Test-Path $_ })
         if ($files.Count -eq 0) { return "" }
         $safe = ($Reason -replace '[^A-Za-z0-9_.-]', '_')
@@ -1874,7 +1874,7 @@ Write-WidgetLog ("Startup: splash {0}" -f $(if ($script:SplashInfo) { $script:Sp
 # define functions and $script: values, so loading them later changes nothing else.
 # After the window is shown, the rest is loaded in the background one part per second.
 $script:LazyParts = [ordered]@{}
-foreach ($lz in @("08-Analysis", "11-System", "12g-PositionChart", "12h-WhatsNew")) { $script:LazyParts[$lz] = @{ Loaded = $false } }
+foreach ($lz in @("08-Analysis", "11-System", "12g-PositionChart", "12h-WhatsNew", "12j-Intraday", "12k-IntradayTrade")) { $script:LazyParts[$lz] = @{ Loaded = $false } }
 function Import-LazyPart {
     param([string]$Name, [string]$By = "")
     $lp = $script:LazyParts[$Name]
@@ -1902,7 +1902,7 @@ function Import-NextLazyPart {
     foreach ($k in @($script:LazyParts.Keys)) { if (-not $script:LazyParts[$k].Loaded) { Import-LazyPart $k; return $true } }
     return $false
 }
-foreach ($twPart in @("02-Data", "03-Theme", "04-ChartRender", "05-ChartViews", "05b-News", "06-MainWindow", "07-Events", "08-Analysis", "09-Dialogs", "10-Palette", "11-System", "12-Shell", "12b-Custom", "12c-Alerts", "12d-Depot", "12e-Overview", "12f-Glance", "12g-PositionChart", "12h-WhatsNew", "12i-V17", "13-Startup")) {
+foreach ($twPart in @("02-Data", "03-Theme", "04-ChartRender", "05-ChartViews", "05b-News", "06-MainWindow", "07-Events", "08-Analysis", "09-Dialogs", "10-Palette", "11-System", "12-Shell", "12b-Custom", "12c-Alerts", "12d-Depot", "12e-Overview", "12f-Glance", "12g-PositionChart", "12h-WhatsNew", "12i-V17", "12j-Intraday", "12k-IntradayTrade", "13-Startup")) {
     $twPartStart = $script:StartWatch.ElapsedMilliseconds
     if ($twPart -eq "13-Startup") { Write-WidgetLog ("Startup: parts 02-12 loaded after {0} ms" -f $twPartStart) }
     if ($script:LazyParts.Contains($twPart) -and -not $env:TW_NO_LAZY) { Register-LazyPart $twPart }

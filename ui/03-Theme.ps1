@@ -174,6 +174,17 @@ function Build-ActiveChartSeries {
     for ($k = 0; $k -lt $dispArr.Count; $k++) { $closeArr[$k] = [double]$dispArr[$k].Close }
 
     $script:ActiveSeries    = $dispArr
+    # 18.0: indicators run over earlier bars too and are then cut to the shown bars
+    $shownCount = $closeArr.Count
+    $warm = $script:WarmupCache["$($Plan.Active)|$($Plan.Tf)"]
+    if ($shownCount -gt 0 -and $null -ne $warm -and $warm.Currency -eq $script:ActiveNativeCurr) {
+        $earlier = Get-WarmupCloses -Bars $warm.Bars -BeforeTs ([long]$dispArr[0].Ts) -IncludeExtended ([bool]($Plan.UseExt -or -not $is1d))
+        # not when the chart shows other bar sizes (the 5-minute fallback before the open)
+        $gran = [string]$meta0.dataGranularity
+        if ($earlier.Count -gt 0 -and (-not $gran -or $gran -eq (Get-WarmupParams -Tf $Plan.Tf).Interval)) {
+            $closeArr = [double[]](@($earlier | ForEach-Object { $_ * $fxFactor }) + @($closeArr))
+        }
+    }
     $script:ActiveRsiSeries = Compute-Rsi -Prices $closeArr -Period ([int]$script:Config.RsiPeriod)
     if ([string]$script:Config.MaType -eq "EMA") {
         $script:ActiveSma20 = Compute-Ema -Prices $closeArr -Period ([int]$script:Config.SmaFastPeriod)
@@ -187,6 +198,14 @@ function Build-ActiveChartSeries {
     $bb                     = Compute-BollingerBands -Prices $closeArr -Period ([int]$script:Config.SmaFastPeriod) -Multiplier 2.0
     $script:ActiveBbUpper   = $bb.Upper
     $script:ActiveBbLower   = $bb.Lower
+    if ($closeArr.Count -gt $shownCount) {
+        foreach ($name in "ActiveRsiSeries", "ActiveSma20", "ActiveSma50", "ActiveBbUpper", "ActiveBbLower") {
+            Set-Variable -Scope Script -Name $name -Value (Get-ArrayTail -Values (Get-Variable -Scope Script -Name $name -ValueOnly) -Count $shownCount)
+        }
+        $macd = @{}
+        foreach ($k in @($script:ActiveMacd.Keys)) { $macd[$k] = Get-ArrayTail -Values $script:ActiveMacd[$k] -Count $shownCount }
+        $script:ActiveMacd = $macd
+    }
     $script:ActiveSeriesKey = $Plan.SeriesKey
 }
 

@@ -2816,6 +2816,164 @@ function Invoke-SmokeTest {
             & $probeRun { Show-AlertOverviewDialog } { & $script:SmokeShot "43-en-alerts" ([System.Windows.Forms.Form]::ActiveForm); "" } 2500
         } finally { $script:Config.Language = $keepL; [void](Invoke-TerminalCommand "STYLE REFINED") }
     } 25000
+    Invoke-SmokeStep "V18 intraday window" {
+        # made-up data, no requests: New York session of 2026-06-10
+        $sPath = Join-Path $script:DataDir "intraday.json"; $jPath = Join-Path $script:DataDir "intraday-journal.json"
+        $had = @{ $sPath = (Test-Path $sPath); $jPath = (Test-Path $jPath) }
+        $day0 = [DateTimeOffset]::new(2026, 6, 10, 0, 0, 0, [TimeSpan]::Zero).ToUnixTimeSeconds()
+        $make = {
+            param([string]$Sym, [double]$Base, [int[]]$Days)
+            $ts = @(); $o = @(); $h = @(); $l = @(); $c = @(); $v = @()
+            $price = $Base
+            foreach ($dd in $Days) {
+                for ($i = 0; $i -lt 60; $i++) {
+                    $sec = $day0 + (($dd - 10) * 86400) + 12 * 3600 + 1800 + $i * 300   # from 12:30 UTC (pre-market), regular from 13:30
+                    $next = $price + [math]::Sin($i / 5.0) * $Base * 0.0022 + $Base * 0.00018
+                    $ts += $sec; $o += $price; $c += $next; $h += ([math]::Max($price, $next) + $Base * 0.0012); $l += ([math]::Min($price, $next) - $Base * 0.0012); $v += (1000 + ($i % 7) * 250 + $dd * 10)
+                    $price = $next
+                }
+            }
+            $period = { param($a, $b) [PSCustomObject]@{ start = [long]$a; end = [long]$b; gmtoffset = -14400 } }
+            $meta = [PSCustomObject]@{ currency = "USD"; symbol = $Sym; shortName = $Sym; gmtoffset = -14400; exchangeName = "NMS"; fullExchangeName = "NasdaqGS"; exchangeTimezoneName = "America/New_York"; instrumentType = "EQUITY"
+                regularMarketPrice = $price; regularMarketTime = [long]$ts[$ts.Count - 1]
+                currentTradingPeriod = [PSCustomObject]@{ pre = (& $period ($day0 + 28800) ($day0 + 48600)); regular = (& $period ($day0 + 48600) ($day0 + 72000)); post = (& $period ($day0 + 72000) ($day0 + 86399)) } }
+            return [PSCustomObject]@{ chart = [PSCustomObject]@{ result = @([PSCustomObject]@{ meta = $meta; timestamp = $ts; indicators = [PSCustomObject]@{ quote = @([PSCustomObject]@{ open = $o; high = $h; low = $l; close = $c; volume = $v }) } }) } }
+        }
+        $script:IntraOffline = $true
+        $keepState = $script:IntraState; $keepJournal = $script:IntraJournal
+        $script:IntraState = $null; $script:IntraJournal = New-Object System.Collections.ArrayList
+        try {
+            $st = Get-IntraState
+            $st.Symbols = @("NVDA", "AMD"); $st.Active = "NVDA"; $st.AccountSize = 10000; $st.RiskMode = "Percent"; $st.RiskValue = 1; $st.DailyLossLimit = 20; $st.Practice = $true; $st.Sound = $false; $st.Fired = @{}
+            [void](Invoke-TerminalCommand "INTRA"); & $pump
+            if ($null -eq $script:Intra) { throw "window not open" }
+            $win = $script:Intra.Form
+            foreach ($pair in @(@("NVDA", 180.0), @("AMD", 120.0))) {
+                $slot = Get-IntraSlot $pair[0]
+                $slot.History = ConvertFrom-IntradayChart -Json (& $make $pair[0] $pair[1] @(4, 5, 8, 9, 10))
+                $full = & $make $pair[0] $pair[1] @(10)
+                $slot.Daily = [PSCustomObject]@{ Dates = [string[]]@("2026-06-01", "2026-06-05", "2026-06-08", "2026-06-09")
+                    Open = [double[]]@(($pair[1] * 0.97), ($pair[1] * 0.98), ($pair[1] * 0.985), ($pair[1] * 0.99)); High = [double[]]@(($pair[1] * 1.03), ($pair[1] * 1.035), ($pair[1] * 1.012), ($pair[1] * 1.018))
+                    Low = [double[]]@(($pair[1] * 0.95), ($pair[1] * 0.97), ($pair[1] * 0.975), ($pair[1] * 0.982)); Close = [double[]]@(($pair[1] * 0.98), ($pair[1] * 0.99), ($pair[1] * 0.995), ($pair[1] * 1.004)); Volume = [double[]]@(1, 1, 1, 1) }
+                Set-IntraChart -Symbol $pair[0] -Chart (ConvertFrom-IntradayChart -Json $full)
+            }
+            Update-IntraViews; & $pump
+            if ($script:Intra.LevelGrid.Rows.Count -lt 15) { throw "level rows: $($script:Intra.LevelGrid.Rows.Count)" }
+            $slot = Get-IntraSlot "NVDA"
+            if ([double]::IsNaN($slot.Levels.Values.PrevHigh) -or [double]::IsNaN($slot.Levels.Values.Vwap) -or [double]::IsNaN($slot.Scan.RelVol)) { throw "levels or scan values missing" }
+            # alert: from just below the previous high to just above, only once
+            $lvl = [double]$slot.Levels.Values.PrevHigh
+            $n0 = $script:Intra.AlertLines.Count
+            foreach ($round in 1, 2) {
+                $up = $slot.Chart.PSObject.Copy(); $up.Price = $lvl * 1.0005
+                $slot.PrevPrice = $lvl * 0.9995; $slot.PrevAt = Get-Date
+                $st.AlertKeys = @("PrevHigh")
+                Set-IntraChart -Symbol "NVDA" -Chart $up
+            }
+            if ($script:Intra.AlertLines.Count -ne $n0 + 1) { throw "expected one alert, got $($script:Intra.AlertLines.Count - $n0)" }
+            Set-IntraChart -Symbol "NVDA" -Chart (ConvertFrom-IntradayChart -Json (& $make "NVDA" 180.0 @(10)))
+            Set-IntraPage "Levels"; & $pump; $script:Intra.Chart.Refresh()
+            & $script:SmokeShot "70-intraday-levels" $win
+            Set-IntraPage "Scan"; & $pump
+            if ($script:Intra.ScanGrid.Rows.Count -ne 2) { throw "scanner rows: $($script:Intra.ScanGrid.Rows.Count)" }
+            & $script:SmokeShot "71-intraday-scanner" $win
+            if (@(Get-IntraSourceReport).Count -lt 5) { throw "source report too short" }
+            # calculator with typed values
+            Set-IntraPage "Calc"; & $pump
+            $calc = $script:Intra.Calc
+            $calc.Fields.Symbol.Text = "NVDA"; $calc.Fields.Currency.Text = "USD"; $calc.Fields.Fx.Text = "0,9"; $calc.Fields.Entry.Text = "180"; $calc.Fields.Stop.Text = "178"; $calc.Fields.Target.Text = "182"; $calc.Fields.Setup.Text = "ORB"
+            & $pump
+            $plan = (Get-IntraCalcPlan).Plan
+            if (-not $plan.Ok -or $plan.Qty -le 0) { throw "no position plan" }
+            if (-not $calc.Warnings.Text) { throw "no warning for a low reward/risk" }
+            foreach ($type in "Stock", "Option", "Future", "CFD") {
+                Set-IntraComboItems $calc.Fields.Instrument (Get-IntraTypeItems) $type; Invoke-IntraCalcChanged "Instrument"; & $pump
+                if (-not (Get-IntraCalcPlan).Plan.Ok) { throw "no plan for $type" }
+            }
+            & $script:SmokeShot "72-intraday-calculator" $win
+            # journal: closed entries, one of them over the daily limit
+            $entry = New-IntraEntryFromCalc
+            $entry.Date = (Get-Date).ToString("yyyy-MM-dd")
+            $i = 0
+            foreach ($ex in 183.0, 178.0, 181.5, 178.0, 178.0) {
+                $i++
+                $copy = ConvertTo-JournalEntry $entry
+                $copy.Id = "smoke$i"; $copy.Exit = $ex; $copy.ExitDate = $copy.Date; $copy.Time = ("{0:00}:15" -f (14 + $i)); $copy.Setup = $(if ($i % 2) { "ORB" } else { "VWAP" })
+                [void]$script:IntraJournal.Add((Complete-JournalEntry -Entry $copy -FeeProfile (Get-IntraProfile $copy.FeeProfileId)))
+            }
+            Save-IntraJournal
+            $script:IntraJournal = $null
+            if (@(Get-IntraJournal).Count -ne 5) { throw "journal reload: $(@(Get-IntraJournal).Count)" }
+            Set-IntraPage "Journal"; & $pump
+            if ($script:Intra.Journal.Grid.Rows.Count -ne 5 -or $script:Intra.Journal.Stats.Overall.Count -ne 5) { throw "journal view incomplete" }
+            if (-not $script:Intra.Banner.Visible) { throw "no daily loss banner" }
+            $script:Intra.Journal.Curve.Refresh()
+            & $script:SmokeShot "73-intraday-journal" $win
+            Set-IntraPage "Learn"; & $pump
+            & $script:SmokeShot "74-intraday-learn" $win
+            # dialogs: the entry dialog saves with OK, the fee dialog opens
+            $script:SmokeEntry = New-IntraEntryFromCalc
+            & $probeRun { [void](Show-IntraEntryDialog -Entry $script:SmokeEntry -IsNew $true -Hint "Smoke") } {
+                $f = [System.Windows.Forms.Form]::ActiveForm
+                if ($null -eq $f) { return "entry dialog not active" }
+                & $script:SmokeShot "75-intraday-entry" $f
+                $f.AcceptButton.PerformClick()
+                return ""
+            } 2000
+            if (@(Get-IntraJournal).Count -ne 6) { throw "entry dialog did not save" }
+            & $probeRun { Show-IntraFeeDialog } {
+                $f = [System.Windows.Forms.Form]::ActiveForm
+                if ($null -eq $f) { return "fee dialog not active" }
+                & $script:SmokeShot "76-intraday-fees" $f
+                $f.Close()
+                return ""
+            } 2000
+            Add-IntraSymbols "MSFT, AAPL"
+            if ((Get-IntraState).Symbols.Count -ne 4) { throw "symbols not added" }
+            Remove-IntraSymbol
+            Save-IntraState; $script:IntraState = $null
+            if ((Get-IntraState).Symbols.Count -ne 3) { throw "settings reload: $((Get-IntraState).Symbols -join ',')" }
+            $win.Close(); & $pump
+            if ($null -ne $script:Intra) { throw "window state not cleared" }
+            # the request path with a stand-in for the download (no timer runs in between)
+            [void](Invoke-TerminalCommand "INTRA")
+            $script:SmokeUrls = New-Object System.Collections.Generic.List[string]
+            function Start-FetchJob {
+                param([string[]]$Urls, [scriptblock]$OnComplete, $Context = $null, [hashtable]$Fallbacks = @{}, [int]$MaxConcurrency = 4)
+                $res = @{}
+                foreach ($u in $Urls) {
+                    $script:SmokeUrls.Add($u)
+                    if ($u -like "*interval=1d*") {
+                        $res[$u] = & $make "NVDA" 180.0 @(5, 8, 9)
+                    } else { $res[$u] = & $make "NVDA" 180.0 @(8, 9, 10) }
+                }
+                & $OnComplete @{ Results = $res; RateLimited = $false } $Context
+            }
+            $script:Intra.Data = @{}
+            $script:Intra.Offline = $false
+            try { Start-IntraLiveFetch; Start-IntraSlowFetch } finally { $script:Intra.Offline = $true }
+            $first = (Get-IntraState).Symbols[0]
+            if ($null -eq (Get-IntraSlot $first).Chart -or $null -eq (Get-IntraSlot $first).Daily -or $null -eq (Get-IntraSlot $first).History) { throw "request path left data empty ($($script:SmokeUrls.Count) requests)" }
+            if ($script:Intra.LiveBusy -or $script:Intra.SlowBusy) { throw "request path stays busy" }
+            $script:Intra.Form.Close(); & $pump
+            # English
+            $keepLang = [string]$script:Config.Language
+            try {
+                $script:Config.Language = "EN"
+                [void](Invoke-TerminalCommand "INTRA"); & $pump
+                Set-IntraPage "Calc"; & $pump
+                & $script:SmokeShot "77-intraday-en-calculator" $script:Intra.Form
+                Set-IntraPage "Learn"; & $pump
+                & $script:SmokeShot "78-intraday-en-learn" $script:Intra.Form
+                $script:Intra.Form.Close(); & $pump
+            } finally { $script:Config.Language = $keepLang }
+        } finally {
+            if ($null -ne $script:Intra) { try { $script:Intra.Form.Close() } catch { } }
+            $script:IntraOffline = $false
+            $script:IntraState = $keepState; $script:IntraJournal = $keepJournal
+            foreach ($path in @($had.Keys)) { if (-not $had[$path]) { Remove-Item $path -ErrorAction SilentlyContinue } }
+        }
+    } 40000
     Invoke-SmokeStep "Final refresh" { Update-AllUiViews; & $pump }
 
     $rep = [PSCustomObject]@{

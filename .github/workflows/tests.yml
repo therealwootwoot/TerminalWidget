@@ -55,9 +55,8 @@ jobs:
           Install-Module Pester -MinimumVersion 5.5 -Scope CurrentUser -Force -SkipPublisherCheck
 
       - name: Run Pester
-        env:
-          TW_RUN_UI_SMOKE: "1"
-          TW_SMOKE_SHOTS: ${{ github.workspace }}\shots
+        # The click-through UI test is off on GitHub (owner decision, 2026-12-01): without
+        # TW_RUN_UI_SMOKE=1 Pester marks it as skipped. No screenshots are produced.
         run: |
           Import-Module Pester -MinimumVersion 5.5
           $cfg = New-PesterConfiguration

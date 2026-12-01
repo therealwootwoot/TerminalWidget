@@ -30,6 +30,7 @@ function Show-WhatsNew {
         "Glance"    { Show-Glance }
         "Dashboard" { Show-OverviewDialog }
         "Analysis"  { Show-AnalysisDialog }
+        "Intraday"  { Show-IntradayWindow }
     }
 }
 

@@ -363,6 +363,7 @@ $mbPort.Add_DropDownOpening({ $script:MbCalc.Checked = [bool]$script:Config.Port
 $mbTools = Add-BarItem $script:MenuBar "Extras"
 [void](Add-BarItem $mbTools "Befehlszeile ..." { Show-CommandPalette } "Strg+K")
 Add-BarLine $mbTools
+[void](Add-BarItem $mbTools "Intraday (Lernen) ..." { Show-IntradayWindow })
 [void](Add-BarItem $mbTools "Kalender ..." { Show-CalendarDialog })
 [void](Add-BarItem $mbTools "Gewinner / Verlierer ..." { Show-MoversDialog })
 [void](Add-BarItem $mbTools "Ticker vergleichen ..." { Show-CompareDialog } "X")
