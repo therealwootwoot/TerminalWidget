@@ -991,7 +991,8 @@ function Set-IntraTip {
     if ($null -eq $Ctl) { return }
     # buttons keep their own caption as the screen-reader name (Set-Tip would take the tip's first words)
     if ($Ctl -is [System.Windows.Forms.ButtonBase] -and -not $Ctl.AccessibleName -and $Ctl.Text) { $Ctl.AccessibleName = $Ctl.Text }
-    try { Set-Tip -Ctl $Ctl -Text (Get-IntraTip $Key) } catch { Write-WidgetLog "Intraday tip ${Key}: $($_.Exception.Message)" "WARN" }
+    try { Set-Tip -Ctl $Ctl -Text (Get-IntraTip $Key) }
+    catch { Write-WidgetLog "Intraday tip ${Key}: $($_.Exception.Message)" "WARN" }
 }
 
 function Set-IntraColumnTips {
