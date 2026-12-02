@@ -216,8 +216,12 @@ function Set-IntraSetupTemplate {
     $cl = $c.Checklist
     foreach ($old in @($c.TemplateItems)) { $ix = $cl.Items.IndexOf($old); if ($ix -ge 0) { $cl.Items.RemoveAt($ix) } }
     $c.TemplateItems = @()
+    # 20.3.1: "(keine Vorlage)" also clears the setup word the last template had set (a typed word stays)
+    if ($c.TemplateName -and $c.Fields.Setup.Text -eq $c.TemplateName) { $c.Fields.Setup.Text = "" }
+    $c.TemplateName = ""
     if ($null -eq $Template) { return }
     $c.Fields.Setup.Text = (Get-IntraText $Template.De $Template.En)
+    $c.TemplateName = $c.Fields.Setup.Text
     $new = @(@($(if ([string]$script:Config.Language -eq "EN") { $Template.En2 } else { $Template.De2 })) | ForEach-Object { "[" + (Get-IntraText $Template.De $Template.En) + "] " + $_ })
     foreach ($it in $new) { [void]$cl.Items.Add($it) }
     $c.TemplateItems = $new
