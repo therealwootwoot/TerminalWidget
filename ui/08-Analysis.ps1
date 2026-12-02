@@ -632,7 +632,7 @@ function Update-AnalysisAllocation {
     }
     foreach ($k in $ac.DimButtons.Keys) {
         $bt = $ac.DimButtons[$k]
-        if ($k -eq $ac.Dim) { Style-FlatButton -Btn $bt -BgColor $script:Pal.Accent -FgColor $script:Pal.HeaderBg -BorderColor $script:Pal.Accent }
+        if ($k -eq $ac.Dim) { Style-FlatButton -Btn $bt -BgColor $script:Pal.Accent -FgColor $script:Pal.OnAccent -BorderColor $script:Pal.Accent }
         else { Style-FlatButton -Btn $bt -BgColor $script:Pal.Card -FgColor $script:Pal.Text -BorderColor $script:Pal.Border }
     }
     $ac.Bars.Invalidate()
@@ -1407,7 +1407,7 @@ function Update-AnalysisHeat {
     if ($null -eq $ac -or $null -eq $ac.Heat) { return }
     foreach ($k in $ac.HeatBtns.Keys) {
         $bt = $ac.HeatBtns[$k]
-        if ($k -eq $ac.HeatMode) { Style-FlatButton -Btn $bt -BgColor $script:Pal.Accent -FgColor $script:Pal.HeaderBg -BorderColor $script:Pal.Accent }
+        if ($k -eq $ac.HeatMode) { Style-FlatButton -Btn $bt -BgColor $script:Pal.Accent -FgColor $script:Pal.OnAccent -BorderColor $script:Pal.Accent }
         else { Style-FlatButton -Btn $bt -BgColor $script:Pal.Card -FgColor $script:Pal.Text -BorderColor $script:Pal.Border }
     }
     $ac.Heat.Invalidate()
@@ -1804,7 +1804,7 @@ function Show-AnalysisPage {
     if ($Page -eq "Income") { Update-AnalysisIncome }
     foreach ($k in $ac.PageButtons.Keys) {
         $bt = $ac.PageButtons[$k]
-        if ($k -eq $Page) { Style-FlatButton -Btn $bt -BgColor $script:Pal.Accent -FgColor $script:Pal.HeaderBg -BorderColor $script:Pal.Accent }
+        if ($k -eq $Page) { Style-FlatButton -Btn $bt -BgColor $script:Pal.Accent -FgColor $script:Pal.OnAccent -BorderColor $script:Pal.Accent }
         else { Style-FlatButton -Btn $bt -BgColor $script:Pal.Card -FgColor $script:Pal.Text -BorderColor $script:Pal.Border }
     }
 }

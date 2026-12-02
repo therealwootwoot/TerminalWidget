@@ -301,7 +301,7 @@ function Show-Glance {
     $timer.Add_Tick({ if ($null -ne $script:Gl -and -not $script:Gl.MenuOpen) { Update-GlanceBounds } })
     $script:Gl = @{
         Form = $f; Hits = (New-Object System.Collections.Generic.List[object]); Mouse = (New-Object System.Drawing.Point(-1, -1)); Over = -1
-        FontBig = (New-Object System.Drawing.Font("Segoe UI Semibold", 19)); Model = $null; G = $null; Pinned = $false; MenuOpen = $false
+        FontBig = $fontUiDisplay; Model = $null; G = $null; Pinned = $false; MenuOpen = $false
         Anchor = [System.Windows.Forms.Cursor]::Position; Timer = $timer
     }
     $f.Add_Paint({ param($sender, $e) try { Write-Glance -G $e.Graphics -W $sender.ClientSize.Width -H $sender.ClientSize.Height } catch { Write-WidgetLog "Glance: $($_.Exception.Message)" "WARN" } })
@@ -327,7 +327,7 @@ function Show-Glance {
     $f.Add_Deactivate({ if ($null -ne $script:Gl -and -not $script:Gl.Pinned -and -not $script:Gl.MenuOpen) { Close-Glance } })
     $f.Add_FormClosed({
         param($sender, $e)
-        if ($null -ne $script:Gl) { $script:Gl.Timer.Stop(); $script:Gl.Timer.Dispose(); $script:Gl.FontBig.Dispose(); $script:Gl = $null }
+        if ($null -ne $script:Gl) { $script:Gl.Timer.Stop(); $script:Gl.Timer.Dispose(); $script:Gl = $null }
         $script:GlanceClosedAt = Get-Date
     })
     Update-GlanceBounds

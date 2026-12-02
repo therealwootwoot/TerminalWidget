@@ -928,7 +928,7 @@ function Show-OverviewDialog {
     $script:Ov = @{
         Dlg = $dlg; Canvas = $cv; Hits = (New-Object System.Collections.Generic.List[object]); Mouse = (New-Object System.Drawing.Point(-1, -1))
         Cards = @{}; Scroll = $scroll; Deep = $null; Loading = $false
-        FontBig = (New-Object System.Drawing.Font("Segoe UI Semibold", 24)); FontMid = (New-Object System.Drawing.Font("Segoe UI Semibold", 14)); Pick = ""; Over = -1
+        FontBig = $fontUiHero; FontMid = $fontUiHeading; Pick = ""; Over = -1
     }
     $cv.Add_Paint({ param($sender, $e) try { Write-Overview -G $e.Graphics -W $sender.ClientSize.Width -H $sender.ClientSize.Height } catch { Write-WidgetLog "Overview: $($_.Exception.Message)" "WARN" } })
     $scroll.Add_Resize({ Update-DashSize })
@@ -973,7 +973,7 @@ function Show-OverviewDialog {
         $timer.Stop(); $timer.Dispose()
         $max = ($dlg.WindowState -eq [System.Windows.Forms.FormWindowState]::Maximized)
         if (-not $env:TW_SMOKE_TEST -and [bool]$script:Config.DashMaximized -ne $max) { $script:Config.DashMaximized = $max; Save-Config }
-        $script:Ov.FontBig.Dispose(); $script:Ov.FontMid.Dispose()
+        # 20.2: FontBig / FontMid are the shared fonts now, they stay
         $script:Ov = $null
         $dlg.Dispose()
     }

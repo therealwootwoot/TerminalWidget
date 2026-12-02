@@ -257,6 +257,45 @@ $fontGridBold   = New-Object System.Drawing.Font($script:MonoFamily, (Get-Scaled
 $fontGridUi     = New-Object System.Drawing.Font("Segoe UI", (Get-ScaledFontSize 8.5 $fsc))
 $fontGridUiBold = New-Object System.Drawing.Font("Segoe UI", (Get-ScaledFontSize 8.5 $fsc), [System.Drawing.FontStyle]::Bold)
 
+# 20.2 (stage 8): shared UI rules - sizes (Get-UiRules, before DPI) and the font steps.
+# New code takes its fonts from here instead of creating its own; docs\UI-Regeln.md lists the rules.
+$script:UiRules = Get-UiRules
+$fontUiCaption  = New-Object System.Drawing.Font("Segoe UI", [float]$script:UiRules.Font.Caption)
+$fontUiLarge    = New-Object System.Drawing.Font("Segoe UI", [float]$script:UiRules.Font.Large)
+$fontUiTitle    = New-Object System.Drawing.Font("Segoe UI Semibold", [float]$script:UiRules.Font.Title)
+$fontUiHeading  = New-Object System.Drawing.Font("Segoe UI Semibold", [float]$script:UiRules.Font.Heading)
+$fontUiDisplay  = New-Object System.Drawing.Font("Segoe UI Semibold", [float]$script:UiRules.Font.Display)
+$fontUiHero     = New-Object System.Drawing.Font("Segoe UI Semibold", [float]$script:UiRules.Font.Hero)
+$fontMonoLarge  = New-Object System.Drawing.Font($script:MonoFamily, [float]$script:UiRules.Font.Large)
+$fontMonoHeading     = New-Object System.Drawing.Font($script:MonoFamily, [float]$script:UiRules.Font.Heading)
+$fontMonoHeadingBold = New-Object System.Drawing.Font($script:MonoFamily, [float]$script:UiRules.Font.Heading, [System.Drawing.FontStyle]::Bold)
+
+function UiPx {
+    # 20.2: a size of the UI rules in screen pixels, e.g. (UiPx Margin), (UiPx ButtonH)
+    param([string]$Name)
+    return (S ([double]$script:UiRules.$Name))
+}
+
+function Set-UiButtonRole {
+    # 20.2: colours (and weight) of a button from its role: Primary, Secondary, Tab, TabActive, Segment, SegmentActive
+    param([System.Windows.Forms.Button]$Btn, [string]$Role = "Secondary")
+    $t = Get-UiButtonRoleTokens -Role $Role
+    Style-FlatButton -Btn $Btn -BgColor (Get-Token $t.Bg) -FgColor (Get-Token $t.Fg) -BorderColor (Get-Token $t.Border)
+    $Btn.Font = if ($Role -eq "Primary" -or $Role -eq "TabActive") { $fontUiBold } else { $fontUi }
+}
+
+function Set-UiBanner {
+    # 20.2: a full-width message bar. Kind: Danger (loss colour), Warn (amber), Info (accent, subtle).
+    # The text colour is picked for contrast, so white on amber does not happen any more.
+    param([System.Windows.Forms.Label]$Label, [string]$Kind = "Info")
+    $bg = switch ($Kind) { "Danger" { $colRed } "Warn" { $script:Pal.Warn } default { $script:Pal.AccentSubtle } }
+    $Label.BackColor = $bg
+    if ($Kind -eq "Info") { $Label.ForeColor = $script:Pal.Text }
+    else { $fg = Get-ReadableTextRgb -Rgb @([int]$bg.R, [int]$bg.G, [int]$bg.B); $Label.ForeColor = [System.Drawing.Color]::FromArgb($fg[0], $fg[1], $fg[2]) }
+    $Label.Font = $fontUiBold
+    $Label.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+}
+
 $script:GdiCache = @{}
 
 function Get-CustomTheme {

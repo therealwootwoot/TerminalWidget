@@ -425,7 +425,7 @@ function Show-AnalysisDialog {
             if ($null -eq $set) { continue }
             foreach ($k in $set.Keys) {
                 $bt = $set[$k]
-                if ($k -eq [string]$script:Config.AnalysisRange) { Style-FlatButton -Btn $bt -BgColor $script:Pal.Accent -FgColor $script:Pal.HeaderBg -BorderColor $script:Pal.Accent }
+                if ($k -eq [string]$script:Config.AnalysisRange) { Style-FlatButton -Btn $bt -BgColor $script:Pal.Accent -FgColor $script:Pal.OnAccent -BorderColor $script:Pal.Accent }
                 else { Style-FlatButton -Btn $bt -BgColor $script:Pal.Card -FgColor $script:Pal.Text -BorderColor $script:Pal.Border }
             }
         }
@@ -1065,7 +1065,7 @@ function Show-BuyDatesDialog {
     $dlg.Controls.Add($g)
     $ok = New-Object System.Windows.Forms.Button
     $ok.SetBounds((S 518), (S 378), (S 90), (S 28)); $ok.Anchor = $aBR
-    Style-FlatButton -Btn $ok -BgColor $p.Accent -FgColor $p.HeaderBg -BorderColor $p.Accent
+    Style-FlatButton -Btn $ok -BgColor $p.Accent -FgColor $p.OnAccent -BorderColor $p.Accent
     $ok.Text = "Übernehmen"
     $dlg.Controls.Add($ok)
     $cancel = New-Object System.Windows.Forms.Button
@@ -1178,7 +1178,7 @@ function Show-InfoGrid {
     $btn = New-Object System.Windows.Forms.Button
     $btn.SetBounds((S ($W - 106)), (S ($H - 42)), (S 94), (S 28))
     $btn.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Right
-    Style-FlatButton -Btn $btn -BgColor $p.Accent -FgColor $p.HeaderBg -BorderColor $p.Accent
+    Style-FlatButton -Btn $btn -BgColor $p.Accent -FgColor $p.OnAccent -BorderColor $p.Accent
     $btn.Text = "Schließen"
     $btn.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
     $dlg.Controls.Add($btn)

@@ -4806,3 +4806,73 @@ Describe "Trading window: events and setup templates (20.1.1)" {
     }
 }
 
+
+Describe "Shared UI rules (20.2, stage 8)" {
+    It "keeps every size of the UI rules on the 4 px grid" {
+        $r = Get-UiRules
+        foreach ($n in @("Margin", "Gap", "XsGap", "RowStep", "Section", "ButtonH", "InputH", "LabelH", "CheckH", "BannerH", "StatusH", "LabelW", "FieldW", "ButtonW", "WideW", "TabW", "SegmentW")) {
+            ([int]$r.$n % 4) | Should -Be 0 -Because $n
+        }
+    }
+    It "fits one input plus one gap into a form row" {
+        $r = Get-UiRules
+        ($r.InputH + $r.Gap) | Should -Be $r.RowStep
+        ($r.ButtonH -ge $r.InputH) | Should -BeTrue
+    }
+    It "has rising font steps" {
+        $f = (Get-UiRules).Font
+        $steps = @($f.Caption, $f.Body, $f.Large, $f.Title, $f.Heading, $f.Display, $f.Hero)
+        for ($i = 1; $i -lt $steps.Count; $i++) { ($steps[$i] -gt $steps[$i - 1]) | Should -BeTrue }
+    }
+    It "maps every button role to known colour tokens" {
+        $m = Get-TokenMap
+        foreach ($role in @("Primary", "Secondary", "Tab", "TabActive", "Segment", "SegmentActive", "Unknown")) {
+            $t = Get-UiButtonRoleTokens -Role $role
+            foreach ($k in @($t.Bg, $t.Fg, $t.Border)) { $m.Contains($k) | Should -BeTrue -Because "$role uses $k" }
+        }
+        (Get-UiButtonRoleTokens -Role Unknown).Bg | Should -Be (Get-UiButtonRoleTokens -Role Secondary).Bg
+    }
+    It "picks dark text on amber and white text on dark red" {
+        (Get-ReadableTextRgb -Rgb @(245, 158, 11)) -join "," | Should -Be "0,0,0"
+        (Get-ReadableTextRgb -Rgb @(153, 27, 27)) -join "," | Should -Be "255,255,255"
+    }
+    It "places controls of a row with the gap" {
+        $x = Get-UiRowPositions -X 12 -Widths @(100, 50, 20) -Gap 8
+        $x -join "," | Should -Be "12,120,178"
+        (Get-UiRowPositions -X 0 -Widths @()).Count | Should -Be 0
+    }
+    It "creates no ad-hoc fonts or named colours in the UI parts (only the listed exceptions)" {
+        # Fonts come from ui\03-Theme.ps1 (font steps). Exceptions: the splash (runs before the theme)
+        # and the icon font. Named colours: only the black OLED splash.
+        $ui = Join-Path $PSScriptRoot "ui"
+        $bad = @()
+        foreach ($f in Get-ChildItem $ui -Filter *.ps1) {
+            if ($f.Name -eq "03-Theme.ps1") { continue }
+            $n = 0
+            foreach ($line in [IO.File]::ReadAllLines($f.FullName)) {
+                $n++
+                if ($line -match 'New-Object System\.Drawing\.Font\(' -and $f.Name -ne "00-Start.ps1" -and $line -notmatch 'IconFont') { $bad += "$($f.Name):$n font" }
+                if ($line -match '\[System\.Drawing\.Color\]::(White|Black|Red|Green|Gray|Orange|Yellow|Blue|Silver|DarkGray|LightGray|DimGray)\b' -and $f.Name -ne "00-Start.ps1") { $bad += "$($f.Name):$n colour" }
+            }
+        }
+        $bad -join "; " | Should -Be ""
+    }
+    It "uses the theme's text colour on accent buttons (no header colour as text)" {
+        $ui = Join-Path $PSScriptRoot "ui"
+        $hits = @(Get-ChildItem $ui -Filter *.ps1 | Select-String -Pattern 'Accent -FgColor \$(p|script:Pal)\.HeaderBg')
+        $hits.Count | Should -Be 0
+    }
+    It "keeps the controls of the trading window on the 4 px grid (except 1-3 px centring)" {
+        # control layout only (SetBounds, New-V8*, New-IntraCombo, dialog sizes); chart drawing follows the font metrics
+        $bad = @()
+        foreach ($name in @("12j-Intraday.ps1", "12k-IntradayTrade.ps1")) {
+            $n = 0
+            foreach ($line in [IO.File]::ReadAllLines((Join-Path (Join-Path $PSScriptRoot "ui") $name))) {
+                $n++
+                if ($line -notmatch 'SetBounds|New-V8|New-IntraCombo|New-DialogForm|New-StandardDialog') { continue }
+                foreach ($m in [regex]::Matches($line, '\(S (\d+)\)')) { $v = [int]$m.Groups[1].Value; if ($v -gt 3 -and ($v % 4) -ne 0) { $bad += "${name}:$n S $v" } }
+            }
+        }
+        $bad -join "; " | Should -Be ""
+    }
+}

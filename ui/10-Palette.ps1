@@ -42,13 +42,13 @@ function Show-CommandPalette {
     $f.Controls.Add($inner)
     $lp = New-Object System.Windows.Forms.Label
     $lp.SetBounds((S 10), (S 10), (S 22), (S 28)); $lp.Text = ">"; $lp.ForeColor = $p.Accent
-    $lp.Font = New-Object System.Drawing.Font($script:MonoFamily, 14, [System.Drawing.FontStyle]::Bold)
+    $lp.Font = $fontMonoHeadingBold   # 20.2: shared font step
     $inner.Controls.Add($lp)
     $tb = New-Object System.Windows.Forms.TextBox
     $tb.SetBounds((S 34), (S 10), ($W - (S 46)), (S 28))
     $tb.BorderStyle = [System.Windows.Forms.BorderStyle]::None
     $tb.BackColor = $p.Card; $tb.ForeColor = $p.Text
-    $tb.Font = New-Object System.Drawing.Font($script:MonoFamily, 14)
+    $tb.Font = $fontMonoHeading
     $tb.CharacterCasing = [System.Windows.Forms.CharacterCasing]::Upper
     $inner.Controls.Add($tb)
     $sep = New-Object System.Windows.Forms.Label
@@ -694,7 +694,7 @@ function Show-CsvImportDialog {
     $dlg.Controls.Add($lSum)
     $btnImp = New-Object System.Windows.Forms.Button
     $btnImp.SetBounds((S 794), (S 598), (S 94), (S 28)); $btnImp.Anchor = $aBR
-    Style-FlatButton -Btn $btnImp -BgColor $p.Accent -FgColor $p.HeaderBg -BorderColor $p.Accent
+    Style-FlatButton -Btn $btnImp -BgColor $p.Accent -FgColor $p.OnAccent -BorderColor $p.Accent
     $btnImp.Text = "Importieren"
     $dlg.Controls.Add($btnImp)
     $btnCa = New-Object System.Windows.Forms.Button
@@ -1317,7 +1317,7 @@ function Show-SavingsPlansDialog {
     $bDel = & $mk "Entfernen" (S 150) ($aB -bor $aL)
     $bRun = & $mk "Jetzt prüfen" (S 286) ($aB -bor $aL)
     $bOk  = & $mk "Speichern" (S 614) ($aB -bor $aR)
-    Style-FlatButton -Btn $bOk -BgColor $p.Accent -FgColor $p.HeaderBg -BorderColor $p.Accent
+    Style-FlatButton -Btn $bOk -BgColor $p.Accent -FgColor $p.OnAccent -BorderColor $p.Accent
     $script:PlanCtl = @{ Dlg = $dlg; Grid = $g }
     $bAdd.Add_Click({
         $g = $script:PlanCtl.Grid
@@ -1562,7 +1562,7 @@ function Show-WelcomeTour {
     $dlg.Controls.Add($n)
     $next = New-Object System.Windows.Forms.Button
     $next.SetBounds((S 406), (S 248), (S 96), (S 30))
-    Style-FlatButton -Btn $next -BgColor $p.Accent -FgColor $p.HeaderBg -BorderColor $p.Accent
+    Style-FlatButton -Btn $next -BgColor $p.Accent -FgColor $p.OnAccent -BorderColor $p.Accent
     $dlg.Controls.Add($next)
     $skip = New-Object System.Windows.Forms.Button
     $skip.SetBounds((S 302), (S 248), (S 96), (S 30)); $skip.Text = "Überspringen"
