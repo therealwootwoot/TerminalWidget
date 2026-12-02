@@ -213,7 +213,48 @@ function Invoke-IntraTick {
     if (((Get-Date) - $c.LiveAt).TotalSeconds -ge 30) { Start-IntraLiveFetch }
     elseif ($c.LiveBusy -and ((Get-Date) - $c.LiveAt).TotalSeconds -ge 90) { $c.LiveBusy = $false }
     Start-IntraSlowFetch
+    Start-IntraSwingFetch
     Update-IntraStatus
+}
+
+function Start-IntraSwingFetch {
+    # 20.6: daily bars of the open swing trades, at most once an hour, for the daily-close check of stop and target
+    $c = $script:Intra
+    if ($null -eq $c -or $c.Offline -or $c.SwingBusy -or (Get-Date) -lt $script:BackoffUntil) { return }
+    if ($null -ne $c.SwingAt -and ((Get-Date) - $c.SwingAt).TotalMinutes -lt 60) { return }
+    $syms = @(Get-IntraJournal | Where-Object { [bool]$_.Swing -and $null -eq $_.Result -and $_.Instrument -ne "Option" } | ForEach-Object { [string]$_.Symbol } | Select-Object -Unique | Select-Object -First 20)
+    $c.SwingAt = Get-Date
+    if ($syms.Count -eq 0) { $c.SwingDaily = @{}; $c.SwingCutoff = @{}; return }
+    $urls = @{}
+    foreach ($sym in $syms) { $urls[$sym] = Get-ChartUrl -Symbol $sym -Interval "1d" -Range "1mo" }
+    $c.SwingBusy = $true
+    Start-FetchJob -Urls @($urls.Values) -MaxConcurrency 2 -Context @{ Urls = $urls } -OnComplete {
+        param($Box, $Ctx)
+        $c = $script:Intra
+        if ($null -eq $c) { return }
+        $c.SwingBusy = $false
+        if (Test-IntraBackoff $Box) { $c.SwingAt = $null; return }
+        $daily = @{}; $cut = @{}
+        $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        foreach ($sym in @($Ctx.Urls.Keys)) {
+            try {
+                $json = $Box.Results[$Ctx.Urls[$sym]]
+                $d = ConvertFrom-YahooOhlc -Json $json
+                if ($null -eq $d) { continue }
+                $r = Get-ChartResult $json
+                $daily[$sym] = $d
+                $cut[$sym] = Get-SwingCloseCutoff -Tp $(if ($null -ne $r) { Get-TradingPeriodInfo $r.meta } else { $null }) -NowSec $now
+            } catch { Write-WidgetLog "Swing check ${sym}: $($_.Exception.Message)" "WARN" }
+        }
+        $c.SwingDaily = $daily; $c.SwingCutoff = $cut
+        Update-IntraBanner
+    }
+}
+
+function Get-IntraSwingHits {
+    $c = $script:Intra
+    if ($null -eq $c -or $null -eq $c.SwingDaily) { return @() }
+    return @(Get-SwingCheck -Entries (Get-IntraJournal) -Daily $c.SwingDaily -Cutoff $c.SwingCutoff)
 }
 
 # ---- source test ----------------------------------------------------------------------
@@ -545,13 +586,26 @@ function Update-IntraBanner {
     $day = Get-JournalDayResult -Entries (Get-IntraJournal) -Date (Get-Date).ToString("yyyy-MM-dd") -Practice $s.Practice -AccountCurrency $s.AccountCurrency
     $st = Get-DailyLossState -DayResult $day -Limit $s.DailyLossLimit
     if ($st -eq "Near" -and -not $s.LossNear) { $st = "" }
-    $show = ($st -ne "")
+    # 20.6: open swing trades whose last daily close reached the stop or the target
+    $hits = @(Get-IntraSwingHits)
+    $show = ($st -ne "" -or $hits.Count -gt 0)
     if ($c.Banner.Visible -ne $show) { $c.Banner.Visible = $show; Update-IntraLayout }
-    if ($st -eq "") { return }
-    $mode = if ($s.Practice) { Get-IntraText "Übung" "practice" } else { Get-IntraText "echt" "real" }
-    Set-UiBanner -Label $c.Banner -Kind $(if ($st -eq "Near") { "Warn" } else { "Danger" })
-    if ($st -eq "Near") { $c.Banner.Text = (Get-IntraText "Tagesverlustlimit nähert sich ({0}): heute {1:N2} {2}, Limit {3:N2}. Nur ein Hinweis, nichts wird gesperrt." "Daily loss limit nearing ({0}): today {1:N2} {2}, limit {3:N2}. A warning only, nothing is blocked.") -f $mode, $day, $s.AccountCurrency, $s.DailyLossLimit }
-    else { $c.Banner.Text = (Get-IntraText "Tagesverlustlimit erreicht ({0}): heute {1:N2} {2}, Limit {3:N2}. Nur ein Hinweis, nichts wird gesperrt." "Daily loss limit reached ({0}): today {1:N2} {2}, limit {3:N2}. A warning only, nothing is blocked.") -f $mode, $day, $s.AccountCurrency, $s.DailyLossLimit }
+    if (-not $show) { return }
+    $parts = @()
+    if ($st -ne "") {
+        $mode = if ($s.Practice) { Get-IntraText "Übung" "practice" } else { Get-IntraText "echt" "real" }
+        if ($st -eq "Near") { $parts += (Get-IntraText "Tagesverlustlimit nähert sich ({0}): heute {1:N2} {2}, Limit {3:N2}. Nur ein Hinweis, nichts wird gesperrt." "Daily loss limit nearing ({0}): today {1:N2} {2}, limit {3:N2}. A warning only, nothing is blocked.") -f $mode, $day, $s.AccountCurrency, $s.DailyLossLimit }
+        else { $parts += (Get-IntraText "Tagesverlustlimit erreicht ({0}): heute {1:N2} {2}, Limit {3:N2}. Nur ein Hinweis, nichts wird gesperrt." "Daily loss limit reached ({0}): today {1:N2} {2}, limit {3:N2}. A warning only, nothing is blocked.") -f $mode, $day, $s.AccountCurrency, $s.DailyLossLimit }
+    }
+    if ($hits.Count -gt 0) {
+        $items = @($hits | Select-Object -First 3 | ForEach-Object {
+                $what = if ($_.Kind -eq "Stop") { "Stop" } else { Get-IntraText "Ziel" "target" }
+                "{0}{1} {2} {3:0.####} ({4} {5:0.####}, {6})" -f $_.Symbol, $(if ($_.Practice) { Get-IntraText " (Übung)" " (practice)" } else { "" }), (Get-IntraText "Schluss" "close"), $_.Close, $what, $_.Level, (Format-IsoDateDe $_.Date) })
+        $more = if ($hits.Count -gt 3) { (Get-IntraText " und {0} weitere" " and {0} more") -f ($hits.Count - 3) } else { "" }
+        $parts += (Get-IntraText "Swing: Schlusskurs erreicht Stop oder Ziel: {0}{1}. Bitte im Journal prüfen." "Swing: daily close reached stop or target: {0}{1}. Please check the journal.") -f ($items -join "; "), $more
+    }
+    Set-UiBanner -Label $c.Banner -Kind $(if ($st -eq "Reached") { "Danger" } else { "Warn" })
+    $c.Banner.Text = $parts -join "   |   "
 }
 
 function Get-IntraMarkTypeText {
