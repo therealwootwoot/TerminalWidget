@@ -5,7 +5,7 @@
 function New-IntraCombo {
     # Items: array of @(key, text); the selected key is read with Get-IntraComboKey
     param($Parent, [array]$Items, [string]$Selected, [int]$X, [int]$Y, [int]$W)
-    $cb = New-Object System.Windows.Forms.ComboBox
+    $cb = New-ThemedCombo   # 20.3.2: themed (the plain one stayed white in dark themes)
     $cb.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList; $cb.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
     $cb.BackColor = $script:Pal.Input; $cb.ForeColor = $script:Pal.Text
     $cb.SetBounds($X, $Y, $W, (UiPx InputH))

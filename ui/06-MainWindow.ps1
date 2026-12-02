@@ -124,6 +124,8 @@ function Apply-ThemeToAllControls {
     Style-FlatButton -Btn $btnCurrency -BgColor $p.Input -FgColor $p.Accent -BorderColor $p.Accent
     Style-FlatButton -Btn $btnCompact  -BgColor $p.Input -FgColor $p.Text   -BorderColor $p.Border
     Style-FlatButton -Btn $btnTray     -BgColor $p.Input -FgColor $p.Muted  -BorderColor $p.Border
+    # 20.3.2: kept the colours of the previous theme after a theme switch (dark button in Light)
+    Style-FlatButton -Btn $btnPortSim  -BgColor $p.Input -FgColor $p.Text   -BorderColor $p.Border
     Style-FlatButton -Btn $btnPin `
         -BgColor $(if ($script:Config.TopMost) { $p.Accent } else { $p.Input }) `
         -FgColor $(if ($script:Config.TopMost) { $p.OnAccent } else { $p.Text }) `

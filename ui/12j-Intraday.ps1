@@ -761,10 +761,11 @@ function New-IntraLevelPage {
 
     $g = New-V8Grid $Page (S 128) 0 (S 400) ($H - (S 68)) -Editable
     $g.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left"
-    Add-V8Column $g "Alert" "Alarm" 44 "check"
-    Add-V8Column $g "Name" "Marke" 156 -ReadOnly
-    Add-V8Column $g "Level" "Kurs" 80 -ReadOnly
-    Add-V8Column $g "Dist" "Abstand" 62 -ReadOnly
+    # 20.3.2: wider distance column ("+37,22 %" was cut to "+37,...")
+    Add-V8Column $g "Alert" "Alarm" 48 "check"
+    Add-V8Column $g "Name" "Marke" 140 -ReadOnly
+    Add-V8Column $g "Level" "Kurs" 72 -ReadOnly
+    Add-V8Column $g "Dist" "Abstand" 82 -ReadOnly
     $g.Add_CurrentCellDirtyStateChanged({ param($sender, $e) if ($sender.IsCurrentCellDirty) { [void]$sender.CommitEdit([System.Windows.Forms.DataGridViewDataErrorContexts]::Commit) } })
     $g.Add_CellValueChanged({
         param($sender, $e)
@@ -790,7 +791,7 @@ function New-IntraLevelPage {
     $bAl.Add_Click({ Show-IntraAlertSettings })
     [void](New-V8Label $Page (Tr "Eröffnungsspanne:") (S 128) ($H - (S 24) + (S 2)) (S 128) -Muted)
     $page0 = $Page.Controls[$Page.Controls.Count - 1]; $page0.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
-    $or = New-Object System.Windows.Forms.ComboBox
+    $or = New-ThemedCombo
     $or.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList; $or.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
     $or.BackColor = $script:Pal.Input; $or.ForeColor = $script:Pal.Text
     $or.SetBounds((S 264), ($H - (S 24)), (S 92), (S 24)); $or.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"

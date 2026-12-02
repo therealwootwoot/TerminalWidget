@@ -1300,7 +1300,7 @@ $btnRefreshNow.Text = [string][char]0x21BB
 $pnlNav.Controls.Add($btnRefreshNow)
 Set-Tip $btnRefreshNow "Marktdaten jetzt aktualisieren (F5)" "REFRESH"
 
-$cmbRefresh = New-Object System.Windows.Forms.ComboBox
+$cmbRefresh = New-ThemedCombo   # 20.3.2: themed like the depot and sort boxes (was white in dark themes)
 $cmbRefresh.Location = New-Object System.Drawing.Point((S ($script:NavX + 34)), (S 4))
 $cmbRefresh.Size = New-Object System.Drawing.Size((S 58), (S 24))
 $cmbRefresh.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
