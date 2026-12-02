@@ -576,12 +576,14 @@ function Update-IntraLevelGrid {
             foreach ($d in $defs) {
                 $i = $g.Rows.Add(); $g.Rows[$i].Tag = $d.Key
                 $g.Rows[$i].Cells["Name"].Value = Get-IntraText $d.De $d.En
+                $g.Rows[$i].Cells["Name"].ToolTipText = Get-IntraTip ("Level" + $d.Key)   # 20.4
                 if (-not $d.CanAlert) { $g.Rows[$i].Cells["Alert"].ReadOnly = $true }
             }
             foreach ($mk in $marks) {
                 $i = $g.Rows.Add(); $g.Rows[$i].Tag = "M:" + $mk.Id
                 $g.Rows[$i].Cells["Name"].Value = ("{0}: {1}" -f (Get-IntraMarkTypeText $mk.Type), $(if ($mk.Name) { $mk.Name } elseif ($mk.Text) { $mk.Text } else { "-" }))
                 if ($mk.Type -eq "Note") { $g.Rows[$i].Cells["Alert"].ReadOnly = $true }
+                $g.Rows[$i].Cells["Name"].ToolTipText = Get-IntraTip "LevelOwn"
             }
         }
         $price = if ($null -ne $slot -and $null -ne $slot.Scan) { $slot.Scan.Price } else { [double]::NaN }
@@ -746,6 +748,7 @@ function New-IntraLevelPage {
     $list.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle; $list.IntegralHeight = $false; $list.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left"
     $list.Add_SelectedIndexChanged({ if ($null -ne $script:Intra -and -not $script:Intra.Filling -and $null -ne $script:Intra.SymbolList.SelectedItem) { (Get-IntraState).Active = [string]$script:Intra.SymbolList.SelectedItem; Update-IntraViews } })
     $Page.Controls.Add($list); $c.SymbolList = $list
+    Set-IntraTip $list "SymbolList"   # 20.4
     # 20.1.1: any value of the depot or the watchlist can be added from a menu
     $cmsList = New-Object System.Windows.Forms.ContextMenuStrip
     [void]$cmsList.Items.Add((Get-IntraText "Aus Depot / Beobachtung hinzufügen ..." "Add from depot / watchlist ..."), $null, { Show-IntraPickDialog })
@@ -753,11 +756,12 @@ function New-IntraLevelPage {
     $box = New-V8Text $Page "" 0 ($H - (S 96)) (S 120)
     $box.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
     $box.Add_KeyDown({ param($sender, $e) if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Enter) { $e.SuppressKeyPress = $true; Add-IntraSymbols $sender.Text; $sender.Text = "" } })
-    $c.SymbolBox = $box
+    $c.SymbolBox = $box; Set-IntraTip $box "SymbolBox"
     $add = New-V8Button $Page (Tr "Hinzufügen") 0 ($H - (S 64)) (S 120); $add.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
     $add.Add_Click({ Add-IntraSymbols $script:Intra.SymbolBox.Text; $script:Intra.SymbolBox.Text = "" })
     $del = New-V8Button $Page (Tr "Entfernen") 0 ($H - (S 28)) (S 120); $del.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
     $del.Add_Click({ Remove-IntraSymbol })
+    Set-IntraTip $add "SymbolAdd"; Set-IntraTip $del "SymbolRemove"
 
     $g = New-V8Grid $Page (S 128) 0 (S 400) ($H - (S 68)) -Editable
     $g.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left"
@@ -783,12 +787,14 @@ function New-IntraLevelPage {
         Save-IntraState
     })
     $c.LevelGrid = $g
+    Set-IntraColumnTips $g @{ Alert = "ColAlert"; Name = "ColMark"; Level = "ColLevel"; Dist = "ColDist" }
     $bAdd = New-V8Button $Page (Tr "Marke +") (S 128) ($H - (S 60)) (S 128); $bAdd.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
     $bAdd.Add_Click({ Show-IntraMarkDialog })
     $bDel = New-V8Button $Page (Tr "Marke löschen") (S 264) ($H - (S 60)) (S 128); $bDel.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
     $bDel.Add_Click({ Remove-IntraMark })
     $bAl = New-V8Button $Page (Tr "Alarme ...") (S 400) ($H - (S 60)) (S 128); $bAl.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
     $bAl.Add_Click({ Show-IntraAlertSettings })
+    Set-IntraTip $bAdd "MarkAdd"; Set-IntraTip $bDel "MarkDel"; Set-IntraTip $bAl "AlertSettings"
     [void](New-V8Label $Page (Tr "Eröffnungsspanne:") (S 128) ($H - (S 24) + (S 2)) (S 128) -Muted)
     $page0 = $Page.Controls[$Page.Controls.Count - 1]; $page0.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
     $or = New-ThemedCombo
@@ -799,6 +805,7 @@ function New-IntraLevelPage {
     $or.SelectedIndex = [array]::IndexOf(@(5, 15, 30), [int](Get-IntraState).OpeningMinutes)
     $or.Add_SelectedIndexChanged({ param($sender, $e) $s = Get-IntraState; $s.OpeningMinutes = @(5, 15, 30)[$sender.SelectedIndex]; Save-IntraState; foreach ($sym in $s.Symbols) { Update-IntraDerived -Symbol $sym }; Update-IntraViews })
     $Page.Controls.Add($or)
+    Set-IntraTip $or "OpeningRange"; Set-IntraTip $page0 "OpeningRange"
 
     $pn = New-Object System.Windows.Forms.Panel
     $pn.SetBounds((S 536), 0, ($W - (S 536)), $H); $pn.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left, Right"
@@ -817,6 +824,7 @@ function New-IntraScanPage {
     foreach ($col in @(@("Symbol", "Symbol", 90), @("Price", "Kurs", 80), @("Change", "Tag", 70), @("Gap", "Gap", 70), @("RelVol", "Rel. Volumen", 80), @("VwapDist", "Abstand VWAP", 90), @("Age", "Kursalter", 80))) { Add-V8Column $g $col[0] $col[1] $col[2] }
     $g.Add_CellDoubleClick({ param($sender, $e) if ($e.RowIndex -ge 0) { (Get-IntraState).Active = [string]$sender.Rows[$e.RowIndex].Cells["Symbol"].Value; Update-IntraSymbolList; Set-IntraPage "Levels" } })
     $c.ScanGrid = $g
+    Set-IntraColumnTips $g @{ Symbol = "ScanSymbol"; Price = "ScanPrice"; Change = "ScanChange"; Gap = "ScanGap"; RelVol = "ScanRelVol"; VwapDist = "ScanVwapDist"; Age = "ScanAge" }
     $bottomLeft = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
     $y = $H - (S 176)
     foreach ($def in @(@("AlertsOn", "Alarme, wenn der Kurs eine angehakte Marke erreicht (nur bei offenem Fenster, je Marke einmal am Tag)", 0), @("Sound", "mit Ton", 600))) {
@@ -824,13 +832,15 @@ function New-IntraScanPage {
         $cb.SetBounds((S $def[2]), ($y + (S 2)), (S $(if ($def[2]) { 100 } else { 592 })), (UiPx CheckH)); $cb.Text = Tr $def[1]; $cb.Tag = $def[0]; $cb.Checked = [bool]$s.($def[0]); $cb.Anchor = $bottomLeft
         $cb.Add_CheckedChanged({ param($sender, $e) $st = Get-IntraState; $st.([string]$sender.Tag) = [bool]$sender.Checked; Save-IntraState })
         $Page.Controls.Add($cb)
+        Set-IntraTip $cb ("Scan" + $def[0])   # 20.4
     }
     $test = New-V8Button $Page (Tr "Quellentest speichern ...") ($W - (S 220)) $y (S 220); $test.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Right"
-    $test.Add_Click({ Save-IntraSourceReport })
+    $test.Add_Click({ Save-IntraSourceReport }); Set-IntraTip $test "ScanSourceTest"
     $lb = New-Object System.Windows.Forms.ListBox
     $lb.SetBounds(0, ($H - (S 140)), $W, (S 140)); $lb.BackColor = $script:Pal.Input; $lb.ForeColor = $script:Pal.Text; $lb.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
     $lb.IntegralHeight = $false; $lb.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left, Right"
     $Page.Controls.Add($lb); $c.AlertList = $lb
+    Set-IntraTip $lb "ScanAlertList"
 }
 
 function Show-IntradayWindow {
@@ -854,11 +864,12 @@ function Show-IntradayWindow {
     foreach ($def in @(@("Levels", "Marken"), @("Calc", "Risikorechner"), @("Scan", "Scanner"), @("Journal", "Journal"), @("Learn", "Lernen"))) {
         $b = New-V8Button $d (Tr $def[1]) $x $m (S 112) -Role Tab; $b.Tag = $def[0]   # 20.3: 112 instead of 128, so the candle switch fits
         $b.Add_Click({ param($sender, $e) Set-IntraPage ([string]$sender.Tag) })
+        Set-IntraTip $b ("Tab" + $def[0])   # 20.4
         $script:Intra.Tabs += $b
         $x += (S 112) + $gap
     }
     $rpBtn = New-V8Button $d (Get-IntraText "Replay ..." "Replay ...") ($x + (UiPx Section) - $gap) $m (S 112)
-    $rpBtn.Add_Click({ Show-IntraReplayWindow })
+    $rpBtn.Add_Click({ Show-IntraReplayWindow }); Set-IntraTip $rpBtn "Replay"
     # v20.0: period of the chart (day / week / month); 20.2: a segmented switch at the right edge
     $script:Intra.View = "Day"; $script:Intra.ViewBtns = @()
     $views = @(@("Day", "Tag"), @("Week", "Woche"), @("Month", "Monat"))
@@ -867,6 +878,7 @@ function Show-IntradayWindow {
         $vb = New-V8Button $d (Tr $vd[1]) $vx $m (UiPx SegmentW) -Role Segment; $vb.Tag = $vd[0]
         $vb.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Right"
         $vb.Add_Click({ param($sender, $e) Set-IntraView ([string]$sender.Tag) })
+        Set-IntraTip $vb ("View" + $vd[0])
         $script:Intra.ViewBtns += $vb
         $vx += (UiPx SegmentW) + (UiPx XsGap)
     }
@@ -878,6 +890,7 @@ function Show-IntradayWindow {
         $cbn = New-V8Button $d (Tr $cd[1]) $cx $m (UiPx SegmentW) -Role Segment; $cbn.Tag = [int]$cd[0]
         $cbn.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Right"
         $cbn.Add_Click({ param($sender, $e) Set-IntraWeekCandle ([int]$sender.Tag) })
+        Set-IntraTip $cbn ("Candle" + $cd[0])
         $script:Intra.CandleBtns += $cbn
         $cx += (UiPx SegmentW) + (UiPx XsGap)
     }
@@ -885,10 +898,10 @@ function Show-IntradayWindow {
     $banner = New-Object System.Windows.Forms.Label
     $banner.SetBounds($m, $top, ($cw - 2 * $m), (UiPx BannerH)); $banner.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Left, Right"
     Set-UiBanner -Label $banner -Kind Danger; $banner.Visible = $false
-    $d.Controls.Add($banner); $script:Intra.Banner = $banner
+    $d.Controls.Add($banner); $script:Intra.Banner = $banner; Set-IntraTip $banner "Banner"
     $status = New-V8Label $d "" $m ($chh - $m - (UiPx StatusH)) ($cw - 2 * $m) (UiPx StatusH) -Muted
     $status.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left, Right"; $status.AutoEllipsis = $true; $status.Font = $fontUiCaption
-    $script:Intra.Status = $status
+    $script:Intra.Status = $status; Set-IntraTip $status "Status"
     # pages fill the room between header and status line; the banner pushes them down only while it is shown (Update-IntraLayout)
     $script:Intra.PageTop = $top; $script:Intra.PageBottom = $m + (UiPx StatusH) + $gap
     $pw = $cw - 2 * $m; $ph = $chh - $top - $script:Intra.PageBottom
@@ -1141,10 +1154,13 @@ function Show-IntraReplayWindow {
     $bLong = New-V8Button $dlg (Tr "Long") ($rx[7] + $tg) $m (S 80)
     $bShort = New-V8Button $dlg (Tr "Short") ($rx[8] + $tg) $m (S 80)
     $bClose = New-V8Button $dlg (Tr "Schließen") ($rx[9] + $tg) $m (S 92)
+    # 20.4: hover explanations
+    foreach ($tp in @(@($r.SymCombo, "ReplaySymbol"), @($r.DayCombo, "ReplayDay"), @($r.ViewCombo, "ReplayView"), @($r.Play, "ReplayPlay"), @($bStep, "ReplayStep"), @($bBack, "ReplayBack"), @($r.Speed, "ReplaySpeed"), @($bLong, "ReplayLong"), @($bShort, "ReplayShort"), @($bClose, "ReplayClose"))) { Set-IntraTip $tp[0] $tp[1] }
     $cwr = $dlg.ClientSize.Width; $chr = $dlg.ClientSize.Height
     $r.Status = New-V8Label $dlg "" $m ($m + (UiPx ButtonH) + (UiPx Gap)) ($cwr - 2 * $m) -Muted
     $r.Stats = New-V8Label $dlg "" $m ($chr - $m - (UiPx LabelH)) ($cwr - 2 * $m) -Muted
     $r.Status.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Left, Right"; $r.Stats.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left, Right"
+    Set-IntraTip $r.Stats "ReplayStats"
     $chartTop = $r.Status.Bottom + (UiPx XsGap)
     $pn = New-Object System.Windows.Forms.Panel
     $pn.SetBounds($m, $chartTop, ($cwr - 2 * $m), ($r.Stats.Top - (UiPx XsGap) - $chartTop)); $pn.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left, Right"

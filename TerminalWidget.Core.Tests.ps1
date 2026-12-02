@@ -5030,3 +5030,38 @@ Describe "Core structure (20.4)" {
         }
     }
 }
+
+Describe "Trading window: hover explanations (20.5)" {
+    BeforeAll {
+        $script:TipUiDir = Join-Path $PSScriptRoot "ui"
+        $tokens = $null; $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:TipUiDir "12k-IntradayTrade.ps1"), [ref]$tokens, [ref]$errors)
+        $fn = $ast.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq "Get-IntraTipTable" }, $true)
+        $script:TipTable = & $fn.Body.GetScriptBlock()
+        $script:TipText = ([IO.File]::ReadAllText((Join-Path $script:TipUiDir "12j-Intraday.ps1"), [Text.Encoding]::UTF8)) + "`n" + ([IO.File]::ReadAllText((Join-Path $script:TipUiDir "12k-IntradayTrade.ps1"), [Text.Encoding]::UTF8))
+    }
+    It "has a German and an English text for every tip" {
+        $script:TipTable.Count | Should -BeGreaterThan 50
+        $bad = @($script:TipTable.Keys | Where-Object { @($script:TipTable[$_]).Count -ne 2 -or -not $script:TipTable[$_][0] -or -not $script:TipTable[$_][1] })
+        $bad -join ", " | Should -Be ""
+    }
+    It "explains every row of the level table" {
+        $miss = @(Get-IntradayLevelDefs | Where-Object { -not $script:TipTable.ContainsKey("Level" + $_.Key) } | ForEach-Object { $_.Key })
+        $miss -join ", " | Should -Be ""
+    }
+    It "explains every field of the risk calculator" {
+        $keys = @([regex]::Matches($script:TipText, 'Add-IntraField \$Page "(\w+)"') | ForEach-Object { $_.Groups[1].Value })
+        $keys.Count | Should -BeGreaterThan 20
+        $miss = @($keys | Where-Object { -not $script:TipTable.ContainsKey("Calc" + $_) })
+        $miss -join ", " | Should -Be ""
+    }
+    It "uses only tip keys that exist" {
+        $used = @()
+        $used += @([regex]::Matches($script:TipText, '(?:Set-IntraTip \S+|Get-IntraTip) "(\w+)"') | ForEach-Object { $_.Groups[1].Value })
+        $used += @([regex]::Matches($script:TipText, '@\(\$[\w\.\[\]]+, "(\w+)"\)') | ForEach-Object { $_.Groups[1].Value })
+        foreach ($m in [regex]::Matches($script:TipText, '(?m)^.*Set-IntraColumnTips .*$')) { $used += @([regex]::Matches($m.Value, '"(\w+)"') | ForEach-Object { $_.Groups[1].Value }) }
+        $used += @("Levels", "Calc", "Scan", "Journal", "Learn" | ForEach-Object { "Tab$_" }) + @("Day", "Week", "Month" | ForEach-Object { "View$_" }) + @(5, 15, 60 | ForEach-Object { "Candle$_" }) + @("ScanAlertsOn", "ScanSound")
+        $miss = @($used | Select-Object -Unique | Where-Object { -not $script:TipTable.ContainsKey($_) })
+        $miss -join ", " | Should -Be ""
+    }
+}
