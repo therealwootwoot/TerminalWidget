@@ -298,7 +298,7 @@ $script:EnText = @{
     "Privat-Modus (Beträge ausblenden)" = "Privacy mode (hide amounts)"; "Transaktion buchen ..." = "Book transaction ..."; "Transaktionshistorie ..." = "Transaction history ..."
     "Bargeld ..." = "Cash ..."; "Sparpläne ..." = "Savings plans ..."; "Analyse ..." = "Analysis ..."; "Jahresreport ..." = "Annual report ..."; "Befehlszeile ..." = "Command line ..."; "Kalender ..." = "Calendar ..."
     "Gewinner / Verlierer ..." = "Gainers / losers ..."; "Ticker vergleichen ..." = "Compare ticker ..."; "Alarm-Verlauf ..." = "Alert history ..."
-    "Tastenkürzel ..." = "Keyboard shortcuts ..."; "Glossar ..." = "Glossary ..."; "Einführung ..." = "Welcome tour ..."; "Systemzustand (HEALTH) ..." = "Health report ..."; "Diagnose exportieren ..." = "Export diagnostics ..."; "Über ..." = "About ..."
+    "Tastenkürzel ..." = "Keyboard shortcuts ..."; "Datenquellen (QUELLEN) ..." = "Data sources (QUELLEN) ..."; "Glossar ..." = "Glossary ..."; "Einführung ..." = "Welcome tour ..."; "Systemzustand (HEALTH) ..." = "Health report ..."; "Diagnose exportieren ..." = "Export diagnostics ..."; "Über ..." = "About ..."
     "Position wählen oder Ticker, Stück & EK eintragen für Live-Nachkauf-Simulation." = "Pick a position or enter ticker, shares & cost for a live top-up simulation."
     "Watchlist (Ziehen = Reihenfolge | Entf = Löschen)" = "Watchlist (drag = order | Del = remove)"; "+ Aktiven Ticker" = "+ Active ticker"; "+ Suchen / Add" = "+ Search / add"
     "Entfernen" = "Remove"; "Alarme (Doppelklick = Reset)" = "Alerts (double-click = reset)"; "Verlauf" = "History"; "Leeren" = "Clear"; "Schließen" = "Close"

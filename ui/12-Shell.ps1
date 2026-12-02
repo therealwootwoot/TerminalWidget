@@ -380,6 +380,7 @@ $mbHelp.ToolTipText = Tr "Hilfe"
 [void](Add-BarItem $mbHelp "Was ist neu (NEU) ..." { Show-WhatsNew })
 Add-BarLine $mbHelp
 [void](Add-BarItem $mbHelp "Systemzustand (HEALTH) ..." { Show-HealthReport })
+[void](Add-BarItem $mbHelp "Datenquellen (QUELLEN) ..." { Show-SourceReport })   # 20.8
 [void](Add-BarItem $mbHelp "Diagnose exportieren ..." { [void](Export-Diagnostics) })
 [void](Add-BarItem $mbHelp "Über ..." { Show-AboutDialog })
 

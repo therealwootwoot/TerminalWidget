@@ -5170,3 +5170,56 @@ Describe "Trading window: journal period and sorting (20.7)" {
         Compare-JournalSortValue "x" "X" | Should -Be 0
     }
 }
+
+Describe "Data-source status (20.8)" {
+    It "names the source of an address" {
+        (Get-SourceName "https://query1.finance.yahoo.com/v8/finance/chart/NVDA?interval=1m&range=1d").Name | Should -Be "Yahoo Kurse (query1)"
+        (Get-SourceName "https://query2.finance.yahoo.com/v8/finance/chart/NVDA").Name | Should -Be "Yahoo Kurse (query2)"
+        (Get-SourceName "https://query2.finance.yahoo.com/v1/finance/search?q=nv").Name | Should -Be "Yahoo Suche"
+        (Get-SourceName "https://api.twelvedata.com/time_series?symbol=X").Kind | Should -Be "Provider"
+        (Get-SourceName "https://finnhub.io/api/v1/quote?symbol=X").Name | Should -Be "Finnhub"
+        (Get-SourceName "https://www.finanzen.ch/rss/news").Name | Should -Be "News: finanzen.ch"
+        (Get-SourceName "kein link").Name | Should -Be "?"
+    }
+    It "judges one answer" {
+        (Get-SourceOutcome -Code 200).Ok | Should -BeTrue
+        (Get-SourceOutcome -Code 200 -HasResult $false).Ok | Should -BeFalse
+        (Get-SourceOutcome -Code 304 -HasResult $false).Ok | Should -BeTrue
+        (Get-SourceOutcome -Code 404).Ok | Should -BeTrue
+        (Get-SourceOutcome -Code 403).Text | Should -Match "verweigert"
+        (Get-SourceOutcome -Code 429).Text | Should -Match "429"
+        (Get-SourceOutcome -Code 0 -ErrorText "Zeitüberschreitung").Text | Should -Be "Zeitüberschreitung"
+    }
+    It "counts answers, failures in a row and resets them after a good answer" {
+        $s = @{}; $t0 = [datetime]"2026-12-02 10:00"
+        $u = "https://www.finanzen.ch/rss/news"
+        foreach ($i in 0..2) { [void](Add-SourceResult -Stats $s -Url $u -Code 403 -At $t0.AddMinutes(30 * $i)) }
+        $e = $s["News: finanzen.ch"]
+        $e.Fail | Should -Be 3
+        $e.Streak | Should -Be 3
+        $e.FirstFail | Should -Be $t0
+        Get-SourceState $e | Should -Be "ERR"
+        [void](Add-SourceResult -Stats $s -Url $u -Code 200 -At $t0.AddHours(2))
+        $e.Streak | Should -Be 0
+        $e.Ok | Should -Be 1
+        $null -eq $e.FirstFail | Should -BeTrue
+        Get-SourceState $e | Should -Be "OK"
+        [void](Add-SourceResult -Stats $s -Url $u -Code 0 -ErrorText "x" -At $t0.AddHours(3))
+        Get-SourceState $e | Should -Be "WARN"
+    }
+    It "lists faults first and writes a readable report" {
+        $s = @{}; $now = [datetime]"2026-12-02 18:00"
+        [void](Add-SourceResult -Stats $s -Url "https://query1.finance.yahoo.com/v8/finance/chart/NVDA" -Code 200 -At $now)
+        foreach ($i in 1..3) { [void](Add-SourceResult -Stats $s -Url "https://www.finanzen.ch/rss/news" -Code 403 -At $now.AddMinutes(-40 + 10 * $i)) }
+        $rows = @(Get-SourceRows -Stats $s -Now $now)
+        $rows[0].Name | Should -Be "News: finanzen.ch"
+        $rows[0].Since | Should -Be "vor 30 Min"
+        $rows[1].State | Should -Be "OK"
+        $txt = Format-SourceReport -Stats $s -Now $now
+        $txt | Should -Match "1 gestört"
+        $txt | Should -Match "News-Feeds verwalten"
+        (Format-SourceReport -Stats @{} -Now $now) | Should -Match "noch keine Anfragen"
+        Format-SourceAge $null $now | Should -Be "-"
+        Format-SourceAge ($now.AddHours(-5)) $now | Should -Be "vor 5 Std"
+    }
+}
