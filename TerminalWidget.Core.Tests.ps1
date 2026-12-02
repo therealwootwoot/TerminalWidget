@@ -5144,3 +5144,29 @@ Describe "Swing mode (20.6)" {
         Get-SwingCloseCutoff -Tp $null -NowSec 0 | Should -Be ""
     }
 }
+
+Describe "Trading window: journal period and sorting (20.7)" {
+    It "keeps the entries of today, this week (Monday to Sunday) or this month" {
+        $es = @("2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02", "2026-12-31", "2027-01-01") | ForEach-Object { [pscustomobject]@{ Date = $_ } }
+        (@(Select-JournalPeriod -Entries $es -Period "Today" -Today "2026-12-02") | ForEach-Object { $_.Date }) -join "," | Should -Be "2026-12-02"
+        (@(Select-JournalPeriod -Entries $es -Period "Week" -Today "2026-12-02") | ForEach-Object { $_.Date }) -join "," | Should -Be "2026-11-30,2026-12-01,2026-12-02"
+        (@(Select-JournalPeriod -Entries $es -Period "Month" -Today "2026-12-02") | ForEach-Object { $_.Date }) -join "," | Should -Be "2026-12-01,2026-12-02,2026-12-31"
+        @(Select-JournalPeriod -Entries $es -Period "All" -Today "2026-12-02").Count | Should -Be 6
+        @(Select-JournalPeriod -Entries $es -Period "x" -Today "2026-12-02").Count | Should -Be 6
+        @(Select-JournalPeriod -Entries @() -Period "Week").Count | Should -Be 0
+    }
+    It "starts the week on Monday also on a Sunday" {
+        $es = @("2026-11-30", "2026-12-06", "2026-12-07") | ForEach-Object { [pscustomobject]@{ Date = $_ } }
+        (@(Select-JournalPeriod -Entries $es -Period "Week" -Today "2026-12-06") | ForEach-Object { $_.Date }) -join "," | Should -Be "2026-11-30,2026-12-06"
+    }
+    It "sorts numbers by value, numbers before text, text without case" {
+        Compare-JournalSortValue 2.0 10.0 | Should -Be -1
+        Compare-JournalSortValue 10.0 2.0 | Should -Be 1
+        Compare-JournalSortValue 1.0 "-" | Should -Be -1
+        Compare-JournalSortValue "offen" -3.0 | Should -Be 1
+        Compare-JournalSortValue ([double]::NaN) 1.0 | Should -Be 1
+        Compare-JournalSortValue "b" "A" | Should -Be 1
+        Compare-JournalSortValue "2026-12-02 09:30" "2026-12-02 10:00" | Should -Be -1
+        Compare-JournalSortValue "x" "X" | Should -Be 0
+    }
+}

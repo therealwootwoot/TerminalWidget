@@ -39,7 +39,7 @@ function Add-IntraField {
     param($Page, [string]$Key, [string]$Label, [int]$Col, [int]$Row, [string]$Value = "", [string]$Kind = "text", [array]$Items = @())
     $c = $script:Intra.Calc
     # 20.2: form rows after the UI rules (row step 32, label 128, gap 8, field 152, 16 between the columns)
-    $x = S ($Col * 304); $y = S ($Row * [int]$script:UiRules.RowStep)
+    $x = S ($Col * 304); $y = (S ($Row * [int]$script:UiRules.RowStep)) + [int]$c.Top   # 20.7: below the section titles
     $lab = New-V8Label $Page (Tr $Label) $x ($y + (S 2)) (UiPx LabelW)
     if ($Kind -eq "combo") {
         $ctl = New-IntraCombo $Page $Items $Value ($x + (S 136)) $y (UiPx FieldW)
@@ -191,6 +191,18 @@ function Update-IntraCalc {
     $c.Info.Text = $info -join " "
 }
 
+function Sync-IntraCalcSymbol {
+    # 20.7: the calculator follows the symbol chosen under Marken, unless you typed another symbol into it yourself
+    $c = $script:Intra.Calc
+    $s = Get-IntraState
+    if ($null -eq $c -or -not $s.Active) { return }
+    $now = ([string]$c.Fields.Symbol.Text).Trim().ToUpperInvariant()
+    if ($now -eq $s.Active.ToUpperInvariant()) { return }
+    if ($now -and $now -ne ([string]$c.AutoSym).ToUpperInvariant()) { return }
+    Set-IntraCalcFromSymbol
+    Set-TransientStatus ((Get-IntraText "Risikorechner: {0} übernommen" "Risk calculator: {0} taken over") -f $s.Active) 4
+}
+
 function Set-IntraCalcFromSymbol {
     # symbol, currency, price and exchange rate of the symbol chosen in the intraday list
     $c = $script:Intra.Calc
@@ -199,7 +211,7 @@ function Set-IntraCalcFromSymbol {
     $slot = Get-IntraSlot $s.Active
     $c.Filling = $true
     try {
-        $c.Fields.Symbol.Text = $s.Active
+        $c.Fields.Symbol.Text = $s.Active; $c.AutoSym = [string]$s.Active
         if ($null -ne $slot.Chart) {
             $c.Fields.Currency.Text = $slot.Chart.Currency
             if ($slot.Chart.Price -gt 0) { $c.Fields.Entry.Text = ("{0:0.####}" -f $slot.Chart.Price) }
@@ -305,8 +317,13 @@ function Show-IntraFeeDialog {
 function New-IntraCalcPage {
     param($Page, [int]$W, [int]$H)
     $s = Get-IntraState
-    $script:Intra.Calc = @{ Fields = @{}; Labels = @{}; Filling = $true; FxNote = "" }
+    $script:Intra.Calc = @{ Fields = @{}; Labels = @{}; Filling = $true; FxNote = ""; Top = (UiPx RowStep); AutoSym = [string]$s.Active }
     $c = $script:Intra.Calc
+    $ct = [int]$c.Top
+    # 20.7: section titles over the three columns
+    foreach ($sec in @(@(0, "Trade", "Trade"), @(304, "Geld und Regeln", "Money and rules"), @(608, "Ergebnis", "Result"))) {
+        $st = New-V8Label $Page (Get-IntraText $sec[1] $sec[2]) (S $sec[0]) 0 (S 288) (UiPx InputH); $st.Font = $fontUiTitle
+    }
     $num = { param([double]$v) if ($v -gt 0) { "{0:0.####}" -f $v } else { "" } }
     # left column: the trade
     Add-IntraField $Page "Symbol" "Symbol" 0 0 $s.Active
@@ -337,24 +354,26 @@ function New-IntraCalcPage {
     Add-IntraField $Page "Setup" "Setup (Schlagwort)" 1 10
     Add-IntraField $Page "AtrMult" "Stop-Abstand in ATR" 1 11 "1,5"
     Add-IntraField $Page "Swing" "Swing (mehrere Tage)" 0 14 "0" "check"   # 20.6
-    $from = New-V8Button $Page (Tr "Kurs aus der Liste übernehmen") (S 304) (S (12 * 32)) (S 288)
+    $from = New-V8Button $Page (Tr "Kurs aus der Liste übernehmen") (S 304) ($ct + (S (12 * 32))) (S 288)
     $from.Add_Click({ Set-IntraCalcFromSymbol }); Set-IntraTip $from "CalcFromList"
-    $atrBtn = New-V8Button $Page (Tr "Stop aus ATR setzen") (S 304) (S (13 * 32)) (S 288)
+    $atrBtn = New-V8Button $Page (Tr "Stop aus ATR setzen") (S 304) ($ct + (S (13 * 32))) (S 288)
     $atrBtn.Add_Click({ Set-IntraStopFromAtr }); Set-IntraTip $atrBtn "CalcAtrStop"
-    $fees = New-V8Button $Page (Tr "Gebührenprofile bearbeiten ...") (S 304) (S (14 * 32)) (S 288)
+    $fees = New-V8Button $Page (Tr "Gebührenprofile bearbeiten ...") (S 304) ($ct + (S (14 * 32))) (S 288)
     $fees.Add_Click({ Show-IntraFeeDialog }); Set-IntraTip $fees "CalcFees"
     # right column: result, warnings, checklist
     $rx = S 608; $rw = [math]::Max((S 368), $W - $rx - (S 8))
-    $res = New-V8Label $Page "" $rx 0 $rw (S 204); $res.Font = $fontMono; $c.Result = $res
-    $wl = New-V8Label $Page "" $rx (S 212) $rw (S 92); $wl.ForeColor = $colRed; $wl.Font = $fontUiBold; $c.Warnings = $wl
-    [void](New-V8Label $Page (Tr "Checkliste vor dem Trade:") $rx (S 308) $rw)
+    $res = New-V8Label $Page "" $rx $ct $rw (S 204); $res.Font = $fontMono; $c.Result = $res
+    # 20.7: the result sits on a card
+    $res.BackColor = $script:Pal.Card; $res.Padding = New-Object System.Windows.Forms.Padding((S 8))
+    $wl = New-V8Label $Page "" $rx ($ct + (S 212)) $rw (S 92); $wl.ForeColor = $colRed; $wl.Font = $fontUiBold; $c.Warnings = $wl
+    [void](New-V8Label $Page (Tr "Checkliste vor dem Trade:") $rx ($ct + (S 308)) $rw)
     $cl = New-Object System.Windows.Forms.CheckedListBox
-    $cl.SetBounds($rx, (S 332), $rw, (S 140)); $cl.CheckOnClick = $true; $cl.IntegralHeight = $false; $cl.HorizontalScrollbar = $true
+    $cl.SetBounds($rx, ($ct + (S 332)), $rw, (S 140)); $cl.CheckOnClick = $true; $cl.IntegralHeight = $false; $cl.HorizontalScrollbar = $true
     $cl.BackColor = $script:Pal.Input; $cl.ForeColor = $script:Pal.Text; $cl.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
     foreach ($item in $s.Checklist) { [void]$cl.Items.Add($item) }
     $Page.Controls.Add($cl); $c.Checklist = $cl
     Set-IntraTip $res "CalcResult"; Set-IntraTip $wl "CalcWarnings"; Set-IntraTip $cl "CalcChecklist"   # 20.4
-    $to = New-V8Button $Page (Tr "Ins Journal übernehmen ...") $rx (S 480) (S 220) -Role Primary
+    $to = New-V8Button $Page (Tr "Ins Journal übernehmen ...") $rx ($ct + (S 480)) (S 220) -Role Primary
     $to.Add_Click({
         $open = $script:Intra.Calc.Checklist.Items.Count - $script:Intra.Calc.Checklist.CheckedItems.Count
         $entry = New-IntraEntryFromCalc
@@ -366,7 +385,7 @@ function New-IntraCalcPage {
     })
     Set-IntraTip $to "CalcToJournal"
     # 20.1.1: setup templates add their own checklist points on top of the general ones
-    $tplBtn = New-V8Button $Page (Tr "Setup-Vorlage ...") ($rx + (S 228)) (S 480) (S 200)
+    $tplBtn = New-V8Button $Page (Tr "Setup-Vorlage ...") ($rx + (S 228)) ($ct + (S 480)) (S 200)
     $tplBtn.Add_Click({
         $cm = New-Object System.Windows.Forms.ContextMenuStrip
         $none = $cm.Items.Add((Tr "(keine Vorlage)")); $none.Tag = $null
@@ -375,7 +394,7 @@ function New-IntraCalcPage {
         $cm.Show([System.Windows.Forms.Control]::MousePosition)
     })
     Set-IntraTip $tplBtn "CalcTemplate"
-    $info = New-V8Label $Page "" 0 (S (15 * 32 + 8)) ($rx - (S 16)) (S 84) -Muted; $c.Info = $info
+    $info = New-V8Label $Page "" 0 ($ct + (S (15 * 32 + 8))) ($rx - (S 16)) (S 84) -Muted; $c.Info = $info
     Set-IntraProfileItems
     Update-IntraCalcFieldStates
     Update-IntraFxRate
@@ -544,16 +563,22 @@ function Update-IntraJournalView {
     $acc = $s.AccountCurrency
     $all = @(Get-IntraJournal)
     $today = (Get-Date).ToString("yyyy-MM-dd")
+    # 20.7: period filter by entry date
+    $period = if ($null -ne $j.Period) { Get-IntraComboKey $j.Period } else { "All" }
+    $all = @(Select-JournalPeriod -Entries $all -Period $period -Today $today)
     $sw = $null
     if ($swing) { $sw = Get-SwingStats -Entries $all -Practice $practice -AccountCurrency $acc -AsOfDate $today; $st = $sw.Stats }
     else { $st = Get-JournalStats -Entries $all -Practice $practice -AccountCurrency $acc }
     $j.Stats = $st
     $g = $j.Grid
+    $sortCol = $g.SortedColumn; $sortOrd = $g.SortOrder   # 20.7: keep the sorting of the user
     $g.Rows.Clear()
     $types = @{}; foreach ($t in Get-IntraTypeItems) { $types[$t[0]] = $t[1] }
     foreach ($e in @($all | Where-Object { [bool]$_.Practice -eq $practice -and [bool]$_.Swing -eq $swing } | Sort-Object Date, Time -Descending)) {
         $i = $g.Rows.Add(); $row = $g.Rows[$i]; $row.Tag = $e.Id
         $row.Cells["Date"].Value = "{0} {1}" -f (Format-IsoDateDe $e.Date), $e.Time
+        $row.Cells["Date"].Tag = "{0} {1}" -f $e.Date, $e.Time
+        foreach ($k in "Qty", "Entry", "Stop", "Exit", "Result") { if ($null -ne $e.$k) { $row.Cells[$k].Tag = [double]$e.$k } }
         $row.Cells["Symbol"].Value = $e.Symbol
         $row.Cells["Type"].Value = "{0} {1}" -f $types[$e.Instrument], $e.Direction
         $row.Cells["Setup"].Value = $e.Setup
@@ -562,12 +587,17 @@ function Update-IntraJournalView {
         if ($null -ne $e.Result) { $row.Cells["Result"].Style.ForeColor = if ($e.Result -gt 0) { $colGreen } elseif ($e.Result -lt 0) { $colRed } else { $script:Pal.Text } }
         $rm = Get-RMultiple $e
         $row.Cells["R"].Value = Format-IntraNumber $rm "+0.00;-0.00;0.00" " R"
+        if (-not [double]::IsNaN($rm)) { $row.Cells["R"].Tag = [double]$rm }
+    }
+    if ($null -ne $sortCol -and $sortOrd -ne [System.Windows.Forms.SortOrder]::None) {
+        $g.Sort($sortCol, $(if ($sortOrd -eq [System.Windows.Forms.SortOrder]::Ascending) { [System.ComponentModel.ListSortDirection]::Ascending } else { [System.ComponentModel.ListSortDirection]::Descending }))
     }
     $o = $st.Overall
-    $summary = (Get-IntraText "Abgeschlossen: {0}   Trefferquote: {1}   Ergebnis: {2:N2} {3}   Ø R: {4} (aus {5})   Größter Drawdown: {6:N2}   Offen: {7}" "Closed: {0}   Win rate: {1}   Result: {2:N2} {3}   Avg R: {4} (from {5})   Max drawdown: {6:N2}   Open: {7}") -f $o.Count,
+    $summary = (Get-IntraText "Abgeschlossen: {0}   Trefferquote: {1}   Ergebnis: {2:N2} {3}   Ø R: {4} (aus {5})`r`nGrößter Drawdown: {6:N2}   Offen: {7}" "Closed: {0}   Win rate: {1}   Result: {2:N2} {3}   Avg R: {4} (from {5})`r`nMax drawdown: {6:N2}   Open: {7}") -f $o.Count,
         (Format-IntraNumber $o.WinRate "0" " %"), $o.Total, $acc, (Format-IntraNumber $o.AvgR "+0.00;-0.00;0.00"), $o.RCount, $st.MaxDrawdown, $st.Open
     if ($st.OtherCurrency -gt 0) { $summary += "   " + ((Get-IntraText "{0} Trade(s) in anderer Kontowährung nicht mitgezählt." "{0} trade(s) in another account currency not counted.") -f $st.OtherCurrency) }
     if ($swing) { $summary += "   " + ((Get-IntraText "Ø Haltedauer: {0} Tage (Gewinner {1}, Verlierer {2})" "Avg holding: {0} days (winners {1}, losers {2})") -f (Format-IntraNumber $sw.AvgHoldDays "0.0" ""), (Format-IntraNumber $sw.AvgHoldWin "0.0" ""), (Format-IntraNumber $sw.AvgHoldLoss "0.0" "")) }
+    if ($period -ne "All") { $summary += "   " + ((Get-IntraText "Zeitraum: {0}" "Period: {0}") -f $j.Period.Text) }
     $j.Summary.Text = $summary
     # 20.6: in swing mode the second table groups by holding time instead of the hour of the entry
     $j.ByHour.Columns["G"].HeaderText = if ($swing) { Get-IntraText "Haltedauer (Tage)" "Holding (days)" } else { Tr "Stunde" }
@@ -692,7 +722,7 @@ function New-IntraJournalPage {
     $s = Get-IntraState
     $j = @{ Stats = $null }
     # 20.2: tool row after the UI rules (8 px gaps, inputs centred on the buttons)
-    $tx = Get-UiRowPositions -X 0 -Widths @((S 160), (S 140), (S 192), (S 100), (S 160), (S 140)) -Gap (UiPx Gap)
+    $tx = Get-UiRowPositions -X 0 -Widths @((S 160), (S 140), (S 192), (S 100), (S 160), (S 140), (S 140)) -Gap (UiPx Gap)
     $mode = New-IntraCombo $Page (Get-IntraModeItems) $(if ($s.Practice) { "P" } else { "R" }) $tx[0] (S 2) (S 160)
     $mode.Add_SelectedIndexChanged({ Update-IntraJournalView })
     $j.Mode = $mode; Set-IntraTip $mode "JournalMode"
@@ -706,17 +736,30 @@ function New-IntraJournalPage {
     $del = New-V8Button $Page (Tr "Löschen") $tx[3] 0 (S 100); $del.Add_Click({ Remove-IntraSelectedEntry })
     $imp = New-V8Button $Page (Get-IntraText "CSV importieren ..." "Import CSV ...") $tx[4] 0 (S 160); $imp.Add_Click({ Show-IntraImportDialog })
     $rev = New-V8Button $Page (Tr "Auswertung ...") $tx[5] 0 (S 140); $rev.Add_Click({ Show-IntraReviewDialog })
+    # 20.7: period filter (entry date)
+    $per = New-IntraCombo $Page @(@("All", (Get-IntraText "Alles" "All")), @("Today", (Get-IntraText "Heute" "Today")), @("Week", (Get-IntraText "Diese Woche" "This week")), @("Month", (Get-IntraText "Dieser Monat" "This month"))) "All" $tx[6] (S 2) (S 140)
+    $per.Add_SelectedIndexChanged({ Update-IntraJournalView })
+    $j.Period = $per; Set-IntraTip $per "JournalPeriod"
     foreach ($tp in @(@($new, "JournalNew"), @($edit, "JournalEdit"), @($del, "JournalDelete"), @($imp, "JournalImport"), @($rev, "JournalReview"))) { Set-IntraTip $tp[0] $tp[1] }   # 20.4
-    $topH = [int](($H - (S 64)) * 0.5)
+    $topH = [int](($H - (S 84)) * 0.5)   # 20.7: room for the two-line summary
     $g = New-V8Grid $Page 0 (S 36) $W $topH
     $g.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Left, Right"
     foreach ($col in @(@("Date", "Datum", 110), @("Symbol", "Symbol", 70), @("Type", "Art", 100), @("Setup", "Setup", 90), @("Qty", "Menge", 55), @("Entry", "Einstieg", 65), @("Stop", "Stop", 65), @("Exit", "Ausstieg", 65), @("Result", "Ergebnis", 100), @("R", "R", 55))) { Add-V8Column $g $col[0] $col[1] $col[2] }
     $g.Add_CellDoubleClick({ param($sender, $e) if ($e.RowIndex -ge 0) { Edit-IntraSelectedEntry } })
     $j.Grid = $g
-    Set-IntraColumnTips $g @{ Date = "JColDate"; Symbol = "JColSymbol"; Type = "JColType"; Setup = "JColSetup"; Qty = "JColQty"; Entry = "JColEntry"; Stop = "JColStop"; Exit = "JColExit"; Result = "JColResult"; R = "JColR" }
-    $sum = New-V8Label $Page "" 0 ((S 40) + $topH) $W (UiPx LabelH); $sum.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Left, Right"; $sum.Font = $fontUiBold; $j.Summary = $sum
+    # 20.7: a click on a column head sorts (numbers by value, dates by date)
+    foreach ($col in $g.Columns) { $col.SortMode = [System.Windows.Forms.DataGridViewColumnSortMode]::Automatic }
+    $g.Add_SortCompare({
+        param($sender, $e)
+        $a = $sender.Rows[$e.RowIndex1].Cells[$e.Column.Index].Tag; if ($null -eq $a) { $a = [string]$e.CellValue1 }
+        $b = $sender.Rows[$e.RowIndex2].Cells[$e.Column.Index].Tag; if ($null -eq $b) { $b = [string]$e.CellValue2 }
+        $e.SortResult = Compare-JournalSortValue $a $b
+        $e.Handled = $true
+    })
+    Set-IntraColumnTips $g @{ Date = "JColDate"; Symbol = "JColSymbol"; Type = "JColType"; Setup = "JColSetup"; Qty = "JColQty"; Entry = "JColEntry"; Stop = "JColStop"; Exit = "JColExit"; Result = "JColResult"; R = "JColR" } -Suffix (Get-IntraTip "JColSort")
+    $sum = New-V8Label $Page "" 0 ((S 40) + $topH) $W (S 40); $sum.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Left, Right"; $sum.Font = $fontUiBold; $j.Summary = $sum
     Set-IntraTip $sum "JournalSummary"
-    $y = (S 64) + $topH; $bh = $H - $y
+    $y = (S 84) + $topH; $bh = $H - $y
     $half = [int](($bh - (UiPx Gap)) / 2)
     $k = 0
     foreach ($def in @(@("BySetup", "Setup"), @("ByHour", "Stunde"))) {
@@ -874,11 +917,11 @@ function Show-IntraReviewDialog {
 function Get-IntraTipTable {
     return @{
         # header, banner, status line
-        TabLevels = @("Kursmarken des gewählten Werts (Vortag, Pivot, Woche, Monat, Eröffnungsspanne, VWAP, eigene Marken) mit Chart und Alarm-Haken.", "Price levels of the chosen symbol (previous day, pivot, week, month, opening range, VWAP, own levels) with chart and alert ticks.")
-        TabCalc = @("Positionsgröße aus Einstieg, Stop und maximalem Risiko berechnen, mit Gebühren, Spread, Chance/Risiko und Checkliste.", "Work out the position size from entry, stop and maximum risk, with fees, spread, reward/risk and checklist.")
-        TabScan = @("Alle Werte deiner Liste auf einen Blick: Tagesveränderung, Gap, relatives Volumen, Abstand zum VWAP. Dazu die Alarme von heute.", "All symbols of your list at a glance: change, gap, relative volume, distance to VWAP. Plus today's alerts.")
-        TabJournal = @("Deine Trades (Übung und echt getrennt) mit Ergebnis und R, ausgewertet nach Setup und Uhrzeit.", "Your trades (practice and real apart) with result and R, analysed by setup and hour.")
-        TabLearn = @("Die Begriffe des Fensters kurz erklärt; hier bearbeitest du auch deine Checkliste vor dem Trade.", "The terms of this window in short; you also edit your pre-trade checklist here.")
+        TabLevels = @("Kursmarken des gewählten Werts (Vortag, Pivot, Woche, Monat, Eröffnungsspanne, VWAP, eigene Marken) mit Chart und Alarm-Haken. Taste: Strg+1.", "Price levels of the chosen symbol (previous day, pivot, week, month, opening range, VWAP, own levels) with chart and alert ticks. Key: Ctrl+1.")
+        TabCalc = @("Positionsgröße aus Einstieg, Stop und maximalem Risiko berechnen, mit Gebühren, Spread, Chance/Risiko und Checkliste. Taste: Strg+2. Er übernimmt den unter Marken gewählten Wert, solange du kein anderes Symbol eingetippt hast.", "Work out the position size from entry, stop and maximum risk, with fees, spread, reward/risk and checklist. Key: Ctrl+2. It takes the symbol chosen under Levels, as long as you have not typed another symbol.")
+        TabScan = @("Alle Werte deiner Liste auf einen Blick: Tagesveränderung, Gap, relatives Volumen, Abstand zum VWAP. Dazu die Alarme von heute. Taste: Strg+3.", "All symbols of your list at a glance: change, gap, relative volume, distance to VWAP. Plus today's alerts. Key: Ctrl+3.")
+        TabJournal = @("Deine Trades (Übung und echt getrennt) mit Ergebnis und R, ausgewertet nach Setup und Uhrzeit. Taste: Strg+4.", "Your trades (practice and real apart) with result and R, analysed by setup and hour. Key: Ctrl+4.")
+        TabLearn = @("Die Begriffe des Fensters kurz erklärt; hier bearbeitest du auch deine Checkliste vor dem Trade. Taste: Strg+5.", "The terms of this window in short; you also edit your pre-trade checklist here. Key: Ctrl+5.")
         Replay = @("Einen vergangenen Handelstag Kerze für Kerze abspielen und Übungs-Trades setzen. Die Kurse kommen aus dem Archiv deiner Werte (bis 90 Tage).", "Play back a past trading day bar by bar and place practice trades. The prices come from the archive of your symbols (up to 90 days).")
         ViewDay = @("Chart des aktuellen Handelstags in 5-Minuten-Kerzen, mit Vor- und Nachbörse.", "Chart of the current trading day in 5-minute bars, with pre- and after-market.")
         ViewWeek = @("Die letzten 5 Handelstage. Die Kerzengröße wählst du links daneben.", "The last 5 trading days. Pick the bar size to the left.")
@@ -974,9 +1017,12 @@ function Get-IntraTipTable {
         ScanAlertsOn = @("Schaltet alle Kursmarken-Alarme ein oder aus. Welche Marken einen Alarm haben, stellst du unter Marken mit dem Haken ein.", "Switches all level alerts on or off. Which levels alert is set under Levels with the tick.")
         ScanSound = @("Alarme mit Ton statt nur als Hinweis.", "Alerts with a sound instead of a silent note.")
         ScanSourceTest = @("Prüft, was die Datenquelle je Wert liefert (Kursalter, Vorbörse, Volumen, Verlauf) und speichert den Bericht als Textdatei.", "Checks what the data source delivers per symbol (price age, pre-market, volume, history) and saves the report as a text file.")
+        ScanAlertTitle = @("Die Kursmarken- und Volumen-Alarme seit dem Öffnen des Fensters.", "The level and volume alerts since the window was opened.")
         ScanAlertList = @("Ausgelöste Alarme seit dem Öffnen des Fensters, neueste oben (höchstens 30).", "Alerts raised since the window was opened, newest first (at most 30).")
         # page Journal
         JournalMode = @("Übungs-Trades oder echte Trades anzeigen, jeweils Intraday oder Swing (mehrere Tage). Alle vier werden getrennt ausgewertet.", "Show practice or real trades, each intraday or swing (several days). All four are analysed apart.")
+        JournalPeriod = @("Nur Trades zeigen und auswerten, die heute, in dieser Woche (Montag bis Sonntag) oder in diesem Monat eröffnet wurden.", "Only show and analyse trades opened today, this week (Monday to Sunday) or this month.")
+        JColSort = @("Klick auf den Spaltenkopf sortiert, ein zweiter Klick dreht um.", "Click the column head to sort, click again to reverse.")
         JournalNew = @("Einen Trade von Hand eintragen.", "Enter a trade by hand.")
         JournalEdit = @("Den gewählten Eintrag bearbeiten. Mit Ausstiegskurs gilt er als geschlossen. Doppelklick auf die Zeile geht auch.", "Edit the chosen entry. With an exit price it counts as closed. A double-click on the row works too.")
         JournalDelete = @("Den gewählten Eintrag löschen (mit Rückfrage).", "Delete the chosen entry (asks first).")
@@ -1007,13 +1053,13 @@ function Get-IntraTipTable {
         ReplaySymbol = @("Wert aus dem Archiv. Es füllt sich, solange das Fenster Handel offen ist.", "Symbol from the archive. It fills while the trading window is open.")
         ReplayDay = @("Handelstag zum Abspielen (nur Tage mit mindestens 10 Kerzen im Haupthandel).", "Trading day to play back (only days with at least 10 bars in the regular session).")
         ReplayView = @("Tag in 5-Minuten-Kerzen oder die Woche bis zu diesem Tag in 5-, 15-Minuten- oder Stundenkerzen.", "The day in 5-minute bars, or the week up to that day in 5-minute, 15-minute or 1-hour bars.")
-        ReplayPlay = @("Abspielen oder anhalten.", "Play or pause.")
-        ReplayStep = @("Eine Kerze weiter (hält das Abspielen an).", "One bar on (pauses the playback).")
-        ReplayBack = @("Zurück an den Anfang des Tages. Ein offener Replay-Trade wird verworfen.", "Back to the start of the day. An open replay trade is dropped.")
+        ReplayPlay = @("Abspielen oder anhalten. Taste: Leertaste.", "Play or pause. Key: Space.")
+        ReplayStep = @("Eine Kerze weiter (hält das Abspielen an). Taste: Pfeil rechts.", "One bar on (pauses the playback). Key: Right arrow.")
+        ReplayBack = @("Zurück an den Anfang des Tages. Ein offener Replay-Trade wird verworfen. Taste: Pos1.", "Back to the start of the day. An open replay trade is dropped. Key: Home.")
         ReplaySpeed = @("Kerzen pro Sekunde beim Abspielen.", "Bars per second during playback.")
-        ReplayLong = @("Übungs-Trade Long zum Schlusskurs der letzten sichtbaren Kerze eröffnen.", "Open a long practice trade at the close of the last visible bar.")
-        ReplayShort = @("Übungs-Trade Short zum Schlusskurs der letzten sichtbaren Kerze eröffnen.", "Open a short practice trade at the close of the last visible bar.")
-        ReplayClose = @("Offenen Replay-Trade zum Schlusskurs der letzten sichtbaren Kerze schließen. Replay-Trades werden getrennt vom Journal gespeichert.", "Close the open replay trade at the close of the last visible bar. Replay trades are kept apart from the journal.")
+        ReplayLong = @("Übungs-Trade Long zum Schlusskurs der letzten sichtbaren Kerze eröffnen. Taste: L.", "Open a long practice trade at the close of the last visible bar. Key: L.")
+        ReplayShort = @("Übungs-Trade Short zum Schlusskurs der letzten sichtbaren Kerze eröffnen. Taste: S.", "Open a short practice trade at the close of the last visible bar. Key: S.")
+        ReplayClose = @("Offenen Replay-Trade zum Schlusskurs der letzten sichtbaren Kerze schließen. Replay-Trades werden getrennt vom Journal gespeichert. Taste: C.", "Close the open replay trade at the close of the last visible bar. Replay trades are kept apart from the journal. Key: C.")
         ReplayStats = @("Alle Replay-Trades zusammen, getrennt von Übung und echten Trades.", "All replay trades together, apart from practice and real trades.")
     }
 }
@@ -1037,8 +1083,8 @@ function Set-IntraTip {
 
 function Set-IntraColumnTips {
     # Map: column name -> tip key. Cell tips follow the tooltip setting (off = none).
-    param($Grid, [hashtable]$Map)
+    param($Grid, [hashtable]$Map, [string]$Suffix = "")
     if ($null -eq $Grid) { return }
     $Grid.ShowCellToolTips = ((Get-TipModeNow) -ne "Off")
-    foreach ($k in $Map.Keys) { if ($Grid.Columns.Contains($k)) { $Grid.Columns[$k].ToolTipText = Get-IntraTip $Map[$k] } }
+    foreach ($k in $Map.Keys) { if ($Grid.Columns.Contains($k)) { $Grid.Columns[$k].ToolTipText = ((Get-IntraTip $Map[$k]) + $(if ($Suffix) { " " + $Suffix } else { "" })) } }
 }

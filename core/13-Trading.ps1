@@ -1385,3 +1385,28 @@ function Get-SwingCheck {
     }
     return $out
 }
+
+function Select-JournalPeriod {
+    # 20.7: journal entries whose entry date lies in the period of Today (yyyy-MM-dd).
+    # Period: All / Today / Week (Monday to Sunday) / Month; anything else = All.
+    param([array]$Entries, [string]$Period = "All", [string]$Today = "")
+    if ($Period -notin @("Today", "Week", "Month")) { return @($Entries | Where-Object { $null -ne $_ }) }
+    if (-not $Today) { $Today = (Get-Date).ToString("yyyy-MM-dd") }
+    $d = [datetime]::ParseExact($Today, "yyyy-MM-dd", [Globalization.CultureInfo]::InvariantCulture)
+    $from = $d; $to = $d
+    if ($Period -eq "Week") { $from = $d.AddDays(-((([int]$d.DayOfWeek) + 6) % 7)); $to = $from.AddDays(6) }
+    elseif ($Period -eq "Month") { $from = New-Object DateTime($d.Year, $d.Month, 1); $to = $from.AddMonths(1).AddDays(-1) }
+    $f = $from.ToString("yyyy-MM-dd"); $t = $to.ToString("yyyy-MM-dd")
+    return @($Entries | Where-Object { $null -ne $_ -and [string]::CompareOrdinal([string]$_.Date, $f) -ge 0 -and [string]::CompareOrdinal([string]$_.Date, $t) -le 0 })
+}
+
+function Compare-JournalSortValue {
+    # 20.7: sort order of two journal cells; numbers by value, numbers before text ("-", "offen"), text without case
+    param($A, $B)
+    $na = ($A -is [double] -or $A -is [int] -or $A -is [long]) -and -not [double]::IsNaN([double]$A)
+    $nb = ($B -is [double] -or $B -is [int] -or $B -is [long]) -and -not [double]::IsNaN([double]$B)
+    if ($na -and $nb) { return [math]::Sign([double]$A - [double]$B) }
+    if ($na) { return -1 }
+    if ($nb) { return 1 }
+    return [math]::Sign([string]::Compare([string]$A, [string]$B, [StringComparison]::OrdinalIgnoreCase))
+}

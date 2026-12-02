@@ -779,6 +779,13 @@ function Set-IntraWeekCandle {
     if ($null -ne $script:IntraReplay -and $null -ne $script:IntraReplay.Panel) { $script:IntraReplay.Panel.Invalidate() }
 }
 
+function Get-IntraPageKeyIndex {
+    # 20.7: 0-4 for the keys 1-5 (top row or number pad), else -1
+    param([int]$KeyCode)
+    foreach ($base in @([int][System.Windows.Forms.Keys]::D1, [int][System.Windows.Forms.Keys]::NumPad1)) { if ($KeyCode -ge $base -and $KeyCode -lt $base + 5) { return ($KeyCode - $base) } }
+    return -1
+}
+
 function Set-IntraPage {
     param([string]$Page)
     $c = $script:Intra
@@ -787,7 +794,7 @@ function Set-IntraPage {
     foreach ($vb in @($c.ViewBtns)) { $vb.Visible = ($Page -eq "Levels") }   # the period only matters for the chart page
     Update-IntraCandleButtons
     foreach ($b in $c.Tabs) { Set-UiButtonRole -Btn $b -Role $(if ([string]$b.Tag -eq $Page) { "TabActive" } else { "Tab" }) }
-    if ($Page -eq "Calc") { Update-IntraCalc }
+    if ($Page -eq "Calc") { Sync-IntraCalcSymbol; Update-IntraCalc }   # 20.7: follows the symbol chosen under Marken
     elseif ($Page -eq "Journal") { Update-IntraJournalView }
     elseif ($Page -eq "Learn") { $c.LearnGrid.AutoResizeRows(); $c.LearnGrid.ClearSelection() }
     Update-IntraViews
@@ -811,6 +818,7 @@ function New-IntraLevelPage {
     $box.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
     $box.Add_KeyDown({ param($sender, $e) if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Enter) { $e.SuppressKeyPress = $true; Add-IntraSymbols $sender.Text; $sender.Text = "" } })
     $c.SymbolBox = $box; Set-IntraTip $box "SymbolBox"
+    Set-CueText $box (Get-IntraText "Symbol + Enter" "Symbol + Enter")   # 20.7: placeholder
     $add = New-V8Button $Page (Tr "Hinzufügen") 0 ($H - (S 64)) (S 120); $add.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
     $add.Add_Click({ Add-IntraSymbols $script:Intra.SymbolBox.Text; $script:Intra.SymbolBox.Text = "" })
     $del = New-V8Button $Page (Tr "Entfernen") 0 ($H - (S 28)) (S 120); $del.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
@@ -873,14 +881,14 @@ function New-IntraScanPage {
     param($Page, [int]$W, [int]$H)
     $c = $script:Intra
     $s = Get-IntraState
-    $g = New-V8Grid $Page 0 0 $W ($H - (S 184))
+    $g = New-V8Grid $Page 0 0 $W ($H - (S 212))   # 20.7: room for the title of the alert list
     $g.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left, Right"
     foreach ($col in @(@("Symbol", "Symbol", 90), @("Price", "Kurs", 80), @("Change", "Tag", 70), @("Gap", "Gap", 70), @("RelVol", "Rel. Volumen", 80), @("VwapDist", "Abstand VWAP", 90), @("Age", "Kursalter", 80))) { Add-V8Column $g $col[0] $col[1] $col[2] }
     $g.Add_CellDoubleClick({ param($sender, $e) if ($e.RowIndex -ge 0) { (Get-IntraState).Active = [string]$sender.Rows[$e.RowIndex].Cells["Symbol"].Value; Update-IntraSymbolList; Set-IntraPage "Levels" } })
     $c.ScanGrid = $g
     Set-IntraColumnTips $g @{ Symbol = "ScanSymbol"; Price = "ScanPrice"; Change = "ScanChange"; Gap = "ScanGap"; RelVol = "ScanRelVol"; VwapDist = "ScanVwapDist"; Age = "ScanAge" }
     $bottomLeft = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
-    $y = $H - (S 176)
+    $y = $H - (S 204)
     foreach ($def in @(@("AlertsOn", "Alarme, wenn der Kurs eine angehakte Marke erreicht (nur bei offenem Fenster, je Marke einmal am Tag)", 0), @("Sound", "mit Ton", 600))) {
         $cb = New-Object System.Windows.Forms.CheckBox
         $cb.SetBounds((S $def[2]), ($y + (S 2)), (S $(if ($def[2]) { 100 } else { 592 })), (UiPx CheckH)); $cb.Text = Tr $def[1]; $cb.Tag = $def[0]; $cb.Checked = [bool]$s.($def[0]); $cb.Anchor = $bottomLeft
@@ -894,6 +902,8 @@ function New-IntraScanPage {
     $lb.SetBounds(0, ($H - (S 140)), $W, (S 140)); $lb.BackColor = $script:Pal.Input; $lb.ForeColor = $script:Pal.Text; $lb.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
     $lb.IntegralHeight = $false; $lb.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left, Right"
     $Page.Controls.Add($lb); $c.AlertList = $lb
+    $at = New-V8Label $Page (Get-IntraText "Alarme seit dem Öffnen des Fensters" "Alerts since the window was opened") 0 ($H - (S 168)) $W (UiPx LabelH)
+    $at.Font = $fontUiBold; $at.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left, Right"; Set-IntraTip $at "ScanAlertTitle"
     Set-IntraTip $lb "ScanAlertList"
 }
 
@@ -909,6 +919,16 @@ function Show-IntradayWindow {
     $d.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::Sizable
     $d.MaximizeBox = $true; $d.MinimizeBox = $true; $d.ShowInTaskbar = $true
     $d.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
+    # 20.7: Ctrl+1 to Ctrl+5 switch the pages
+    $d.KeyPreview = $true
+    $d.Add_KeyDown({
+        param($sender, $e)
+        if (-not $e.Control -or $e.Alt -or $null -eq $script:Intra) { return }
+        $i = Get-IntraPageKeyIndex ([int]$e.KeyCode)
+        if ($i -lt 0) { return }
+        Set-IntraPage @("Levels", "Calc", "Scan", "Journal", "Learn")[$i]
+        $e.Handled = $true; $e.SuppressKeyPress = $true
+    })
     $cw = $d.ClientSize.Width; $chh = $d.ClientSize.Height
     $script:Intra = @{ Form = $d; Page = "Levels"; Pages = @{}; Tabs = @(); Data = @{}; Filling = $false; LiveBusy = $false; SlowBusy = $false
         LiveAt = [DateTime]::MinValue; LastLive = [DateTime]::MinValue; AlertLines = (New-Object System.Collections.ArrayList); Offline = [bool]$script:IntraOffline; Timer = $null }
@@ -1223,6 +1243,19 @@ function Show-IntraReplayWindow {
     $pn.Add_Resize({ param($sender, $e) $sender.Invalidate() })
     $dlg.Controls.Add($pn); $r.Panel = $pn
     $r.Timer = New-Object System.Windows.Forms.Timer; $r.Timer.Interval = 500
+    # 20.7: keys - Space play/pause, Right one bar, Home start, L / S / C long, short, close
+    $r.KeyMap = @{ ([int][System.Windows.Forms.Keys]::Space) = $r.Play; ([int][System.Windows.Forms.Keys]::Right) = $bStep; ([int][System.Windows.Forms.Keys]::Home) = $bBack
+        ([int][System.Windows.Forms.Keys]::L) = $bLong; ([int][System.Windows.Forms.Keys]::S) = $bShort; ([int][System.Windows.Forms.Keys]::C) = $bClose }
+    $dlg.KeyPreview = $true
+    $dlg.Add_KeyDown({
+        param($sender, $e)
+        $q = $script:IntraReplay
+        if ($null -eq $q -or $e.Control -or $e.Alt -or $sender.ActiveControl -is [System.Windows.Forms.TextBoxBase]) { return }
+        $btn = $q.KeyMap[[int]$e.KeyCode]
+        if ($null -eq $btn) { return }
+        $btn.PerformClick()
+        $e.Handled = $true; $e.SuppressKeyPress = $true
+    })
     $fillDays = {
         $q = $script:IntraReplay; $a = Get-IntraArchive ([string]$q.SymCombo.SelectedItem)
         $q.DayCombo.Items.Clear()
