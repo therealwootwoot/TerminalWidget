@@ -4939,3 +4939,32 @@ Describe "Trading window: candle size of the week (20.3)" {
         ($w60.Levels | Where-Object Key -eq "WeekHigh").Value | Should -Be ($w5.Levels | Where-Object Key -eq "WeekHigh").Value
     }
 }
+
+Describe "Review fixes (20.3.1)" {
+    It "week and month extremes ignore daily bars after the session day (replay of a past day)" {
+        $ds = @(); $day = [datetime]"2026-11-02"
+        while ($day -le [datetime]"2026-11-27") { if ($day.DayOfWeek -notin "Saturday", "Sunday") { $ds += $day.ToString("yyyy-MM-dd") }; $day = $day.AddDays(1) }
+        $n = $ds.Count
+        # the last daily bar (after the replayed day) has an extreme high and low
+        $daily = [pscustomobject]@{ Dates = $ds; Open = @(1..$n | ForEach-Object { 100 }); High = @(1..$n | ForEach-Object { if ($_ -eq $n) { 999 } else { 110 } }); Low = @(1..$n | ForEach-Object { if ($_ -eq $n) { 1 } else { 90 } }); Close = @(1..$n | ForEach-Object { 100 }); Volume = @(1..$n | ForEach-Object { 5 }) }
+        $bars = @(34200, 34500 | ForEach-Object { [pscustomobject]@{ Ts = ([DateTimeOffset]([datetime]"2026-11-25").AddSeconds($_)).ToUnixTimeSeconds() * 1000; Date = "2026-11-25"; Tod = $_; Sess = "R"; Ext = $false; Open = 100; High = 105; Low = 95; Close = 100; Volume = 10 } })
+        $r = Get-IntradayLevels -Chart ([pscustomobject]@{ Bars = $bars; Tp = $null; GmtOffset = 0 }) -Daily $daily -OpeningMinutes 15 -NowSec 0
+        $r.Values.CurWeekHigh | Should -Be 110
+        $r.Values.CurWeekLow | Should -Be 90
+        $r.Values.MonthHigh | Should -Be 110
+        $r.Values.MonthLow | Should -Be 90
+    }
+    It "shows coming earnings within the given days after the last candle" {
+        $ev = @{ "AAPL" = [PSCustomObject]@{ EarningsDate = "2026-12-05"; ExDividendDate = "2027-02-01"; DividendDate = "" } }
+        @(Get-IntraEventMarkers -Events $ev -Symbol "AAPL" -FromDate "2026-11-23" -ToDate "2026-11-27").Count | Should -Be 0
+        $m = @(Get-IntraEventMarkers -Events $ev -Symbol "AAPL" -FromDate "2026-11-23" -ToDate "2026-11-27" -UpcomingDays 14)
+        $m.Count | Should -Be 1
+        $m[0].Upcoming | Should -BeTrue
+        $m[0].Date | Should -Be "2026-12-05"
+    }
+    It "marks dates inside the shown period as not coming" {
+        $ev = @{ "AAPL" = [PSCustomObject]@{ EarningsDate = "2026-11-25"; ExDividendDate = ""; DividendDate = "" } }
+        $m = @(Get-IntraEventMarkers -Events $ev -Symbol "AAPL" -FromDate "2026-11-23" -ToDate "2026-11-27" -UpcomingDays 14)
+        $m[0].Upcoming | Should -BeFalse
+    }
+}

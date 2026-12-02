@@ -467,8 +467,16 @@ function Write-IntraRangeChart {
         $labelQueue += [PSCustomObject]@{ Text = [string]$ov.Label; Color = $p.Warn; X = ($R - (S 130)); Y = ([int]$oy - (S 15)); W = (S 128); H = (S 15) }
     }
     # 20.1.1: dates of earnings and dividends as dotted vertical lines
-    $evMarks = @(Get-IntraEventMarkers -Events $script:Events -Symbol $symR -FromDate ([string]$bars[0].Date) -ToDate ([string]$bars[$bars.Count - 1].Date))
+    $evMarks = @(Get-IntraEventMarkers -Events $script:Events -Symbol $symR -FromDate ([string]$bars[0].Date) -ToDate ([string]$bars[$bars.Count - 1].Date) -UpcomingDays $(if ($Slot.Symbol) { 0 } else { 14 }))   # not in the replay
+    $upY = $top + (S 2)
     foreach ($em in $evMarks) {
+        if ($em.Upcoming) {
+            # 20.3.1: coming dates (next 14 days) as a note at the right edge
+            $dtx = [DateTime]::ParseExact($em.Date, "yyyy-MM-dd", [System.Globalization.CultureInfo]::InvariantCulture)
+            $labelQueue += [PSCustomObject]@{ Text = ("{0} {1}" -f (Get-IntraText $em.De $em.En), $dtx.ToString("dd.MM.")); Color = $p.Warn; X = ($R - (S 130)); Y = $upY; W = (S 128); H = (S 15) }
+            $upY += S 16
+            continue
+        }
         $ix = -1; for ($i = 0; $i -lt $bars.Count; $i++) { if ([string]$bars[$i].Date -eq $em.Date) { $ix = $i; break } }
         if ($ix -lt 0) { continue }
         $evx = [float]($L + $slotW * $ix)

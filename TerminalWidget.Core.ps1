@@ -8924,6 +8924,7 @@ function Get-WhatsNewItems {
         @("18.0", "Intraday (Lernen)", "Eigenes Fenster: Kursmarken, Risikorechner, Scanner mit Alarmen und Journal. Zum Lernen, ohne Orders und ohne Signale. Menü Extras oder Befehl INTRA.", "Intraday"),
         @("19.0", "Intraday ausgebaut", "Eigene Kursmarken (Linie, Zone, Trendlinie, Notiz) mit Alarm, Alarme für relatives Volumen und Verlustlimit, Auswertung (Wochenrückblick, Regelverstöße), Replay vergangener Tage mit Übungs-Trades.", "Intraday"),
         @("20.1.1", "Handel (Lernen): Wochen- und Monatslinien, ATR-Stop, Vorlagen", "Das Intraday-Fenster heißt jetzt Handel (Lernen, auch per Befehl HANDEL). Neu: Wochenhoch/-tief, Monatshoch/-tief und Vormonatslinien als Linien und in der Tabelle (Alarm nur für Vorperioden); Etiketten überlappen nicht mehr, Ausreißer-Kerzen werden ausgeblendet; Werte aus Depot und Beobachtung per Rechtsklick auf die Symbolliste; Stop aus ATR(14) im Rechner; Setup-Vorlagen mit eigener Checkliste; Termine (Zahlen, Ex-Tag) und eigene Trendlinien in Woche und Monat; Replay auch als Wochenansicht.", "Intraday"),
+        @("20.3.1", "Korrekturen nach der Durchsicht", "Replay: Wochen- und Monatshoch nutzen keine Tage nach dem abgespielten Tag mehr. Termine (Zahlen, Ex-Tag) der nächsten 14 Tage stehen jetzt rechts oben in Woche und Monat. Setup-Vorlage: (keine Vorlage) leert auch das Setup-Wort.", "Intraday"),
         @("20.3", "Woche in 15 Min oder 1 Std", "Im Fenster Handel hat die Woche jetzt eine Kerzengröße: 5 Min, 15 Min (Standard) oder 1 Std, oben rechts neben Tag / Woche / Monat. Stundenkerzen beginnen mit der Börseneröffnung. Auch im Replay als Woche wählbar.", "Intraday"),
         @("20.2", "Einheitliche Oberfläche", "Gemeinsame Regeln für Farben, Abstände und Schrift. Das Fenster Handel hat Reiter links und den Zeitraum-Schalter rechts, gleiche Abstände auf allen Seiten, Hauptknöpfe in der Akzentfarbe; Warnbalken mit lesbarer Schrift; Text auf Akzent-Knöpfen in allen Designs lesbar.", "Intraday"),
         @("20.0", "Woche und Monat im Intraday-Chart", "Im Intraday-Fenster schaltet 'Tag / Woche / Monat' den Chart um: 5 Handelstage in 5-Minuten-Kerzen oder 22 Tageskerzen, mit Wochen- und Monatshoch/-tief und denen der Vorperiode. Eigene Linien, Zonen und Notizen gelten in jedem Zeitraum.", "Intraday")
@@ -9266,10 +9267,11 @@ function Get-IntradayLevels {
             if ($WithToday -and -not [double]::IsNaN($tdH)) { if ([double]::IsNaN($h) -or $tdH -gt $h) { $h = $tdH }; if ([double]::IsNaN($l) -or $tdL -lt $l) { $l = $tdL } }
             return @($h, $l)
         }
-        $cw = & $range $monday.ToString("yyyy-MM-dd") "9999-12-31" $true
+        # 20.3.1: up to the session day only - in the replay the daily bars also hold the days after it
+        $cw = & $range $monday.ToString("yyyy-MM-dd") $day $true
         $v.CurWeekHigh = [double]$cw[0]; $v.CurWeekLow = [double]$cw[1]
         $m0 = New-Object DateTime ($dt.Year), ($dt.Month), 1
-        $cm = & $range $m0.ToString("yyyy-MM-dd") "9999-12-31" $true
+        $cm = & $range $m0.ToString("yyyy-MM-dd") $day $true
         $v.MonthHigh = [double]$cm[0]; $v.MonthLow = [double]$cm[1]
         $pm = & $range $m0.AddMonths(-1).ToString("yyyy-MM-dd") $m0.ToString("yyyy-MM-dd") $false
         $v.PrevMonthHigh = [double]$pm[0]; $v.PrevMonthLow = [double]$pm[1]
@@ -10369,8 +10371,10 @@ function Get-AtrStopPrice {
 }
 
 function Get-IntraEventMarkers {
-    # earnings / ex-dividend / payment dates of one symbol that fall into [FromDate, ToDate] (yyyy-MM-dd); Events = the widget's event store
-    param($Events, [string]$Symbol, [string]$FromDate, [string]$ToDate)
+    # earnings / ex-dividend / payment dates of one symbol that fall into [FromDate, ToDate] (yyyy-MM-dd); Events = the widget's event store.
+    # 20.3.1: with -UpcomingDays also dates up to that many days after ToDate (Upcoming = $true); the store mostly holds the NEXT
+    # dates, which lie after the last candle, so without this the markers almost never appeared.
+    param($Events, [string]$Symbol, [string]$FromDate, [string]$ToDate, [int]$UpcomingDays = 0)
     $out = @()
     if ($null -eq $Events -or -not $Symbol) { return $out }
     $e = $Events[$Symbol.ToUpperInvariant()]
@@ -10379,8 +10383,15 @@ function Get-IntraEventMarkers {
         $v = [string]$e.($pair[0])
         if ($v.Length -lt 10) { continue }
         $v = $v.Substring(0, 10)
-        if ([string]::CompareOrdinal($v, $FromDate) -lt 0 -or [string]::CompareOrdinal($v, $ToDate) -gt 0) { continue }
-        $out += [PSCustomObject]@{ Date = $v; De = $pair[1]; En = $pair[2] }
+        if ([string]::CompareOrdinal($v, $FromDate) -lt 0) { continue }
+        $up = $false
+        if ([string]::CompareOrdinal($v, $ToDate) -gt 0) {
+            $last = [DateTime]::MinValue
+            if ($UpcomingDays -le 0 -or -not [DateTime]::TryParseExact($ToDate.Substring(0, [math]::Min(10, $ToDate.Length)), "yyyy-MM-dd", [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$last)) { continue }
+            if ([string]::CompareOrdinal($v, $last.AddDays($UpcomingDays).ToString("yyyy-MM-dd")) -gt 0) { continue }
+            $up = $true
+        }
+        $out += [PSCustomObject]@{ Date = $v; De = $pair[1]; En = $pair[2]; Upcoming = $up }
     }
     return $out
 }
