@@ -33,6 +33,7 @@ function Get-IntraState {
         Practice = [bool](& $val "Practice" $true); Instrument = [string](& $val "Instrument" "CFD")
         ProfileByType = @{}; Checklist = $list; Fired = $fired
         Marks = @(Get-IntraMarkList @(& $val "Marks" @())); RelVolThreshold = [double](& $val "RelVolThreshold" 2.0); LossNear = [bool](& $val "LossNear" $true)
+        WeekCandle = (Get-IntraCandleMinutes (& $val "WeekCandle" 15))
     }
     if (& $has "ProfileByType") { foreach ($pp in $raw.ProfileByType.PSObject.Properties) { $script:IntraState.ProfileByType[$pp.Name] = [string]$pp.Value } }
     if (@(5, 15, 30) -notcontains $script:IntraState.OpeningMinutes) { $script:IntraState.OpeningMinutes = 15 }
@@ -47,7 +48,7 @@ function Save-IntraState {
         FeeProfiles = @($s.FeeProfiles); RiskMode = $s.RiskMode; RiskValue = $s.RiskValue; AccountSize = $s.AccountSize; AccountCurrency = $s.AccountCurrency
         MinRewardRisk = $s.MinRewardRisk; DailyLossLimit = $s.DailyLossLimit; Practice = $s.Practice; Instrument = $s.Instrument
         ProfileByType = [PSCustomObject]$s.ProfileByType; Checklist = @($s.Checklist); Fired = @($s.Fired.Keys)
-        RelVolThreshold = $s.RelVolThreshold; LossNear = $s.LossNear
+        RelVolThreshold = $s.RelVolThreshold; LossNear = $s.LossNear; WeekCandle = $s.WeekCandle
         Marks = @($s.Marks | ForEach-Object { [PSCustomObject]@{ Id = $_.Id; Symbol = $_.Symbol; Type = $_.Type; Name = $_.Name; Price = $_.Price; Price2 = $(if ([double]::IsNaN($_.Price2)) { $null } else { $_.Price2 }); Ts1 = $_.Ts1; Ts2 = $_.Ts2; Text = $_.Text; Alert = $_.Alert } })
     })
 }
@@ -398,7 +399,7 @@ function Write-IntraRangeChart {
     param($G, [int]$W, [int]$H, $Slot, [string]$View)
     $p = $script:Pal
     $pv = $null
-    if ($null -ne $Slot.Levels) { $pv = Get-IntraPeriodView -Chart $Slot.Chart -History $Slot.History -Daily $Slot.Daily -View $View -SessionDate ([string]$Slot.Levels.SessionDate) }
+    if ($null -ne $Slot.Levels) { $pv = Get-IntraPeriodView -Chart $Slot.Chart -History $Slot.History -Daily $Slot.Daily -View $View -SessionDate ([string]$Slot.Levels.SessionDate) -CandleMinutes $(if ($null -ne $Slot.CandleMinutes) { [int]$Slot.CandleMinutes } else { [int](Get-IntraState).WeekCandle }) }
     if ($null -eq $pv -or @($pv.Bars).Count -eq 0) {
         Write-OvText $G (Get-IntraText "Für diesen Zeitraum fehlen noch Daten (werden stündlich nachgeladen)" "Data for this period is still loading (refreshed hourly)") $fontUi $p.Muted 0 0 $W $H "Center"; return
     }
@@ -498,7 +499,7 @@ function Write-IntraRangeChart {
     }
     $sepPen.Dispose(); $gb.Dispose(); $rb.Dispose()
     Write-IntraLabelQueue -G $G -Queue $labelQueue
-    $ttl = if ($View -eq "Week") { Get-IntraText "Woche (5 Handelstage, 5-Min-Kerzen, nur reguläre Zeit)" "Week (5 sessions, 5-minute bars, regular hours only)" } else { Get-IntraText "Monat (Tageskerzen)" "Month (daily bars)" }
+    $ttl = if ($View -eq "Week") { (Get-IntraText "Woche (5 Handelstage, {0}, nur reguläre Zeit)" "Week (5 sessions, {0}, regular hours only)") -f (Get-IntraCandleText ([int]$pv.CandleMinutes)) } else { Get-IntraText "Monat (Tageskerzen)" "Month (daily bars)" }
     Write-OvText $G ("{0}  {1}  ({2})" -f (Get-IntraState).Active, $Slot.Chart.Currency, $ttl) $fontUi $p.Muted $L (S 4) ($R - $L) (S 18)
 }
 
@@ -682,7 +683,36 @@ function Set-IntraView {
     if ($null -eq $c) { return }
     $c.View = $View
     foreach ($b in @($c.ViewBtns)) { Set-UiButtonRole -Btn $b -Role $(if ([string]$b.Tag -eq $View) { "SegmentActive" } else { "Segment" }) }
+    Update-IntraCandleButtons
     if ($null -ne $c.Chart) { $c.Chart.Invalidate() }
+}
+
+function Get-IntraCandleText {
+    param([int]$Minutes)
+    if ($Minutes -ge 60) { return (Get-IntraText "1-Std-Kerzen" "1-hour bars") }
+    return ((Get-IntraText "{0}-Min-Kerzen" "{0}-minute bars") -f $Minutes)
+}
+
+function Update-IntraCandleButtons {
+    # 20.3: the candle size only matters for the week chart
+    $c = $script:Intra
+    if ($null -eq $c -or $null -eq $c.CandleBtns) { return }
+    $show = ([string]$c.Page -eq "Levels" -and [string]$c.View -eq "Week")
+    $cur = [int](Get-IntraState).WeekCandle
+    foreach ($b in @($c.CandleBtns)) {
+        $b.Visible = $show
+        Set-UiButtonRole -Btn $b -Role $(if ([int]$b.Tag -eq $cur) { "SegmentActive" } else { "Segment" })
+    }
+}
+
+function Set-IntraWeekCandle {
+    param([int]$Minutes)
+    $s = Get-IntraState
+    $s.WeekCandle = Get-IntraCandleMinutes $Minutes
+    Save-IntraState
+    Update-IntraCandleButtons
+    if ($null -ne $script:Intra -and $null -ne $script:Intra.Chart) { $script:Intra.Chart.Invalidate() }
+    if ($null -ne $script:IntraReplay -and $null -ne $script:IntraReplay.Panel) { $script:IntraReplay.Panel.Invalidate() }
 }
 
 function Set-IntraPage {
@@ -691,6 +721,7 @@ function Set-IntraPage {
     $c.Page = $Page
     foreach ($k in @($c.Pages.Keys)) { $c.Pages[$k].Visible = ($k -eq $Page) }
     foreach ($vb in @($c.ViewBtns)) { $vb.Visible = ($Page -eq "Levels") }   # the period only matters for the chart page
+    Update-IntraCandleButtons
     foreach ($b in $c.Tabs) { Set-UiButtonRole -Btn $b -Role $(if ([string]$b.Tag -eq $Page) { "TabActive" } else { "Tab" }) }
     if ($Page -eq "Calc") { Update-IntraCalc }
     elseif ($Page -eq "Journal") { Update-IntraJournalView }
@@ -812,12 +843,12 @@ function Show-IntradayWindow {
     $m = UiPx Margin; $gap = UiPx Gap; $bh = UiPx ButtonH
     $x = $m
     foreach ($def in @(@("Levels", "Marken"), @("Calc", "Risikorechner"), @("Scan", "Scanner"), @("Journal", "Journal"), @("Learn", "Lernen"))) {
-        $b = New-V8Button $d (Tr $def[1]) $x $m (UiPx TabW) -Role Tab; $b.Tag = $def[0]
+        $b = New-V8Button $d (Tr $def[1]) $x $m (S 112) -Role Tab; $b.Tag = $def[0]   # 20.3: 112 instead of 128, so the candle switch fits
         $b.Add_Click({ param($sender, $e) Set-IntraPage ([string]$sender.Tag) })
         $script:Intra.Tabs += $b
-        $x += (UiPx TabW) + $gap
+        $x += (S 112) + $gap
     }
-    $rpBtn = New-V8Button $d (Get-IntraText "Replay ..." "Replay ...") ($x + (UiPx Section) - $gap) $m (UiPx TabW)
+    $rpBtn = New-V8Button $d (Get-IntraText "Replay ..." "Replay ...") ($x + (UiPx Section) - $gap) $m (S 112)
     $rpBtn.Add_Click({ Show-IntraReplayWindow })
     # v20.0: period of the chart (day / week / month); 20.2: a segmented switch at the right edge
     $script:Intra.View = "Day"; $script:Intra.ViewBtns = @()
@@ -829,6 +860,17 @@ function Show-IntradayWindow {
         $vb.Add_Click({ param($sender, $e) Set-IntraView ([string]$sender.Tag) })
         $script:Intra.ViewBtns += $vb
         $vx += (UiPx SegmentW) + (UiPx XsGap)
+    }
+    # 20.3: candle size of the week (5 Min / 15 Min / 1 Std), left of the period switch, only shown for the week
+    $script:Intra.CandleBtns = @()
+    $cands = @(@(5, "5 Min"), @(15, "15 Min"), @(60, "1 Std"))
+    $cx = $cw - $m - $views.Count * (UiPx SegmentW) - ($views.Count - 1) * (UiPx XsGap) - (UiPx Section) - $cands.Count * (UiPx SegmentW) - ($cands.Count - 1) * (UiPx XsGap)
+    foreach ($cd in $cands) {
+        $cbn = New-V8Button $d (Tr $cd[1]) $cx $m (UiPx SegmentW) -Role Segment; $cbn.Tag = [int]$cd[0]
+        $cbn.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Right"
+        $cbn.Add_Click({ param($sender, $e) Set-IntraWeekCandle ([int]$sender.Tag) })
+        $script:Intra.CandleBtns += $cbn
+        $cx += (UiPx SegmentW) + (UiPx XsGap)
     }
     $top = $m + $bh + $gap
     $banner = New-Object System.Windows.Forms.Label
@@ -872,7 +914,7 @@ function Show-IntradayWindow {
 
 foreach ($pair in @(
     @('Intraday (Lernen)', 'Intraday (learning)'), @('Intraday (Lernen) ...', 'Intraday (learning) ...'), @('Marken', 'Levels'), @('Marke', 'Level'), @('Risikorechner', 'Risk calculator'), @('Lernen', 'Learn'), @('Hinzufügen', 'Add'), @('Entfernen', 'Remove'),
-    @('Abstand', 'Distance'), @('Eröffnungsspanne:', 'Opening range:'), @('Tag', 'Day'), @('Stop aus ATR setzen', 'Set stop from ATR'), @('Stop-Abstand in ATR', 'Stop distance in ATR'), @('Woche', 'Week'), @('Monat', 'Month'), @('Rel. Volumen', 'Rel. volume'), @('Abstand VWAP', 'From VWAP'), @('Kursalter', 'Price age'),
+    @('Abstand', 'Distance'), @('Eröffnungsspanne:', 'Opening range:'), @('Tag', 'Day'), @('Stop aus ATR setzen', 'Set stop from ATR'), @('Stop-Abstand in ATR', 'Stop distance in ATR'), @('Woche', 'Week'), @('Monat', 'Month'), @('1 Std', '1 h'), @('Kerzen', 'Candles'), @('Rel. Volumen', 'Rel. volume'), @('Abstand VWAP', 'From VWAP'), @('Kursalter', 'Price age'),
     @('Alarme, wenn der Kurs eine angehakte Marke erreicht (nur bei offenem Fenster, je Marke einmal am Tag)', 'Alerts when the price reaches a ticked level (only while the window is open, once per level and day)'), @('mit Ton', 'with sound'), @('Quellentest speichern ...', 'Save source test ...')
 )) { if (-not $script:EnText.ContainsKey($pair[0])) { $script:EnText[$pair[0]] = $pair[1] } }
 
@@ -1018,7 +1060,7 @@ function Update-IntraReplayView {
     $scan = Get-IntradayScan -Chart $chart -Levels $levels -History $r.History
     $overlay = @()
     if ($null -ne $r.Open) { $overlay += @{ Price = [double]$r.Open.EntryPrice; Label = ("{0} {1:N2}" -f $r.Open.Direction, $r.Open.EntryPrice) } }
-    $r.Slot = @{ Chart = $chart; Daily = $r.Daily; History = $null; Levels = $levels; Scan = $scan; Overlay = $overlay; Symbol = $r.Symbol; View = $(if ($r.WeekMode) { "Week" } else { "Day" }) }
+    $r.Slot = @{ Chart = $chart; Daily = $r.Daily; History = $null; Levels = $levels; Scan = $scan; Overlay = $overlay; Symbol = $r.Symbol; View = $(if ($r.WeekMode) { "Week" } else { "Day" }); CandleMinutes = [int]$r.Candle }
     if (-not $r.WeekMode) { $r.Slot.History = $r.History }
     $r.Panel.Invalidate()
     $tod = if ($null -ne $last) { [int]$last.Tod } else { 0 }
@@ -1040,7 +1082,9 @@ function Set-IntraReplayDay {
     $slot = Get-IntraSlot $sym
     $bars = @(Get-IntraArchiveBars -Days $a.Days -Date $day)
     # 20.1.1: week view = the four sessions before the day are shown complete, the chosen day is replayed bar by bar
-    $r.WeekMode = ([string]$r.ViewCombo.SelectedItem -eq "Woche")
+    # 20.3: "Woche 15 Min" etc. - the candle size of the week; the replayed day is cut into candles from the visible bars only
+    $r.WeekMode = ([int]$r.ViewCombo.SelectedIndex -gt 0)
+    $r.Candle = @(5, 5, 15, 60)[[math]::Max(0, $r.ViewCombo.SelectedIndex)]
     $offset = 0
     if ($r.WeekMode) {
         $pre = New-Object System.Collections.Generic.List[object]
@@ -1075,11 +1119,11 @@ function Show-IntraReplayWindow {
     $r = $script:IntraReplay
     # 20.2: one tool row after the UI rules - inputs centred on the 28 px buttons, 8 px gaps, a wider gap before the trade buttons
     $m = UiPx Margin
-    $rx = Get-UiRowPositions -X $m -Widths @((S 112), (S 128), (S 80), (S 92), (S 92), (S 92), (S 80), (S 80), (S 80), (S 92)) -Gap (UiPx Gap)
+    $rx = Get-UiRowPositions -X $m -Widths @((S 112), (S 128), (S 120), (S 92), (S 92), (S 92), (S 80), (S 80), (S 80), (S 92)) -Gap (UiPx Gap)
     $iy = $m + (S 2)
     $r.SymCombo = New-V8Combo $dlg $archived $(if ($archived -contains $s.Active) { $s.Active } else { $archived[0] }) $rx[0] $iy (S 112)
     $r.DayCombo = New-V8Combo $dlg @() "" $rx[1] $iy (S 128)
-    $r.ViewCombo = New-V8Combo $dlg @("Tag", "Woche") "Tag" $rx[2] $iy (S 80)
+    $r.ViewCombo = New-V8Combo $dlg @((Tr "Tag"), ((Tr "Woche") + " 5 Min"), ((Tr "Woche") + " 15 Min"), ((Tr "Woche") + " " + (Tr "1 Std"))) (Tr "Tag") $rx[2] $iy (S 120)
     $r.Play = New-V8Button $dlg (Tr "Start") $rx[3] $m (S 92) -Role Primary
     $bStep = New-V8Button $dlg (Tr "Schritt") $rx[4] $m (S 92)
     $bBack = New-V8Button $dlg (Tr "Anfang") $rx[5] $m (S 92)

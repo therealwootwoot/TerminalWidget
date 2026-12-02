@@ -4876,3 +4876,66 @@ Describe "Shared UI rules (20.2, stage 8)" {
         $bad -join "; " | Should -Be ""
     }
 }
+
+Describe "Trading window: candle size of the week (20.3)" {
+    BeforeAll {
+        function New-CandleTestBars([string]$Date, [int]$Count, [double]$Start = 100) {
+            # $Count regular 5-minute bars from 9:30, each 1 higher than the one before
+            $out = @()
+            for ($i = 0; $i -lt $Count; $i++) {
+                $tod = 34200 + $i * 300; $o = $Start + $i
+                $out += [pscustomobject]@{ Ts = ([DateTimeOffset]([datetime]$Date).AddSeconds($tod)).ToUnixTimeSeconds() * 1000; Date = $Date; Tod = $tod; Sess = "R"; Ext = $false; Open = $o; High = $o + 2; Low = $o - 1; Close = $o + 0.5; Volume = 10 }
+            }
+            return $out
+        }
+    }
+    It "keeps only 5, 15 and 60 minutes (anything else becomes 15)" {
+        Get-IntraCandleMinutes 5 | Should -Be 5
+        Get-IntraCandleMinutes "60" | Should -Be 60
+        Get-IntraCandleMinutes 30 | Should -Be 15
+        Get-IntraCandleMinutes $null | Should -Be 15
+        Get-IntraCandleMinutes "x" | Should -Be 15
+    }
+    It "builds 15-minute candles from three 5-minute bars each (open, high, low, close, volume)" {
+        $c = @(ConvertTo-IntraCandles -Bars (New-CandleTestBars "2026-11-23" 6) -Minutes 15)
+        $c.Count | Should -Be 2
+        $c[0].Open | Should -Be 100
+        $c[0].Close | Should -Be 102.5
+        $c[0].High | Should -Be 104
+        $c[0].Low | Should -Be 99
+        $c[0].Volume | Should -Be 30
+        $c[0].Tod | Should -Be 34200
+        $c[1].Tod | Should -Be 35100
+        $c[1].Open | Should -Be 103
+    }
+    It "starts hourly candles at the session open (9:30-10:30) and keeps days apart" {
+        $bars = @(New-CandleTestBars "2026-11-23" 13) + @(New-CandleTestBars "2026-11-24" 3 200)
+        $c = @(ConvertTo-IntraCandles -Bars $bars -Minutes 60)
+        $c.Count | Should -Be 3
+        $c[0].Volume | Should -Be 120
+        $c[1].Tod | Should -Be 37800
+        $c[1].Open | Should -Be 112
+        $c[2].Date | Should -Be "2026-11-24"
+        $c[2].Open | Should -Be 200
+    }
+    It "returns the bars unchanged for 5 minutes and nothing for no bars" {
+        @(ConvertTo-IntraCandles -Bars (New-CandleTestBars "2026-11-23" 4) -Minutes 5).Count | Should -Be 4
+        @(ConvertTo-IntraCandles -Bars @() -Minutes 15).Count | Should -Be 0
+    }
+    It "uses only the bars it is given (a replay never sees later prices in a candle)" {
+        $all = New-CandleTestBars "2026-11-23" 6
+        $part = @(ConvertTo-IntraCandles -Bars @($all[0..3]) -Minutes 15)
+        $part.Count | Should -Be 2
+        $part[1].Close | Should -Be 103.5
+        $part[1].High | Should -Be 105
+    }
+    It "week view: candles in the chosen size, levels unchanged" {
+        $hist = [pscustomobject]@{ Bars = @(New-CandleTestBars "2026-11-23" 12) + @(New-CandleTestBars "2026-11-24" 12 150) }
+        $w5 = Get-IntraPeriodView -Chart $null -History $hist -Daily $null -View Week -SessionDate "2026-11-24"
+        $w60 = Get-IntraPeriodView -Chart $null -History $hist -Daily $null -View Week -SessionDate "2026-11-24" -CandleMinutes 60
+        @($w5.Bars).Count | Should -Be 24
+        @($w60.Bars).Count | Should -Be 2
+        $w60.CandleMinutes | Should -Be 60
+        ($w60.Levels | Where-Object Key -eq "WeekHigh").Value | Should -Be ($w5.Levels | Where-Object Key -eq "WeekHigh").Value
+    }
+}

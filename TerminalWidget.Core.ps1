@@ -8924,6 +8924,7 @@ function Get-WhatsNewItems {
         @("18.0", "Intraday (Lernen)", "Eigenes Fenster: Kursmarken, Risikorechner, Scanner mit Alarmen und Journal. Zum Lernen, ohne Orders und ohne Signale. Menü Extras oder Befehl INTRA.", "Intraday"),
         @("19.0", "Intraday ausgebaut", "Eigene Kursmarken (Linie, Zone, Trendlinie, Notiz) mit Alarm, Alarme für relatives Volumen und Verlustlimit, Auswertung (Wochenrückblick, Regelverstöße), Replay vergangener Tage mit Übungs-Trades.", "Intraday"),
         @("20.1.1", "Handel (Lernen): Wochen- und Monatslinien, ATR-Stop, Vorlagen", "Das Intraday-Fenster heißt jetzt Handel (Lernen, auch per Befehl HANDEL). Neu: Wochenhoch/-tief, Monatshoch/-tief und Vormonatslinien als Linien und in der Tabelle (Alarm nur für Vorperioden); Etiketten überlappen nicht mehr, Ausreißer-Kerzen werden ausgeblendet; Werte aus Depot und Beobachtung per Rechtsklick auf die Symbolliste; Stop aus ATR(14) im Rechner; Setup-Vorlagen mit eigener Checkliste; Termine (Zahlen, Ex-Tag) und eigene Trendlinien in Woche und Monat; Replay auch als Wochenansicht.", "Intraday"),
+        @("20.3", "Woche in 15 Min oder 1 Std", "Im Fenster Handel hat die Woche jetzt eine Kerzengröße: 5 Min, 15 Min (Standard) oder 1 Std, oben rechts neben Tag / Woche / Monat. Stundenkerzen beginnen mit der Börseneröffnung. Auch im Replay als Woche wählbar.", "Intraday"),
         @("20.2", "Einheitliche Oberfläche", "Gemeinsame Regeln für Farben, Abstände und Schrift. Das Fenster Handel hat Reiter links und den Zeitraum-Schalter rechts, gleiche Abstände auf allen Seiten, Hauptknöpfe in der Akzentfarbe; Warnbalken mit lesbarer Schrift; Text auf Akzent-Knöpfen in allen Designs lesbar.", "Intraday"),
         @("20.0", "Woche und Monat im Intraday-Chart", "Im Intraday-Fenster schaltet 'Tag / Woche / Monat' den Chart um: 5 Handelstage in 5-Minuten-Kerzen oder 22 Tageskerzen, mit Wochen- und Monatshoch/-tief und denen der Vorperiode. Eigene Linien, Zonen und Notizen gelten in jedem Zeitraum.", "Intraday")
     )
@@ -10218,11 +10219,51 @@ function New-IntraPeriodLevel {
     return @([PSCustomObject]@{ Key = $Key; De = $De; En = $En; Value = $Value })
 }
 
+function Get-IntraCandleMinutes {
+    # 20.3: candle sizes of the week view; anything else falls back to 15 minutes
+    param($Value)
+    $v = 0
+    if (-not [int]::TryParse([string]$Value, [ref]$v)) { return 15 }
+    if (@(5, 15, 60) -contains $v) { return $v }
+    return 15
+}
+
+function ConvertTo-IntraCandles {
+    # 20.3: 5-minute bars -> bigger candles (15 or 60 minutes) per day. Buckets start at the session open
+    # (the earliest time of day in the bars, e.g. 9:30 -> 9:30-10:30), so the first hour is a full one.
+    # Open = first, Close = last, High / Low = extremes, Volume = sum. Only the given bars are used, so a
+    # replay that hands over the visible bars never sees later prices in a candle.
+    param([array]$Bars, [int]$Minutes = 15)
+    $list = @(@($Bars) | Where-Object { $null -ne $_ })
+    if ($Minutes -le 5 -or $list.Count -eq 0) { return $list }
+    $step = $Minutes * 60
+    $anchor = [int]($list | Measure-Object -Property Tod -Minimum).Minimum
+    $out = New-Object System.Collections.Generic.List[object]
+    $cur = $null; $curKey = ""
+    foreach ($b in @($list | Sort-Object { [long]$_.Ts })) {
+        $slotNo = [int][math]::Floor(([int]$b.Tod - $anchor) / [double]$step)
+        $key = "{0}|{1}" -f [string]$b.Date, $slotNo
+        if ($key -ne $curKey) {
+            if ($null -ne $cur) { $out.Add($cur) }
+            $curKey = $key
+            $cur = [PSCustomObject]@{ Ts = [long]$b.Ts; Date = [string]$b.Date; Tod = [int]($anchor + $slotNo * $step); Sess = [string]$b.Sess; Ext = [bool]$b.Ext
+                Open = [double]$b.Open; High = [double]$b.High; Low = [double]$b.Low; Close = [double]$b.Close; Volume = [double]$b.Volume; Count = 1 }
+        } else {
+            if ([double]$b.High -gt $cur.High) { $cur.High = [double]$b.High }
+            if ([double]$b.Low -lt $cur.Low) { $cur.Low = [double]$b.Low }
+            $cur.Close = [double]$b.Close; $cur.Volume += [double]$b.Volume; $cur.Count++
+        }
+    }
+    if ($null -ne $cur) { $out.Add($cur) }
+    return $out.ToArray()
+}
+
 function Get-IntraPeriodView {
     # Day: not handled here (the day chart uses the live bars). Week: the last 5 sessions of regular 5-minute bars
     # (history + live), levels = this week's high/low and the previous week's high/low from the daily bars.
     # Month: the last 22 daily bars, levels = this month's and the previous month's high/low.
-    param($Chart, $History, $Daily, [string]$View, [string]$SessionDate)
+    # 20.3: CandleMinutes (5, 15 or 60) sets the candle size of the week; levels always come from the 5-minute bars
+    param($Chart, $History, $Daily, [string]$View, [string]$SessionDate, [int]$CandleMinutes = 5)
     $lvl = @()
     $dayOf = { param([string]$s) $o = [DateTime]::MinValue; if ([DateTime]::TryParseExact($s.Substring(0, 10), "yyyy-MM-dd", [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$o)) { return $o }; return $null }
     $sd = if ($SessionDate) { & $dayOf $SessionDate } else { $null }
@@ -10256,7 +10297,9 @@ function Get-IntraPeriodView {
             $lvl += @(New-IntraPeriodLevel -Key "PrevWeekHigh" -De "Vorwochenhoch" -En "Prev. week high" -Value ($ph))
             $lvl += @(New-IntraPeriodLevel -Key "PrevWeekLow" -De "Vorwochentief" -En "Prev. week low" -Value ($pl))
         }
-        return [PSCustomObject]@{ View = "Week"; Bars = $bars; Levels = $lvl; Dates = $dates }
+        $cm = Get-IntraCandleMinutes $CandleMinutes
+        if ($cm -gt 5) { $bars = @(ConvertTo-IntraCandles -Bars $bars -Minutes $cm) }
+        return [PSCustomObject]@{ View = "Week"; Bars = $bars; Levels = $lvl; Dates = $dates; CandleMinutes = $cm }
     }
     if ($View -eq "Month") {
         if ($null -eq $Daily -or @($Daily.Dates).Count -eq 0) { return $null }
