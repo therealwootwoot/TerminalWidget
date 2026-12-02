@@ -1308,6 +1308,7 @@ function Get-HealthChecks {
     # v5.5: start time, memory, polling load
     if ($null -ne $script:StartupMs) { & $add "Startzeit" $(if ([int]$script:StartupMs -gt 15000) { "WARN" } else { "INFO" }) ("{0:N1} s bis zum Fenster" -f ([int]$script:StartupMs / 1000.0)) }
     if ($script:StartupParts) { & $add "Startzeit je Teil" "INFO" ($script:StartupParts -join ", ") }
+    if ($script:CorePartTimes) { & $add "Startzeit Rechenkern" "INFO" ($script:CorePartTimes -join ", ") }
     try {
         $pr0 = [System.Diagnostics.Process]::GetCurrentProcess()
         $mb = $pr0.WorkingSet64 / 1MB

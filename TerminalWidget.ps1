@@ -651,7 +651,7 @@ $script:MainScriptPath = $PSCommandPath   # V7.0: parts in ui\ must not use $PSC
 $script:CorePath = Join-Path $script:ScriptDir "TerminalWidget.Core.ps1"
 if (-not (Test-Path $script:CorePath)) {
     [System.Windows.Forms.MessageBox]::Show(
-        "TerminalWidget.Core.ps1 fehlt.`r`n`r`nDie Datei muss im selben Ordner liegen wie das Widget-Skript:`r`n$($script:ScriptDir)",
+        "TerminalWidget.Core.ps1 fehlt.`r`n`r`nDie Datei und der Ordner core müssen im selben Ordner liegen wie das Widget-Skript:`r`n$($script:ScriptDir)",
         "Terminal Widget", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
     exit 1
 }
@@ -659,7 +659,7 @@ try {
     . $script:CorePath
 } catch {
     [System.Windows.Forms.MessageBox]::Show(
-        "TerminalWidget.Core.ps1 konnte nicht geladen werden:`r`n$($_.Exception.Message)`r`n`r`nBitte die Dateien des Widgets erneut kopieren (Core und Widget müssen dieselbe Version haben).",
+        "TerminalWidget.Core.ps1 konnte nicht geladen werden:`r`n$($_.Exception.Message)`r`n`r`nBitte die Dateien des Widgets erneut kopieren, mit den Ordnern core und ui (Core und Widget müssen dieselbe Version haben).",
         "Terminal Widget", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
     exit 1
 }
@@ -671,7 +671,7 @@ if (-not (Get-Command Get-LayoutNames -ErrorAction SilentlyContinue)) {
 }
 
 Set-StartStep "Core" "Lade Einstellungen ..."
-$script:AppVersion    = "20.3.2"
+$script:AppVersion    = "20.4"
 $script:SchemaVersion = 5
 $script:AppTitle      = "Terminal Widget v$($script:AppVersion)"
 
@@ -1868,13 +1868,16 @@ function Get-StartPartText {
     }
 }
 Write-WidgetLog ("Startup: main script ready after {0} ms" -f $script:StartWatch.ElapsedMilliseconds)
+# 20.4: the Core is split into core\*.ps1; load time per part (also in HEALTH)
+if ($script:CorePartTimes) { Write-WidgetLog ("Startup: core parts " + ($script:CorePartTimes -join ", ")) }
 Write-WidgetLog ("Startup: splash {0}" -f $(if ($script:SplashInfo) { $script:SplashInfo } else { "not started (ui\00-Start.ps1 missing?)" }))
 # v17.1: rarely used parts are loaded the first time one of their functions is called
 # (stubs with the same names load the part, then call the real function). They only
 # define functions and $script: values, so loading them later changes nothing else.
 # After the window is shown, the rest is loaded in the background one part per second.
 $script:LazyParts = [ordered]@{}
-foreach ($lz in @("08-Analysis", "11-System", "12g-PositionChart", "12h-WhatsNew", "12j-Intraday", "12k-IntradayTrade")) { $script:LazyParts[$lz] = @{ Loaded = $false } }
+# 20.4: 09-Dialogs joins them (only functions and one-line start values; dialogs open on demand)
+foreach ($lz in @("08-Analysis", "09-Dialogs", "11-System", "12g-PositionChart", "12h-WhatsNew", "12j-Intraday", "12k-IntradayTrade")) { $script:LazyParts[$lz] = @{ Loaded = $false } }
 function Import-LazyPart {
     param([string]$Name, [string]$By = "")
     $lp = $script:LazyParts[$Name]

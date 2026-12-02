@@ -14,4 +14,9 @@ if not exist "%~dp0TerminalWidget.Core.ps1" (
   pause
   exit /b 1
 )
+if not exist "%~dp0core\01-Market.ps1" (
+  echo Folder core not found in %~dp0 - copy it together with the scripts
+  pause
+  exit /b 1
+)
 start "" /min "%PSEXE%" -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "%~dp0TerminalWidget.ps1"

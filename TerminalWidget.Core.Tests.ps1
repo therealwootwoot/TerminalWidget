@@ -4968,3 +4968,65 @@ Describe "Review fixes (20.3.1)" {
         $m[0].Upcoming | Should -BeFalse
     }
 }
+
+Describe "Core structure (20.4)" {
+    BeforeAll {
+        $script:CoreFolder = Join-Path $PSScriptRoot "core"
+        function Get-TopStatements {
+            param([string]$Path)
+            $tk = $null; $er = $null
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$tk, [ref]$er)
+            return @($ast.EndBlock.Statements)
+        }
+    }
+    It "loads every part listed in the loader, and every core file is listed" {
+        $files = @(Get-ChildItem -Path $script:CoreFolder -Filter *.ps1 | ForEach-Object { $_.BaseName } | Sort-Object)
+        $files.Count | Should -Be 13
+        (@($script:CoreParts | Sort-Object) -join ",") | Should -Be ($files -join ",")
+        $script:CorePartTimes.Count | Should -Be $script:CoreParts.Count
+    }
+    It "core files hold only functions and one-line `$script: start values" {
+        $bad = @()
+        foreach ($f in Get-ChildItem -Path $script:CoreFolder -Filter *.ps1) {
+            foreach ($s in (Get-TopStatements $f.FullName)) {
+                if ($s -is [System.Management.Automation.Language.FunctionDefinitionAst]) { continue }
+                if ($s.Extent.Text -match '^\$script:\w+\s*=' -and ($s.Extent.Text -notmatch '^\$script:\w+\s*=.*\$(?!null|true|false)\w')) { continue }
+                $bad += ("{0}:{1}" -f $f.Name, $s.Extent.StartLineNumber)
+            }
+        }
+        $bad | Should -BeNullOrEmpty
+    }
+    It "defines no function twice across the core files" {
+        $names = foreach ($f in Get-ChildItem -Path $script:CoreFolder -Filter *.ps1) {
+            Get-TopStatements $f.FullName | Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] } | ForEach-Object { $_.Name }
+        }
+        @($names).Count | Should -BeGreaterThan 500
+        @($names | Group-Object | Where-Object { $_.Count -gt 1 } | ForEach-Object { $_.Name }) | Should -BeNullOrEmpty
+    }
+    It "parts loaded on demand do not redefine a function of another part" {
+        $main = Get-Content -Path (Join-Path $PSScriptRoot "TerminalWidget.ps1") -Raw
+        $m = [regex]::Match($main, 'foreach \(\$lz in @\(([^)]*)\)\)')
+        $m.Success | Should -BeTrue
+        $lazy = @([regex]::Matches($m.Groups[1].Value, '"([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+        $lazy | Should -Contain "09-Dialogs"
+        $owner = @{}
+        $files = @(Get-Item (Join-Path $PSScriptRoot "TerminalWidget.ps1")) + @(Get-ChildItem -Path (Join-Path $PSScriptRoot "ui") -Filter *.ps1) + @(Get-ChildItem -Path $script:CoreFolder -Filter *.ps1)
+        $clash = @()
+        foreach ($f in $files) {
+            foreach ($s in (Get-TopStatements $f.FullName)) {
+                if ($s -isnot [System.Management.Automation.Language.FunctionDefinitionAst]) { continue }
+                if ($owner.ContainsKey($s.Name) -and $owner[$s.Name] -ne $f.BaseName -and (($lazy -contains $f.BaseName) -or ($lazy -contains $owner[$s.Name]))) { $clash += ("{0} ({1}, {2})" -f $s.Name, $owner[$s.Name], $f.BaseName) }
+                $owner[$s.Name] = $f.BaseName
+            }
+        }
+        $clash | Should -BeNullOrEmpty
+    }
+    It "parts loaded on demand set start values only in one-line `$script: lines" {
+        # Register-LazyPart runs only those lines at start; anything else would wait until first use
+        foreach ($n in @("08-Analysis", "09-Dialogs", "11-System", "12g-PositionChart", "12h-WhatsNew")) {
+            $bad = @(Get-TopStatements (Join-Path (Join-Path $PSScriptRoot "ui") "$n.ps1") | Where-Object {
+                    $_ -isnot [System.Management.Automation.Language.FunctionDefinitionAst] -and -not ($_.Extent.Text -match '^\$script:\w+\s*=' -and $_.Extent.StartLineNumber -eq $_.Extent.EndLineNumber) })
+            @($bad | ForEach-Object { "{0}:{1}" -f $n, $_.Extent.StartLineNumber }) | Should -BeNullOrEmpty
+        }
+    }
+}

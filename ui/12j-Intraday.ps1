@@ -1,5 +1,5 @@
 ﻿# TerminalWidget UI part 12j (intraday learning window, 18.0: data, levels, chart, scanner, alerts) - dot-sourced by TerminalWidget.ps1 in order, same scope as the main script.
-# Keep UTF-8 with BOM. Pure logic: TerminalWidget.Core.ps1, section "v18.0". The window places no orders.
+# Keep UTF-8 with BOM. Pure logic: core\13-Trading.ps1. The window places no orders.
 
 $script:Intra = $null
 $script:IntraState = $null
