@@ -1,6 +1,6 @@
 ﻿# ==============================================================================
 # v15.1 - v17.0: additions after the joint test of 15.0 (2026-11-30).
-# Pure logic lives in TerminalWidget.Core.ps1 (section "v15.1+"); this part holds UI glue.
+# Pure logic lives in core\*.ps1 (loaded by TerminalWidget.Core.ps1); this part holds UI glue.
 # ==============================================================================
 
 function Get-BookedShares {
