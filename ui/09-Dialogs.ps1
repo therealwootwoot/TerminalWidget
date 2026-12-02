@@ -2119,6 +2119,7 @@ function Invoke-TerminalCommand {
                 Set-TransientStatus ("Design: {0}" -f $script:Config.UiStyle) 3
             }
             "HEALTH" { Show-HealthReport }
+            "QUELLEN" { Show-SourceReport }
             "PROV"   { Test-Providers }
             "IMG"    {
                 # IMG = chart to the clipboard, IMG SAVE, IMG WIN (whole window), IMG WIN SAVE

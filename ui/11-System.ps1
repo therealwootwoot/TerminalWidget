@@ -1292,6 +1292,10 @@ function Get-HealthChecks {
     $fresh = @($script:QuoteStore.Values | Where-Object { $null -ne $_ -and -not [bool]$_.FromCache }).Count
     $st = if ($nq -eq 0) { "WARN" } elseif ($fresh -eq 0) { "WARN" } else { "OK" }
     & $add "Datenquelle (Yahoo)" $st ("{0} Kurse, davon {1} live, {2} aus dem Cache" -f $nq, $fresh, ($nq - $fresh))
+    # 20.8: sources with 3 or more failures in a row (details: ? > Datenquellen)
+    $srcBad = @(Get-SourceRows -Stats $script:SourceStats -Now (Get-Date) | Where-Object { $_.State -eq "ERR" })
+    if ($srcBad.Count -gt 0) { & $add "Datenquellen" "WARN" ("gestört: {0} (Details: ? > Datenquellen)" -f (@($srcBad | ForEach-Object { $_.Name }) -join ", ")) }
+    elseif (@($script:SourceStats.Keys).Count -gt 0) { & $add "Datenquellen" "OK" ("{0} Quellen antworten" -f @($script:SourceStats.Keys).Count) }
     # fonts
     & $add "Symbol-Schrift" $(if ($script:IconFont) { "OK" } else { "WARN" }) $(if ($script:IconFont) { [string]$script:IconFont } else { "nicht gefunden - Knöpfe zeigen Text" })
     $monoOk = ([string]$script:Config.MonoFont -eq "Consolas" -or $script:InstalledFonts -contains [string]$script:Config.MonoFont)
@@ -1330,6 +1334,13 @@ function Get-HealthChecks {
     return $checks.ToArray()
 }
 
+function Show-SourceReport {
+    # 20.8: answers per data source since the start of the widget
+    $txt = Format-SourceReport -Stats $script:SourceStats -Now (Get-Date) -Since $script:SourceSince
+    if ($script:SmokeMode) { Write-WidgetLog ("QUELLEN`r`n" + $txt); return }
+    Show-HelpTextDialog -Title ("{0} - {1}" -f (Tr "Datenquellen"), $script:AppTitle) -Text $txt
+}
+
 function Show-HealthReport {
     $txt = Format-HealthReport -Checks (Get-HealthChecks) -Title (Tr "Zustand")
     $script:LastHealthText = $txt
@@ -1355,6 +1366,7 @@ function Export-Diagnostics {
         if (Test-Path $script:LogPath) { Copy-Item -Path $script:LogPath -Destination (Join-Path $tmp "widget.log") -Force }
         [IO.File]::WriteAllText((Join-Path $tmp "config-ohne-zugangsdaten.json"), ((Get-DiagnosticConfig $script:Config) | ConvertTo-Json -Depth 8), $utf8)
         [IO.File]::WriteAllText((Join-Path $tmp "zustand.txt"), (Format-HealthReport -Checks (Get-HealthChecks)), $utf8)
+        [IO.File]::WriteAllText((Join-Path $tmp "datenquellen.txt"), (Format-SourceReport -Stats $script:SourceStats -Now (Get-Date) -Since $script:SourceSince), $utf8)   # 20.8
         $info = "Version {0}`r`nPowerShell {1}`r`nWindows {2}`r`nDPI {3}`r`nBildschirme {4}`r`nErstellt {5}" -f $script:AppVersion, $PSVersionTable.PSVersion, [Environment]::OSVersion.VersionString, $script:DpiScale, [System.Windows.Forms.Screen]::AllScreens.Count, (Get-Date -Format "yyyy-MM-dd HH:mm")
         [IO.File]::WriteAllText((Join-Path $tmp "version.txt"), $info, $utf8)
         if (Test-Path $Path) { Remove-Item $Path -Force }
