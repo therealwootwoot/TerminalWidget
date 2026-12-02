@@ -5065,3 +5065,82 @@ Describe "Trading window: hover explanations (20.5)" {
         $miss -join ", " | Should -Be ""
     }
 }
+
+Describe "Swing mode (20.6)" {
+    BeforeAll {
+        function New-SwEntry {
+            param([string]$Date, [string]$Symbol = "NVDA", [bool]$Swing = $true, [bool]$Practice = $false, $Result = $null, [string]$ExitDate = "", [string]$Time = "10:00", $Entry = 100, $Stop = 95, $Target = 120, [string]$Direction = "Long", [string]$Instrument = "Stock", $Risk = 50)
+            ConvertTo-JournalEntry ([pscustomobject]@{ Date = $Date; Time = $Time; Symbol = $Symbol; Swing = $Swing; Practice = $Practice; Result = $Result; ExitDate = $ExitDate; Entry = $Entry; Stop = $Stop; Target = $Target; Direction = $Direction; Instrument = $Instrument; RiskAmount = $Risk; AccountCurrency = "EUR" })
+        }
+        $script:SwAll = @(
+            (New-SwEntry -Date "2026-11-02" -Result 100 -ExitDate "2026-11-06"),          # swing win, 4 days
+            (New-SwEntry -Date "2026-11-09" -Result -50 -ExitDate "2026-11-10"),          # swing loss, 1 day
+            (New-SwEntry -Date "2026-11-10" -Swing $false -Result -30 -ExitDate "2026-11-10"),   # intraday
+            (New-SwEntry -Date "2026-11-20" -Symbol "SAP.DE")                              # swing open
+        )
+    }
+    It "keeps the swing flag and reads old entries as intraday" {
+        (New-SwEntry -Date "2026-11-02").Swing | Should -BeTrue
+        (ConvertTo-JournalEntry ([pscustomobject]@{ Date = "2026-11-02"; Symbol = "X" })).Swing | Should -BeFalse
+    }
+    It "counts swing trades apart from intraday trades" {
+        (Get-JournalStats -Entries $script:SwAll -Practice $false).Overall.Count | Should -Be 1
+        (Get-JournalStats -Entries $script:SwAll -Practice $false -Swing $true).Overall.Count | Should -Be 2
+        (Get-JournalStats -Entries $script:SwAll -Practice $false -Swing $true).Open | Should -Be 1
+        Get-JournalDayResult -Entries $script:SwAll -Date "2026-11-10" -Practice $false | Should -Be -30
+        Get-JournalDayResult -Entries $script:SwAll -Date "2026-11-10" -Practice $false -Swing $true | Should -Be -50
+        (Get-JournalWeek -Entries $script:SwAll -Date "2026-11-10" -Practice $false -Swing $true).Group.Count | Should -Be 1
+        @((Get-JournalSplits -Entries $script:SwAll -Practice $false -Swing $true).ByDirection)[0].Count | Should -Be 2
+    }
+    It "does not apply the daily loss limit rule to swing trades" {
+        $e = @((New-SwEntry -Date "2026-11-10" -Result -500 -ExitDate "2026-11-10" -Time "09:00"), (New-SwEntry -Date "2026-11-10" -Result 10 -ExitDate "2026-11-12" -Time "11:00"))
+        @(Get-JournalRuleBreaks -Entries $e -Practice $false -DailyLossLimit 100 -Swing $true | Where-Object { $_.Breaks -contains "AfterLimit" }).Count | Should -Be 0
+    }
+    It "works out holding days and buckets" {
+        Get-JournalHoldDays $script:SwAll[0] | Should -Be 4
+        Get-JournalHoldDays $script:SwAll[3] "2026-11-27" | Should -Be 7
+        [double]::IsNaN((Get-JournalHoldDays $script:SwAll[3])) | Should -BeTrue
+        Get-SwingHoldBucket 1 | Should -Be "0-1"
+        Get-SwingHoldBucket 4 | Should -Be "2-5"
+        Get-SwingHoldBucket 30 | Should -Be "21+"
+    }
+    It "builds the swing statistics with holding time and open trades" {
+        $s = Get-SwingStats -Entries $script:SwAll -Practice $false -AsOfDate "2026-11-27"
+        $s.Stats.Overall.Count | Should -Be 2
+        $s.AvgHoldDays | Should -Be 2.5
+        $s.AvgHoldWin | Should -Be 4
+        $s.AvgHoldLoss | Should -Be 1
+        $s.LongestHold | Should -Be 4
+        (@($s.ByHold) | ForEach-Object { $_.Name }) -join "," | Should -Be "0-1,2-5"
+        @($s.OpenTrades).Count | Should -Be 1
+        $s.OpenTrades[0].Days | Should -Be 7
+    }
+    It "finds the last complete daily close at the stop or the target" {
+        $daily = @{ "SAP.DE" = [pscustomobject]@{ Dates = @("2026-11-19", "2026-11-20", "2026-11-25", "2026-11-26"); Close = @(90.0, 99.0, 94.0, 121.0) } }
+        $hit = @(Get-SwingCheck -Entries $script:SwAll -Daily $daily -Cutoff @{ "SAP.DE" = "2026-11-25" })
+        $hit.Count | Should -Be 1
+        $hit[0].Kind | Should -Be "Stop"
+        $hit[0].Close | Should -Be 94
+        $hit2 = @(Get-SwingCheck -Entries $script:SwAll -Daily $daily -Cutoff @{ "SAP.DE" = "2026-11-26" })
+        $hit2[0].Kind | Should -Be "Target"
+        # bars before the entry do not count
+        @(Get-SwingCheck -Entries $script:SwAll -Daily $daily -Cutoff @{ "SAP.DE" = "2026-11-19" }).Count | Should -Be 0
+    }
+    It "checks short trades the other way round and skips options and closed trades" {
+        $daily = @{ "X" = [pscustomobject]@{ Dates = @("2026-11-20", "2026-11-23"); Close = @(100.0, 106.0) } }
+        $short = New-SwEntry -Date "2026-11-20" -Symbol "X" -Direction "Short" -Entry 100 -Stop 105 -Target 90
+        (@(Get-SwingCheck -Entries @($short) -Daily $daily -Cutoff @{ "X" = "2026-11-23" }))[0].Kind | Should -Be "Stop"
+        $opt = New-SwEntry -Date "2026-11-20" -Symbol "X" -Instrument "Option" -Entry 2 -Stop 1 -Target 4
+        @(Get-SwingCheck -Entries @($opt) -Daily $daily -Cutoff @{ "X" = "2026-11-23" }).Count | Should -Be 0
+        $closed = New-SwEntry -Date "2026-11-20" -Symbol "X" -Direction "Short" -Stop 105 -Result 5 -ExitDate "2026-11-21"
+        @(Get-SwingCheck -Entries @($closed) -Daily $daily -Cutoff @{ "X" = "2026-11-23" }).Count | Should -Be 0
+    }
+    It "uses today's bar only after the regular session has ended" {
+        # New York, 2026-06-10: regular 13:30-20:00 UTC
+        $d = [DateTimeOffset]::new(2026, 6, 10, 0, 0, 0, [TimeSpan]::Zero).ToUnixTimeSeconds()
+        $tp = Get-TradingPeriodInfo (New-TestMeta -RegStart ($d + 13 * 3600 + 1800) -RegEnd ($d + 20 * 3600) -PreStart ($d + 8 * 3600) -PostEnd ($d + 24 * 3600 - 1) -GmtOffset -14400)
+        Get-SwingCloseCutoff -Tp $tp -NowSec ($d + 15 * 3600) | Should -Be "2026-06-09"
+        Get-SwingCloseCutoff -Tp $tp -NowSec ($d + 21 * 3600) | Should -Be "2026-06-10"
+        Get-SwingCloseCutoff -Tp $null -NowSec 0 | Should -Be ""
+    }
+}

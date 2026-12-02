@@ -671,7 +671,7 @@ if (-not (Get-Command Get-LayoutNames -ErrorAction SilentlyContinue)) {
 }
 
 Set-StartStep "Core" "Lade Einstellungen ..."
-$script:AppVersion    = "20.5"
+$script:AppVersion    = "20.6"
 $script:SchemaVersion = 5
 $script:AppTitle      = "Terminal Widget v$($script:AppVersion)"
 

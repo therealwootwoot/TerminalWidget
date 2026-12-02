@@ -254,7 +254,7 @@ function New-IntraEntryFromCalc {
     $nz = { param([double]$v) if ([double]::IsNaN($v)) { $null } else { $v } }
     return (ConvertTo-JournalEntry ([PSCustomObject]@{
         Date = (Get-Date).ToString("yyyy-MM-dd"); Time = (Get-Date).ToString("HH:mm"); Symbol = $(if ($c.Fields.Symbol.Text.Trim()) { $c.Fields.Symbol.Text } else { "?" })
-        Instrument = $r.Type; Direction = $p.Direction; Practice = $s.Practice; Setup = $c.Fields.Setup.Text
+        Instrument = $r.Type; Direction = $p.Direction; Practice = $s.Practice; Setup = $c.Fields.Setup.Text; Swing = [bool]$c.Fields.Swing.Checked
         Qty = $(if (-not [double]::IsNaN($p.Qty) -and $p.Qty -gt 0) { $p.Qty } else { $null }); Entry = (& $nz (Get-IntraNum "Entry")); Stop = (& $nz (Get-IntraNum "Stop")); Target = (& $nz (Get-IntraNum "Target"))
         Currency = $r.Currency; AccountCurrency = $s.AccountCurrency; Multiplier = (Get-IntraNumOr "Multiplier" 1); FxRate = (Get-IntraNumOr "Fx" 1)
         RiskAmount = $(if ($p.Ok -and -not [double]::IsNaN($p.RiskAmount)) { [math]::Round($p.RiskAmount, 2) } else { $null })
@@ -336,6 +336,7 @@ function New-IntraCalcPage {
     Add-IntraField $Page "Practice" "Übung" 1 9 $(if ($s.Practice) { "1" } else { "0" }) "check"
     Add-IntraField $Page "Setup" "Setup (Schlagwort)" 1 10
     Add-IntraField $Page "AtrMult" "Stop-Abstand in ATR" 1 11 "1,5"
+    Add-IntraField $Page "Swing" "Swing (mehrere Tage)" 0 14 "0" "check"   # 20.6
     $from = New-V8Button $Page (Tr "Kurs aus der Liste übernehmen") (S 304) (S (12 * 32)) (S 288)
     $from.Add_Click({ Set-IntraCalcFromSymbol }); Set-IntraTip $from "CalcFromList"
     $atrBtn = New-V8Button $Page (Tr "Stop aus ATR setzen") (S 304) (S (13 * 32)) (S 288)
@@ -428,6 +429,11 @@ function Show-IntraEntryDialog {
     $pr = New-Object System.Windows.Forms.CheckBox
     $pr.SetBounds((S 472), (S 288), (S 136), (UiPx CheckH)); $pr.Text = Tr "Übungs-Trade"; $pr.Checked = [bool]$Entry.Practice
     $body.Controls.Add($pr); $fields.Practice = $pr
+    # 20.6: swing trade (several days), counted apart from the intraday statistics
+    $sw = New-Object System.Windows.Forms.CheckBox
+    $sw.SetBounds((S 312), (S 288), (S 152), (UiPx CheckH)); $sw.Text = Get-IntraText "Swing-Trade" "Swing trade"; $sw.Checked = [bool]$Entry.Swing
+    $body.Controls.Add($sw); $fields.Swing = $sw
+    Set-IntraTip $sw "CalcSwing"
     $script:IntraDlg = @{ Fields = $fields; Entry = $Entry }
     $r.Dlg.Tag.Validate = {
         $f = $script:IntraDlg.Fields
@@ -445,7 +451,7 @@ function Show-IntraEntryDialog {
         $n = { param($k) $v = ConvertFrom-UserNumber $f[$k].Text; if ([double]::IsNaN($v)) { $null } else { $v } }
         $raw = [PSCustomObject]@{
             Id = $Entry.Id; Date = $f.Date.Text; Time = $f.Time.Text; ExitDate = $f.ExitDate.Text; ExitTime = $f.ExitTime.Text; Symbol = $f.Symbol.Text; Setup = $f.Setup.Text; Note = $f.Note.Text
-            Instrument = (Get-IntraComboKey $f.Instrument); Direction = (Get-IntraComboKey $f.Direction); Practice = [bool]$f.Practice.Checked; FeeProfileId = (Get-IntraComboKey $f.Profile)
+            Instrument = (Get-IntraComboKey $f.Instrument); Direction = (Get-IntraComboKey $f.Direction); Practice = [bool]$f.Practice.Checked; Swing = [bool]$f.Swing.Checked; FeeProfileId = (Get-IntraComboKey $f.Profile)
             Qty = (& $n "Qty"); Entry = (& $n "Entry"); Stop = (& $n "Stop"); Target = (& $n "Target"); Exit = (& $n "Exit"); Multiplier = (& $n "Multiplier"); FxRate = (& $n "FxRate")
             Currency = $f.Currency.Text.Trim().ToUpperInvariant(); AccountCurrency = $Entry.AccountCurrency; Spread = $Entry.Spread
             RiskAmount = (& $n "RiskAmount"); Fees = (& $n "Fees"); Result = (& $n "Result")
@@ -517,26 +523,42 @@ function Write-IntraCurve {
     Write-OvText $G (Get-IntraText "Aufsummiertes Ergebnis je abgeschlossenem Trade" "Summed result per closed trade") $fontUiBold $p.Text $L (S 5) ($W - 2 * $L) (S 20)
 }
 
+function Get-IntraModeItems {
+    # 20.6: journal selection; P / R = intraday practice / real, PS / RS = swing
+    return @(@("P", (Get-IntraText "Übungs-Trades" "Practice trades")), @("R", (Get-IntraText "Echte Trades" "Real trades")), @("PS", (Get-IntraText "Swing (Übung)" "Swing (practice)")), @("RS", (Get-IntraText "Swing (echt)" "Swing (real)")))
+}
+
+function Get-IntraJournalMode {
+    $k = ""
+    if ($null -ne $script:Intra -and $null -ne $script:Intra.Journal) { $k = [string](Get-IntraComboKey $script:Intra.Journal.Mode) }
+    if (-not $k) { $k = if ((Get-IntraState).Practice) { "P" } else { "R" } }
+    return @{ Key = $k; Practice = ($k -like "P*"); Swing = ($k -like "?S") }
+}
+
 function Update-IntraJournalView {
     if ($null -eq $script:Intra -or $null -eq $script:Intra.Journal) { return }
     $j = $script:Intra.Journal
     $s = Get-IntraState
-    $practice = ((Get-IntraComboKey $j.Mode) -eq "P")
+    $m = Get-IntraJournalMode
+    $practice = $m.Practice; $swing = $m.Swing
     $acc = $s.AccountCurrency
     $all = @(Get-IntraJournal)
-    $st = Get-JournalStats -Entries $all -Practice $practice -AccountCurrency $acc
+    $today = (Get-Date).ToString("yyyy-MM-dd")
+    $sw = $null
+    if ($swing) { $sw = Get-SwingStats -Entries $all -Practice $practice -AccountCurrency $acc -AsOfDate $today; $st = $sw.Stats }
+    else { $st = Get-JournalStats -Entries $all -Practice $practice -AccountCurrency $acc }
     $j.Stats = $st
     $g = $j.Grid
     $g.Rows.Clear()
     $types = @{}; foreach ($t in Get-IntraTypeItems) { $types[$t[0]] = $t[1] }
-    foreach ($e in @($all | Where-Object { [bool]$_.Practice -eq $practice } | Sort-Object Date, Time -Descending)) {
+    foreach ($e in @($all | Where-Object { [bool]$_.Practice -eq $practice -and [bool]$_.Swing -eq $swing } | Sort-Object Date, Time -Descending)) {
         $i = $g.Rows.Add(); $row = $g.Rows[$i]; $row.Tag = $e.Id
         $row.Cells["Date"].Value = "{0} {1}" -f (Format-IsoDateDe $e.Date), $e.Time
         $row.Cells["Symbol"].Value = $e.Symbol
         $row.Cells["Type"].Value = "{0} {1}" -f $types[$e.Instrument], $e.Direction
         $row.Cells["Setup"].Value = $e.Setup
         foreach ($k in "Qty", "Entry", "Stop", "Exit") { $row.Cells[$k].Value = if ($null -eq $e.$k) { "-" } else { "{0:0.####}" -f $e.$k } }
-        $row.Cells["Result"].Value = if ($null -eq $e.Result) { Get-IntraText "offen" "open" } else { "{0:+0.00;-0.00;0.00} {1}" -f $e.Result, $e.AccountCurrency }
+        $row.Cells["Result"].Value = if ($null -eq $e.Result -and $swing) { (Get-IntraText "offen, {0:0} T." "open, {0:0} d") -f (Get-JournalHoldDays $e $today) } elseif ($null -eq $e.Result) { Get-IntraText "offen" "open" } else { "{0:+0.00;-0.00;0.00} {1}" -f $e.Result, $e.AccountCurrency }
         if ($null -ne $e.Result) { $row.Cells["Result"].Style.ForeColor = if ($e.Result -gt 0) { $colGreen } elseif ($e.Result -lt 0) { $colRed } else { $script:Pal.Text } }
         $rm = Get-RMultiple $e
         $row.Cells["R"].Value = Format-IntraNumber $rm "+0.00;-0.00;0.00" " R"
@@ -545,8 +567,12 @@ function Update-IntraJournalView {
     $summary = (Get-IntraText "Abgeschlossen: {0}   Trefferquote: {1}   Ergebnis: {2:N2} {3}   Ø R: {4} (aus {5})   Größter Drawdown: {6:N2}   Offen: {7}" "Closed: {0}   Win rate: {1}   Result: {2:N2} {3}   Avg R: {4} (from {5})   Max drawdown: {6:N2}   Open: {7}") -f $o.Count,
         (Format-IntraNumber $o.WinRate "0" " %"), $o.Total, $acc, (Format-IntraNumber $o.AvgR "+0.00;-0.00;0.00"), $o.RCount, $st.MaxDrawdown, $st.Open
     if ($st.OtherCurrency -gt 0) { $summary += "   " + ((Get-IntraText "{0} Trade(s) in anderer Kontowährung nicht mitgezählt." "{0} trade(s) in another account currency not counted.") -f $st.OtherCurrency) }
+    if ($swing) { $summary += "   " + ((Get-IntraText "Ø Haltedauer: {0} Tage (Gewinner {1}, Verlierer {2})" "Avg holding: {0} days (winners {1}, losers {2})") -f (Format-IntraNumber $sw.AvgHoldDays "0.0" ""), (Format-IntraNumber $sw.AvgHoldWin "0.0" ""), (Format-IntraNumber $sw.AvgHoldLoss "0.0" "")) }
     $j.Summary.Text = $summary
-    foreach ($pair in @(@($j.BySetup, $st.BySetup), @($j.ByHour, $st.ByHour))) {
+    # 20.6: in swing mode the second table groups by holding time instead of the hour of the entry
+    $j.ByHour.Columns["G"].HeaderText = if ($swing) { Get-IntraText "Haltedauer (Tage)" "Holding (days)" } else { Tr "Stunde" }
+    $second = if ($swing) { $sw.ByHold } else { $st.ByHour }
+    foreach ($pair in @(@($j.BySetup, $st.BySetup), @($j.ByHour, $second))) {
         $pair[0].Rows.Clear()
         foreach ($grp in @($pair[1])) {
             [void]$pair[0].Rows.Add($grp.Name, $grp.Count, (Format-IntraNumber $grp.WinRate "0" " %"), ("{0:N2}" -f $grp.Total), (Format-IntraNumber $grp.AvgR "+0.00;-0.00;0.00"))
@@ -650,7 +676,7 @@ function Show-IntraImportDialog {
         if ($chosen.Count) {
             [void](Backup-DataFiles -Reason "vor_journal_import")
             $n = Add-IntraImportedEntries -Entries $chosen
-            Set-IntraComboItems $script:Intra.Journal.Mode @(@("P", (Get-IntraText "Übungs-Trades" "Practice trades")), @("R", (Get-IntraText "Echte Trades" "Real trades"))) "R"
+            Set-IntraComboItems $script:Intra.Journal.Mode (Get-IntraModeItems) "R"
             Update-IntraJournalView
             Update-IntraBanner
             Show-InfoBox ((Get-IntraText "{0} Trade(s) importiert." "{0} trade(s) imported.") -f $n) $title
@@ -667,13 +693,13 @@ function New-IntraJournalPage {
     $j = @{ Stats = $null }
     # 20.2: tool row after the UI rules (8 px gaps, inputs centred on the buttons)
     $tx = Get-UiRowPositions -X 0 -Widths @((S 160), (S 140), (S 192), (S 100), (S 160), (S 140)) -Gap (UiPx Gap)
-    $mode = New-IntraCombo $Page @(@("P", (Get-IntraText "Übungs-Trades" "Practice trades")), @("R", (Get-IntraText "Echte Trades" "Real trades"))) $(if ($s.Practice) { "P" } else { "R" }) $tx[0] (S 2) (S 160)
+    $mode = New-IntraCombo $Page (Get-IntraModeItems) $(if ($s.Practice) { "P" } else { "R" }) $tx[0] (S 2) (S 160)
     $mode.Add_SelectedIndexChanged({ Update-IntraJournalView })
     $j.Mode = $mode; Set-IntraTip $mode "JournalMode"
     $new = New-V8Button $Page (Tr "Neuer Eintrag ...") $tx[1] 0 (S 140) -Role Primary
     $new.Add_Click({
         $s = Get-IntraState
-        $e = ConvertTo-JournalEntry ([PSCustomObject]@{ Date = (Get-Date).ToString("yyyy-MM-dd"); Time = (Get-Date).ToString("HH:mm"); Symbol = $(if ($s.Active) { $s.Active } else { "?" }); Practice = ((Get-IntraComboKey $script:Intra.Journal.Mode) -eq "P"); AccountCurrency = $s.AccountCurrency; Instrument = $s.Instrument; Currency = $s.AccountCurrency })
+        $e = ConvertTo-JournalEntry ([PSCustomObject]@{ Date = (Get-Date).ToString("yyyy-MM-dd"); Time = (Get-Date).ToString("HH:mm"); Symbol = $(if ($s.Active) { $s.Active } else { "?" }); Practice = (Get-IntraJournalMode).Practice; Swing = (Get-IntraJournalMode).Swing; AccountCurrency = $s.AccountCurrency; Instrument = $s.Instrument; Currency = $s.AccountCurrency })
         [void](Show-IntraEntryDialog -Entry $e -IsNew $true)
     })
     $edit = New-V8Button $Page (Tr "Bearbeiten / schließen ...") $tx[2] 0 (S 192); $edit.Add_Click({ Edit-IntraSelectedEntry })
@@ -777,13 +803,15 @@ foreach ($pair in @(
 function Get-IntraReviewText {
     param([string]$Date = "")
     $s = Get-IntraState
-    $practice = if ($null -ne $script:Intra -and $null -ne $script:Intra.Journal) { ((Get-IntraComboKey $script:Intra.Journal.Mode) -eq "P") } else { [bool]$s.Practice }
+    $m = Get-IntraJournalMode
+    $practice = $m.Practice; $swing = $m.Swing
     $acc = $s.AccountCurrency
     if (-not $Date) { $Date = (Get-Date).ToString("yyyy-MM-dd") }
     $all = @(Get-IntraJournal)
     $mode = if ($practice) { Get-IntraText "Übung" "practice" } else { Get-IntraText "echt" "real" }
+    if ($swing) { $mode = "Swing, " + $mode }
     $t = New-Object System.Collections.Generic.List[string]
-    $w = Get-JournalWeek -Entries $all -Date $Date -Practice $practice -AccountCurrency $acc
+    $w = Get-JournalWeek -Entries $all -Date $Date -Practice $practice -AccountCurrency $acc -Swing $swing
     $t.Add(("{0} ({1})  {2} - {3}" -f (Get-IntraText "WOCHENRÜCKBLICK" "WEEK REVIEW"), $mode, (Format-IsoDateDe $w.From), (Format-IsoDateDe $w.To)))
     $g = $w.Group
     if ($g.Count -eq 0) { $t.Add((Get-IntraText "Keine abgeschlossenen Trades in dieser Woche." "No closed trades this week.")) }
@@ -797,14 +825,25 @@ function Get-IntraReviewText {
     $t.Add("")
     $t.Add((Get-IntraText "REGELVERSTÖSSE (alle abgeschlossenen Trades)" "RULE BREAKS (all closed trades)"))
     $texts = @{ NoStop = (Get-IntraText "kein Stop" "no stop"); NoRisk = (Get-IntraText "kein Risikobetrag" "no risk amount"); LowRR = (Get-IntraText "Chance/Risiko unter dem Minimum" "reward/risk below the minimum"); AfterLimit = (Get-IntraText "nach erreichtem Tagesverlustlimit eröffnet" "opened after the daily loss limit was reached") }
-    $rb = @(Get-JournalRuleBreaks -Entries $all -Practice $practice -AccountCurrency $acc -MinRewardRisk $s.MinRewardRisk -DailyLossLimit $s.DailyLossLimit)
+    $rb = @(Get-JournalRuleBreaks -Entries $all -Practice $practice -AccountCurrency $acc -MinRewardRisk $s.MinRewardRisk -DailyLossLimit $s.DailyLossLimit -Swing $swing)
     if ($rb.Count -eq 0) { $t.Add((Get-IntraText "Keine Verstöße." "No breaks.")) }
     else {
         $t.Add(((Get-IntraText "{0} Trade(s) mit Verstoß, Ergebnis dieser Trades {1:N2} {2}" "{0} trade(s) with a break, result of these trades {1:N2} {2}") -f $rb.Count, (($rb | Measure-Object -Property Result -Sum).Sum), $acc))
         foreach ($r in ($rb | Select-Object -Last 30)) { $t.Add(("  {0} {1}  {2}  {3:+0.00;-0.00;0.00}  {4}" -f (Format-IsoDateDe $r.Date), $r.Time, $r.Symbol, $r.Result, (@($r.Breaks | ForEach-Object { $texts[$_] }) -join ", "))) }
     }
     $t.Add("")
-    $sp = Get-JournalSplits -Entries $all -Practice $practice -AccountCurrency $acc
+    $sp = Get-JournalSplits -Entries $all -Practice $practice -AccountCurrency $acc -Swing $swing
+    if ($swing) {
+        # 20.6: holding time and the open swing trades
+        $sw = Get-SwingStats -Entries $all -Practice $practice -AccountCurrency $acc -AsOfDate $Date
+        $t.Add((Get-IntraText "HALTEDAUER (abgeschlossene Swing-Trades, Kalendertage)" "HOLDING TIME (closed swing trades, calendar days)"))
+        $t.Add(((Get-IntraText "  Ø {0}   Gewinner Ø {1}   Verlierer Ø {2}   längster {3}" "  Avg {0}   winners avg {1}   losers avg {2}   longest {3}") -f (Format-IntraNumber $sw.AvgHoldDays "0.0" ""), (Format-IntraNumber $sw.AvgHoldWin "0.0" ""), (Format-IntraNumber $sw.AvgHoldLoss "0.0" ""), (Format-IntraNumber $sw.LongestHold "0" "")))
+        foreach ($grp in @($sw.ByHold)) { $t.Add(("  {0,-16} {1,3} Trades   {2,5}   {3,10:N2}   Ø R {4}" -f ($grp.Name + (Get-IntraText " Tage" " days")), $grp.Count, (Format-IntraNumber $grp.WinRate "0" " %"), $grp.Total, (Format-IntraNumber $grp.AvgR "+0.00;-0.00;0.00"))) }
+        $t.Add((Get-IntraText "OFFENE SWING-TRADES" "OPEN SWING TRADES"))
+        if (@($sw.OpenTrades).Count -eq 0) { $t.Add("  -") }
+        foreach ($o in @($sw.OpenTrades)) { $t.Add(("  {0}  {1,-10} {2,-5}  {3}: {4}   Stop {5}   {6} {7}" -f (Format-IsoDateDe $o.Date), $o.Symbol, $o.Direction, (Tr "Einstieg"), (Format-IntraNumber $(if ($null -ne $o.Entry) { [double]$o.Entry } else { [double]::NaN }) "0.####" ""), (Format-IntraNumber $(if ($null -ne $o.Stop) { [double]$o.Stop } else { [double]::NaN }) "0.####" ""), (Format-IntraNumber $o.Days "0" ""), (Get-IntraText "Tage" "days"))) }
+        $t.Add("")
+    }
     $wdn = @(Get-IntraText "Montag" "Monday"; Get-IntraText "Dienstag" "Tuesday"; Get-IntraText "Mittwoch" "Wednesday"; Get-IntraText "Donnerstag" "Thursday"; Get-IntraText "Freitag" "Friday"; Get-IntraText "Samstag" "Saturday"; Get-IntraText "Sonntag" "Sunday")
     $types = @{}; foreach ($ty in Get-IntraTypeItems) { $types[$ty[0]] = $ty[1] }
     foreach ($blk in @(@((Get-IntraText "NACH INSTRUMENT" "BY INSTRUMENT"), $sp.ByInstrument, { param($n) if ($types.ContainsKey($n)) { $types[$n] } else { $n } }), @((Get-IntraText "NACH RICHTUNG" "BY DIRECTION"), $sp.ByDirection, { param($n) $n }), @((Get-IntraText "NACH WOCHENTAG DER ERÖFFNUNG" "BY WEEKDAY OF ENTRY"), $sp.ByWeekday, { param($n) if ($n -match '^[0-6]$') { $wdn[[int]$n] } else { $n } }))) {
@@ -913,6 +952,7 @@ function Get-IntraTipTable {
         CalcMinRR = @("Deine Regel: Gewinn am Ziel mindestens so viel mal der Verlust am Stop (z. B. 2). Darunter erscheint eine Warnung.", "Your rule: the gain at the target at least this many times the loss at the stop (e.g. 2). Below it a warning shows.")
         CalcDayLimit = @("Erreicht dein Verlust heute diesen Betrag, erscheint oben ein Warnbalken. 0 = aus. Es wird nichts gesperrt.", "When today's loss reaches this amount, a warning bar shows at the top. 0 = off. Nothing is blocked.")
         CalcPractice = @("Haken: neue Einträge zählen als Übungs-Trades, getrennt von echten.", "Ticked: new entries count as practice trades, apart from real ones.")
+        CalcSwing = @("Haken: der Trade läuft über mehrere Tage. Swing-Trades zählen nicht in die Intraday-Auswertung und nicht ins Tagesverlustlimit; sie haben eine eigene Auswertung mit Haltedauer.", "Ticked: the trade runs over several days. Swing trades do not count in the intraday statistics or the daily loss limit; they have their own statistics with holding time.")
         CalcSetup = @("Ein Wort für die Art des Trades (z. B. Ausbruch). Das Journal wertet danach aus.", "One word for the kind of trade (e.g. breakout). The journal groups by it.")
         CalcAtrMult = @("Stop-Abstand als Vielfaches der ATR(14), der durchschnittlichen Tagesspanne der letzten 14 Tage. Für 'Stop aus ATR setzen'.", "Stop distance as a multiple of ATR(14), the average daily range of the last 14 days. Used by 'Set stop from ATR'.")
         CalcFromList = @("Symbol, Währung und aktuellen Kurs des unter Marken gewählten Werts übernehmen (Kurs als Einstieg).", "Take symbol, currency and current price of the symbol chosen under Levels (price as entry).")
@@ -936,7 +976,7 @@ function Get-IntraTipTable {
         ScanSourceTest = @("Prüft, was die Datenquelle je Wert liefert (Kursalter, Vorbörse, Volumen, Verlauf) und speichert den Bericht als Textdatei.", "Checks what the data source delivers per symbol (price age, pre-market, volume, history) and saves the report as a text file.")
         ScanAlertList = @("Ausgelöste Alarme seit dem Öffnen des Fensters, neueste oben (höchstens 30).", "Alerts raised since the window was opened, newest first (at most 30).")
         # page Journal
-        JournalMode = @("Übungs-Trades oder echte Trades anzeigen. Beide werden getrennt ausgewertet.", "Show practice or real trades. Both are analysed apart.")
+        JournalMode = @("Übungs-Trades oder echte Trades anzeigen, jeweils Intraday oder Swing (mehrere Tage). Alle vier werden getrennt ausgewertet.", "Show practice or real trades, each intraday or swing (several days). All four are analysed apart.")
         JournalNew = @("Einen Trade von Hand eintragen.", "Enter a trade by hand.")
         JournalEdit = @("Den gewählten Eintrag bearbeiten. Mit Ausstiegskurs gilt er als geschlossen. Doppelklick auf die Zeile geht auch.", "Edit the chosen entry. With an exit price it counts as closed. A double-click on the row works too.")
         JournalDelete = @("Den gewählten Eintrag löschen (mit Rückfrage).", "Delete the chosen entry (asks first).")
