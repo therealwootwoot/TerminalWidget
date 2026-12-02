@@ -1562,7 +1562,7 @@ function Update-TabHighlight {
     foreach ($k in $tabButtons.Keys) {
         $b = $tabButtons[$k]
         if ([bool]$script:ViewOn[$k]) {
-            Style-FlatButton -Btn $b -BgColor $p.Accent -FgColor $p.HeaderBg -BorderColor $p.Accent
+            Style-FlatButton -Btn $b -BgColor $p.Accent -FgColor $p.OnAccent -BorderColor $p.Accent
         } else {
             Style-FlatButton -Btn $b -BgColor $p.Card -FgColor $p.Text -BorderColor $p.Border
         }

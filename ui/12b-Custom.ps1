@@ -881,10 +881,11 @@ function Add-PortfolioRuleColors {
 # small helpers for the editor windows
 # ==============================================================================
 function New-V8Button {
-    param($Parent, [string]$Text, [int]$X, [int]$Y, [int]$W)
+    # 20.2: height and colours from the shared UI rules; Role = Primary for the one main action of a window
+    param($Parent, [string]$Text, [int]$X, [int]$Y, [int]$W, [string]$Role = "Secondary")
     $b = New-Object System.Windows.Forms.Button
-    $b.SetBounds($X, $Y, $W, (S 28)); $b.Text = $Text
-    Style-FlatButton -Btn $b -BgColor $script:Pal.Input -FgColor $script:Pal.Text -BorderColor $script:Pal.Border
+    $b.SetBounds($X, $Y, $W, (UiPx ButtonH)); $b.Text = $Text
+    Set-UiButtonRole -Btn $b -Role $Role
     $Parent.Controls.Add($b)
     return $b
 }
@@ -892,7 +893,7 @@ function New-V8Button {
 function New-V8Label {
     param($Parent, [string]$Text, [int]$X, [int]$Y, [int]$W, [int]$H = 0, [switch]$Muted)
     $l = New-Object System.Windows.Forms.Label
-    if ($H -le 0) { $H = S 18 }
+    if ($H -le 0) { $H = UiPx LabelH }
     $l.SetBounds($X, $Y, $W, $H); $l.Text = $Text
     $l.ForeColor = if ($Muted) { $script:Pal.Muted } else { $script:Pal.Text }
     $Parent.Controls.Add($l)
@@ -902,7 +903,7 @@ function New-V8Label {
 function New-V8Text {
     param($Parent, [string]$Value, [int]$X, [int]$Y, [int]$W)
     $t = New-Object System.Windows.Forms.TextBox
-    $t.SetBounds($X, $Y, $W, (S 24)); $t.Text = $Value
+    $t.SetBounds($X, $Y, $W, (UiPx InputH)); $t.Text = $Value
     $t.BackColor = $script:Pal.Input; $t.ForeColor = $script:Pal.Text; $t.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
     $Parent.Controls.Add($t)
     return $t
@@ -911,7 +912,7 @@ function New-V8Text {
 function New-V8Combo {
     param($Parent, [string[]]$Items, [string]$Selected, [int]$X, [int]$Y, [int]$W)
     $c = New-Object System.Windows.Forms.ComboBox
-    $c.SetBounds($X, $Y, $W, (S 24)); $c.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
+    $c.SetBounds($X, $Y, $W, (UiPx InputH)); $c.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
     $c.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat; $c.BackColor = $script:Pal.Input; $c.ForeColor = $script:Pal.Text
     foreach ($i in @($Items)) { [void]$c.Items.Add($i) }
     $ix = $c.Items.IndexOf($Selected)
@@ -1022,7 +1023,8 @@ function Update-RuleSwatch {
     $c = [System.Drawing.Color]::FromArgb($rgb[0], $rgb[1], $rgb[2])
     $st = $Row.Cells["Color"].Style
     $st.BackColor = $c; $st.SelectionBackColor = $c
-    $fg = if ($c.GetBrightness() -gt 0.55) { [System.Drawing.Color]::Black } else { [System.Drawing.Color]::White }
+    $fgRgb = Get-ReadableTextRgb -Rgb @([int]$c.R, [int]$c.G, [int]$c.B)   # 20.2: shared contrast rule
+    $fg = [System.Drawing.Color]::FromArgb($fgRgb[0], $fgRgb[1], $fgRgb[2])
     $st.ForeColor = $fg; $st.SelectionForeColor = $fg
 }
 

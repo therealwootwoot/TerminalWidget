@@ -202,7 +202,7 @@ function Set-PositionView {
     foreach ($b in $c.ViewButtons) {
         $on = if ([string]$b.Tag -eq "V:Chart") { $isChart } elseif ([string]$b.Tag -eq "V:Tables") { -not $isChart } else { ([string]$b.Tag -eq ("R:" + $script:Config.PosChartRange)) }
         if (([string]$b.Tag).StartsWith("R:")) { $b.Visible = $isChart }
-        if ($on) { Style-FlatButton -Btn $b -BgColor $script:Pal.Accent -FgColor $script:Pal.HeaderBg -BorderColor $script:Pal.Accent }
+        if ($on) { Style-FlatButton -Btn $b -BgColor $script:Pal.Accent -FgColor $script:Pal.OnAccent -BorderColor $script:Pal.Accent }
         else { Style-FlatButton -Btn $b -BgColor $script:Pal.Card -FgColor $script:Pal.Text -BorderColor $script:Pal.Border }
     }
     $c.Chart.Invalidate()

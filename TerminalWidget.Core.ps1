@@ -5105,9 +5105,67 @@ function Get-DesignScale {
     return [PSCustomObject]@{
         Space  = [PSCustomObject]@{ XS = 4; S = 8; M = 12; L = 16; XL = 24 }
         Radius = [PSCustomObject]@{ S = 4; M = 8; L = 12 }
-        Font   = [PSCustomObject]@{ Caption = 7.5; Body = 8.5; BodyStrong = 8.5; Title = 11.0; Display = 16.0 }
+        # 20.2: font steps of the shared UI rules (points). Caption = hints, Body = everything, Large = text boxes to read,
+        # Title = dialog and section titles, Heading = big inputs, Display / Hero = key numbers on dashboards
+        Font   = [PSCustomObject]@{ Caption = 7.5; Body = 8.5; BodyStrong = 8.5; Large = 10.0; Title = 11.0; Heading = 14.0; Display = 19.0; Hero = 24.0 }
         Motion = [PSCustomObject]@{ Fast = 80; Normal = 120; Slow = 150 }   # milliseconds, at most 150
     }
+}
+
+function Get-UiRules {
+    # 20.2 (stage 8): the shared rules for every window, before DPI scaling (multiply with S).
+    # Sizes are on the 4 px grid; docs\UI-Regeln.md explains them.
+    $sc = Get-DesignScale
+    return [PSCustomObject]@{
+        Margin   = 12    # distance from a window or page edge
+        Gap      = 8     # between controls in a row
+        XsGap    = 4     # between the parts of one segmented switch
+        RowStep  = 32    # one form row: input 24 + gap 8
+        Section  = 16    # between groups
+        ButtonH  = 28
+        InputH   = 24
+        LabelH   = 20
+        CheckH   = 24
+        BannerH  = 28
+        StatusH  = 20
+        LabelW   = 128   # label in front of an input
+        FieldW   = 152   # input of a form row
+        ButtonW  = 96    # OK / Cancel
+        WideW    = 160   # button with a longer text
+        TabW     = 128   # page tab
+        SegmentW = 64    # one part of a segmented switch (Tag / Woche / Monat)
+        Font     = $sc.Font
+    }
+}
+
+function Get-UiButtonRoleTokens {
+    # 20.2: colour tokens (Get-TokenMap names) of a button role. Bg, Fg, Border.
+    # Primary = the one main action, Secondary = everything else, Tab / Segment = page tabs and switches.
+    param([string]$Role = "Secondary")
+    switch ($Role) {
+        "Primary"       { return [PSCustomObject]@{ Bg = "accent"; Fg = "accent.text"; Border = "accent" } }
+        "TabActive"     { return [PSCustomObject]@{ Bg = "accent"; Fg = "accent.text"; Border = "accent" } }
+        "SegmentActive" { return [PSCustomObject]@{ Bg = "accent.subtle"; Fg = "text.primary"; Border = "accent" } }
+        "Tab"           { return [PSCustomObject]@{ Bg = "surface.card"; Fg = "text.primary"; Border = "border.strong" } }
+        "Segment"       { return [PSCustomObject]@{ Bg = "surface.card"; Fg = "text.muted"; Border = "border.strong" } }
+        default         { return [PSCustomObject]@{ Bg = "surface.raised"; Fg = "text.primary"; Border = "border.strong" } }
+    }
+}
+
+function Get-ReadableTextRgb {
+    # 20.2: black or white text, whichever has more contrast on the given background
+    param([int[]]$Rgb)
+    $white = @(255, 255, 255); $black = @(0, 0, 0)
+    if ((Get-ContrastRatio -A $Rgb -B $white) -ge (Get-ContrastRatio -A $Rgb -B $black)) { return $white }
+    return $black
+}
+
+function Get-UiRowPositions {
+    # 20.2: left edges of controls placed in one row, from X, with the rule gap between them
+    param([int]$X = 0, [int[]]$Widths = @(), [int]$Gap = 8)
+    $out = @(); $cur = $X
+    foreach ($w in $Widths) { $out += $cur; $cur += $w + $Gap }
+    return ,$out
 }
 
 function ConvertTo-GridPx {
@@ -8866,6 +8924,7 @@ function Get-WhatsNewItems {
         @("18.0", "Intraday (Lernen)", "Eigenes Fenster: Kursmarken, Risikorechner, Scanner mit Alarmen und Journal. Zum Lernen, ohne Orders und ohne Signale. Menü Extras oder Befehl INTRA.", "Intraday"),
         @("19.0", "Intraday ausgebaut", "Eigene Kursmarken (Linie, Zone, Trendlinie, Notiz) mit Alarm, Alarme für relatives Volumen und Verlustlimit, Auswertung (Wochenrückblick, Regelverstöße), Replay vergangener Tage mit Übungs-Trades.", "Intraday"),
         @("20.1.1", "Handel (Lernen): Wochen- und Monatslinien, ATR-Stop, Vorlagen", "Das Intraday-Fenster heißt jetzt Handel (Lernen, auch per Befehl HANDEL). Neu: Wochenhoch/-tief, Monatshoch/-tief und Vormonatslinien als Linien und in der Tabelle (Alarm nur für Vorperioden); Etiketten überlappen nicht mehr, Ausreißer-Kerzen werden ausgeblendet; Werte aus Depot und Beobachtung per Rechtsklick auf die Symbolliste; Stop aus ATR(14) im Rechner; Setup-Vorlagen mit eigener Checkliste; Termine (Zahlen, Ex-Tag) und eigene Trendlinien in Woche und Monat; Replay auch als Wochenansicht.", "Intraday"),
+        @("20.2", "Einheitliche Oberfläche", "Gemeinsame Regeln für Farben, Abstände und Schrift. Das Fenster Handel hat Reiter links und den Zeitraum-Schalter rechts, gleiche Abstände auf allen Seiten, Hauptknöpfe in der Akzentfarbe; Warnbalken mit lesbarer Schrift; Text auf Akzent-Knöpfen in allen Designs lesbar.", "Intraday"),
         @("20.0", "Woche und Monat im Intraday-Chart", "Im Intraday-Fenster schaltet 'Tag / Woche / Monat' den Chart um: 5 Handelstage in 5-Minuten-Kerzen oder 22 Tageskerzen, mit Wochen- und Monatshoch/-tief und denen der Vorperiode. Eigene Linien, Zonen und Notizen gelten in jedem Zeitraum.", "Intraday")
     )
     $cur = $null; $old = $null

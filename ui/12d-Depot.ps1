@@ -1304,7 +1304,7 @@ function Show-IbkrImportDialog {
     $chkCash.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
     $dlg.Controls.Add($chkCash)
     $bImp = New-V8Button $dlg (Tr "Importieren") (S 758) (S 590) (S 102)
-    Style-FlatButton -Btn $bImp -BgColor $p.Accent -FgColor $p.HeaderBg -BorderColor $p.Accent
+    Style-FlatButton -Btn $bImp -BgColor $p.Accent -FgColor $p.OnAccent -BorderColor $p.Accent
     $bImp.Enabled = $false; $bImp.Anchor = $aB -bor $aR
     $bClose = New-V8Button $dlg (Tr "Schließen") (S 868) (S 590) (S 100)
     $bClose.Anchor = $aB -bor $aR; $bClose.DialogResult = [System.Windows.Forms.DialogResult]::Cancel

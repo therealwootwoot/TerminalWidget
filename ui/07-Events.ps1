@@ -85,7 +85,7 @@ function Show-PushDialog {
     $dlg.Controls.Add($lRes)
     $y += S 52
     $ok = & $mkBtn "OK" (S 312) $y (S 94)
-    Style-FlatButton -Btn $ok -BgColor $p.Accent -FgColor $p.HeaderBg -BorderColor $p.Accent
+    Style-FlatButton -Btn $ok -BgColor $p.Accent -FgColor $p.OnAccent -BorderColor $p.Accent
     $cancel = & $mkBtn "Abbrechen" (S 412) $y (S 94)
     Style-FlatButton -Btn $cancel -BgColor $p.Input -FgColor $p.Text -BorderColor $p.Border
     $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
@@ -377,7 +377,7 @@ function Update-AllUiViews {
     foreach ($k in $tfButtons.Keys) {
         $btn = $tfButtons[$k]
         if ($k -eq $script:Config.Timeframe) {
-            Style-FlatButton -Btn $btn -BgColor $p.Accent -FgColor $p.HeaderBg -BorderColor $p.Accent
+            Style-FlatButton -Btn $btn -BgColor $p.Accent -FgColor $p.OnAccent -BorderColor $p.Accent
         } else {
             Style-FlatButton -Btn $btn -BgColor $p.Card -FgColor $p.Text -BorderColor $p.Border
         }
@@ -394,7 +394,7 @@ function Update-AllUiViews {
     )
     foreach ($tp in $togglePairs) {
         if ($tp.Active) {
-            Style-FlatButton -Btn $tp.Btn -BgColor $p.Accent -FgColor $p.HeaderBg -BorderColor $p.Accent
+            Style-FlatButton -Btn $tp.Btn -BgColor $p.Accent -FgColor $p.OnAccent -BorderColor $p.Accent
         } else {
             Style-FlatButton -Btn $tp.Btn -BgColor $p.Card -FgColor $p.Text -BorderColor $p.Border
         }
@@ -822,7 +822,7 @@ function New-StandardDialog {
     $bodyPx = S $BodyH
     $d = New-DialogForm -Title $Title -W (S $W) -H ($headH + $bodyPx + (S 76)) -Key $Key
     $lt = New-Object System.Windows.Forms.Label
-    $lt.SetBounds((S 16), (S 14), ((S $W) - (S 32)), (S 22)); $lt.Font = $fontUiBold; $lt.Text = $Title; $lt.AutoEllipsis = $true
+    $lt.SetBounds((S 16), (S 14), ((S $W) - (S 32)), (S 24)); $lt.Font = $fontUiTitle; $lt.Text = $Title; $lt.AutoEllipsis = $true   # 20.2: title font step
     $d.Controls.Add($lt)
     if ($Subtitle) {
         $ls = New-Object System.Windows.Forms.Label
@@ -837,13 +837,13 @@ function New-StandardDialog {
     $d.Controls.Add($err)
     $y = $headH + $bodyPx + (S 28)
     $ok = New-Object System.Windows.Forms.Button
-    $ok.SetBounds(((S $W) - (S 16) - (S 96)), $y, (S 96), (S 28)); $ok.Text = $OkText
-    Style-FlatButton -Btn $ok -BgColor $p.Accent -FgColor $p.OnAccent -BorderColor $p.Accent
+    $ok.SetBounds(((S $W) - (S 16) - (UiPx ButtonW)), $y, (UiPx ButtonW), (UiPx ButtonH)); $ok.Text = $OkText
+    Set-UiButtonRole -Btn $ok -Role Primary
     $ok.DialogResult = [System.Windows.Forms.DialogResult]::OK
     $d.Controls.Add($ok)
     $ca = New-Object System.Windows.Forms.Button
-    $ca.SetBounds(((S $W) - (S 16) - (S 96) - (S 8) - (S 96)), $y, (S 96), (S 28)); $ca.Text = $CancelText
-    Style-FlatButton -Btn $ca -BgColor $p.Input -FgColor $p.Text -BorderColor $p.Border
+    $ca.SetBounds(((S $W) - (S 16) - (UiPx ButtonW) - (UiPx Gap) - (UiPx ButtonW)), $y, (UiPx ButtonW), (UiPx ButtonH)); $ca.Text = $CancelText
+    Set-UiButtonRole -Btn $ca -Role Secondary
     $ca.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
     $d.Controls.Add($ca)
     $d.AcceptButton = $ok; $d.CancelButton = $ca
@@ -1148,7 +1148,7 @@ function Show-TransactionDialog {
 
     $btnOk = New-Object System.Windows.Forms.Button
     $btnOk.SetBounds((S 154), ($rowY.Y + (S 40)), (S 92), (S 28))
-    Style-FlatButton -Btn $btnOk -BgColor $p.Accent -FgColor $p.HeaderBg -BorderColor $p.Accent
+    Style-FlatButton -Btn $btnOk -BgColor $p.Accent -FgColor $p.OnAccent -BorderColor $p.Accent
     $btnOk.Text = "Buchen"
     $btnOk.Add_Click({
         $t = $script:TxDlg
@@ -1289,7 +1289,7 @@ function Show-TransactionHistory {
     $btnClose = New-Object System.Windows.Forms.Button
     $btnClose.SetBounds((S 638), (S 398), (S 110), (S 28))
     $btnClose.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Right
-    Style-FlatButton -Btn $btnClose -BgColor $p.Accent -FgColor $p.HeaderBg -BorderColor $p.Accent
+    Style-FlatButton -Btn $btnClose -BgColor $p.Accent -FgColor $p.OnAccent -BorderColor $p.Accent
     $btnClose.Text = "Schließen"
     $btnClose.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
     $dlg.Controls.Add($btnClose)
@@ -1568,7 +1568,7 @@ function Show-YearReport {
 
     $btnCalc = New-Object System.Windows.Forms.Button
     $btnCalc.SetBounds((S 320), (S 10), (S 100), (S 27))
-    Style-FlatButton -Btn $btnCalc -BgColor $p.Accent -FgColor $p.HeaderBg -BorderColor $p.Accent
+    Style-FlatButton -Btn $btnCalc -BgColor $p.Accent -FgColor $p.OnAccent -BorderColor $p.Accent
     $btnCalc.Text = "Berechnen"
     $dlg.Controls.Add($btnCalc)
 

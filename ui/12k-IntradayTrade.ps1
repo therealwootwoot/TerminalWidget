@@ -8,7 +8,7 @@ function New-IntraCombo {
     $cb = New-Object System.Windows.Forms.ComboBox
     $cb.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList; $cb.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
     $cb.BackColor = $script:Pal.Input; $cb.ForeColor = $script:Pal.Text
-    $cb.SetBounds($X, $Y, $W, (S 24))
+    $cb.SetBounds($X, $Y, $W, (UiPx InputH))
     Set-IntraComboItems $cb $Items $Selected
     $Parent.Controls.Add($cb)
     return $cb
@@ -38,18 +38,19 @@ function Add-IntraField {
     # one labelled input of the calculator; Kind text / combo / check. Registers it under Key.
     param($Page, [string]$Key, [string]$Label, [int]$Col, [int]$Row, [string]$Value = "", [string]$Kind = "text", [array]$Items = @())
     $c = $script:Intra.Calc
-    $x = S (6 + $Col * 300); $y = S (4 + $Row * 32)
-    $lab = New-V8Label $Page (Tr $Label) $x ($y + (S 4)) (S 128)
+    # 20.2: form rows after the UI rules (row step 32, label 128, gap 8, field 152, 16 between the columns)
+    $x = S ($Col * 304); $y = S ($Row * [int]$script:UiRules.RowStep)
+    $lab = New-V8Label $Page (Tr $Label) $x ($y + (S 2)) (UiPx LabelW)
     if ($Kind -eq "combo") {
-        $ctl = New-IntraCombo $Page $Items $Value ($x + (S 132)) $y (S 150)
+        $ctl = New-IntraCombo $Page $Items $Value ($x + (S 136)) $y (UiPx FieldW)
         $ctl.Add_SelectedIndexChanged({ param($sender, $e) Invoke-IntraCalcChanged ([string]$sender.Name) })
     } elseif ($Kind -eq "check") {
         $ctl = New-Object System.Windows.Forms.CheckBox
-        $ctl.SetBounds(($x + (S 132)), $y, (S 150), (S 24)); $ctl.Checked = ($Value -eq "1"); $ctl.Text = ""
+        $ctl.SetBounds(($x + (S 136)), $y, (UiPx FieldW), (UiPx CheckH)); $ctl.Checked = ($Value -eq "1"); $ctl.Text = ""
         $Page.Controls.Add($ctl)
         $ctl.Add_CheckedChanged({ param($sender, $e) Invoke-IntraCalcChanged ([string]$sender.Name) })
     } else {
-        $ctl = New-V8Text $Page $Value ($x + (S 132)) $y (S 150)
+        $ctl = New-V8Text $Page $Value ($x + (S 136)) $y (UiPx FieldW)
         $ctl.Add_TextChanged({ param($sender, $e) Invoke-IntraCalcChanged ([string]$sender.Name) })
     }
     $ctl.Name = $Key
@@ -259,8 +260,8 @@ function New-IntraEntryFromCalc {
 function Show-IntraFeeDialog {
     $s = Get-IntraState
     $dlg = New-DialogForm -Title "Gebührenprofile" -W (S 1000) -H (S 440) -Key "IntraFees"
-    [void](New-V8Label $dlg (Tr "Beträge in der Währung des Instruments, Sätze in Prozent; + Order / + Stück = Zusatzkosten. Bitte mit der Preisliste deines Brokers vergleichen.") (S 12) (S 10) (S 976) -Muted)
-    $g = New-V8Grid $dlg (S 12) (S 34) (S 976) (S 350) -Editable
+    [void](New-V8Label $dlg (Tr "Beträge in der Währung des Instruments, Sätze in Prozent; + Order / + Stück = Zusatzkosten. Bitte mit der Preisliste deines Brokers vergleichen.") (S 12) (S 12) (S 976) -Muted)
+    $g = New-V8Grid $dlg (S 12) (S 40) (S 976) (S 344) -Editable
     Add-V8Column $g "Name" "Profil" 240 -ReadOnly
     $cols = @(@("PerUnit", "je Stück"), @("Percent", "% Wert"), @("Min", "Minimum"), @("MaxPercent", "Max. %"), @("Max", "Maximum"), @("ExtraPerOrder", "+ Order"), @("ExtraPerUnit", "+ Stück"), @("FxValuePct", "FX % Wert"), @("FxResultPct", "FX % G/V"))
     foreach ($col in $cols) { Add-V8Column $g $col[0] $col[1] 70 }
@@ -278,7 +279,7 @@ function Show-IntraFeeDialog {
     $script:IntraFeeGrid = $g; $script:IntraFeeFill = $fill
     $reset = New-V8Button $dlg (Tr "Standardwerte") (S 12) (S 396) (S 140)
     $reset.Add_Click({ & $script:IntraFeeFill $script:IntraFeeGrid (Get-DefaultFeeProfiles) })
-    $ok = New-V8Button $dlg (Tr "Speichern") (S 888) (S 396) (S 100); $ok.DialogResult = [System.Windows.Forms.DialogResult]::OK; $dlg.AcceptButton = $ok
+    $ok = New-V8Button $dlg (Tr "Speichern") (S 892) (S 396) (UiPx ButtonW) -Role Primary; $ok.DialogResult = [System.Windows.Forms.DialogResult]::OK; $dlg.AcceptButton = $ok
     $res = $dlg.ShowDialog($script:Intra.Form)
     if ($res -eq [System.Windows.Forms.DialogResult]::OK) {
         [void]$g.EndEdit()
@@ -330,23 +331,23 @@ function New-IntraCalcPage {
     Add-IntraField $Page "Practice" "Übung" 1 9 $(if ($s.Practice) { "1" } else { "0" }) "check"
     Add-IntraField $Page "Setup" "Setup (Schlagwort)" 1 10
     Add-IntraField $Page "AtrMult" "Stop-Abstand in ATR" 1 11 "1,5"
-    $from = New-V8Button $Page (Tr "Kurs aus der Liste übernehmen") (S 306) (S (4 + 12 * 32)) (S 282)
+    $from = New-V8Button $Page (Tr "Kurs aus der Liste übernehmen") (S 304) (S (12 * 32)) (S 288)
     $from.Add_Click({ Set-IntraCalcFromSymbol })
-    $atrBtn = New-V8Button $Page (Tr "Stop aus ATR setzen") (S 306) (S (4 + 13 * 32)) (S 282)
+    $atrBtn = New-V8Button $Page (Tr "Stop aus ATR setzen") (S 304) (S (13 * 32)) (S 288)
     $atrBtn.Add_Click({ Set-IntraStopFromAtr })
-    $fees = New-V8Button $Page (Tr "Gebührenprofile bearbeiten ...") (S 306) (S (4 + 14 * 32)) (S 282)
+    $fees = New-V8Button $Page (Tr "Gebührenprofile bearbeiten ...") (S 304) (S (14 * 32)) (S 288)
     $fees.Add_Click({ Show-IntraFeeDialog })
     # right column: result, warnings, checklist
-    $rx = S 606; $rw = [math]::Max((S 366), $W - $rx - (S 8))
-    $res = New-V8Label $Page "" $rx (S 4) $rw (S 205); $res.Font = $fontMono; $c.Result = $res
+    $rx = S 608; $rw = [math]::Max((S 368), $W - $rx - (S 8))
+    $res = New-V8Label $Page "" $rx 0 $rw (S 204); $res.Font = $fontMono; $c.Result = $res
     $wl = New-V8Label $Page "" $rx (S 212) $rw (S 92); $wl.ForeColor = $colRed; $wl.Font = $fontUiBold; $c.Warnings = $wl
-    [void](New-V8Label $Page (Tr "Checkliste vor dem Trade:") $rx (S 306) $rw)
+    [void](New-V8Label $Page (Tr "Checkliste vor dem Trade:") $rx (S 308) $rw)
     $cl = New-Object System.Windows.Forms.CheckedListBox
-    $cl.SetBounds($rx, (S 328), $rw, (S 142)); $cl.CheckOnClick = $true; $cl.IntegralHeight = $false; $cl.HorizontalScrollbar = $true
+    $cl.SetBounds($rx, (S 332), $rw, (S 140)); $cl.CheckOnClick = $true; $cl.IntegralHeight = $false; $cl.HorizontalScrollbar = $true
     $cl.BackColor = $script:Pal.Input; $cl.ForeColor = $script:Pal.Text; $cl.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
     foreach ($item in $s.Checklist) { [void]$cl.Items.Add($item) }
     $Page.Controls.Add($cl); $c.Checklist = $cl
-    $to = New-V8Button $Page (Tr "Ins Journal übernehmen ...") $rx (S 478) (S 220)
+    $to = New-V8Button $Page (Tr "Ins Journal übernehmen ...") $rx (S 480) (S 220) -Role Primary
     $to.Add_Click({
         $open = $script:Intra.Calc.Checklist.Items.Count - $script:Intra.Calc.Checklist.CheckedItems.Count
         $entry = New-IntraEntryFromCalc
@@ -357,7 +358,7 @@ function New-IntraCalcPage {
         }
     })
     # 20.1.1: setup templates add their own checklist points on top of the general ones
-    $tplBtn = New-V8Button $Page (Tr "Setup-Vorlage ...") ($rx + (S 230)) (S 478) (S 200)
+    $tplBtn = New-V8Button $Page (Tr "Setup-Vorlage ...") ($rx + (S 228)) (S 480) (S 200)
     $tplBtn.Add_Click({
         $cm = New-Object System.Windows.Forms.ContextMenuStrip
         $none = $cm.Items.Add((Tr "(keine Vorlage)")); $none.Tag = $null
@@ -365,7 +366,7 @@ function New-IntraCalcPage {
         $cm.Add_ItemClicked({ param($snd, $ev) Set-IntraSetupTemplate $ev.ClickedItem.Tag })
         $cm.Show([System.Windows.Forms.Control]::MousePosition)
     })
-    $info = New-V8Label $Page "" (S 6) (S (4 + 15 * 32 + 6)) ($rx - (S 18)) (S 84) -Muted; $c.Info = $info
+    $info = New-V8Label $Page "" 0 (S (15 * 32 + 8)) ($rx - (S 16)) (S 84) -Muted; $c.Info = $info
     Set-IntraProfileItems
     Update-IntraCalcFieldStates
     Update-IntraFxRate
@@ -401,23 +402,23 @@ function Show-IntraEntryDialog {
         @("Exit", "Ausstieg (leer = offen)", 1, 0), @("ExitDate", "Datum Ausstieg", 1, 1), @("ExitTime", "Uhrzeit Ausstieg", 1, 2), @("RiskAmount", "Risiko (leer = berechnet)", 1, 3), @("Fees", "Kosten (leer = berechnet)", 1, 4), @("Result", "Ergebnis (leer = berechnet)", 1, 5), @("Note", "Notiz", 1, 10)
     )
     foreach ($d in $defs) {
-        $x = S ($d[2] * 310); $y = S ($d[3] * 32)
+        $x = S ($d[2] * 312); $y = S ($d[3] * [int]$script:UiRules.RowStep)   # 20.2: two form columns after the UI rules
         $caption = if ($d[0] -eq "Target") { Get-IntraText "Ziel" "Target" } else { Tr $d[1] }
-        [void](New-V8Label $body $caption $x ($y + (S 4)) (S 160))
+        [void](New-V8Label $body $caption $x ($y + (S 2)) (S 152))
         $value = & $txt $Entry.($d[0])
         if ($d[0] -eq "RiskAmount" -and -not ($Entry.RiskManual -or $IsNew)) { $value = "" }
         if (($d[0] -eq "Fees" -or $d[0] -eq "Result") -and -not $Entry.ResultManual) { $value = "" }
-        $fields[$d[0]] = New-V8Text $body $value ($x + (S 164)) $y (S 134)
+        $fields[$d[0]] = New-V8Text $body $value ($x + (S 160)) $y (S 136)
     }
-    [void](New-V8Label $body "Instrument" (S 310) (S 196) (S 160))
-    $fields.Instrument = New-IntraCombo $body (Get-IntraTypeItems) $Entry.Instrument (S 474) (S 192) (S 134)
-    [void](New-V8Label $body (Tr "Richtung") (S 310) (S 228) (S 160))
-    $fields.Direction = New-IntraCombo $body @(@("Long", "Long"), @("Short", "Short")) $Entry.Direction (S 474) (S 224) (S 134)
-    [void](New-V8Label $body (Tr "Gebührenprofil") (S 310) (S 260) (S 160))
-    $fields.Profile = New-IntraCombo $body @((Get-IntraState).FeeProfiles | ForEach-Object { , @($_.Id, (Tr $_.Name)) }) $Entry.FeeProfileId (S 474) (S 256) (S 134)
+    [void](New-V8Label $body "Instrument" (S 312) ((S 192) + (S 2)) (S 152))
+    $fields.Instrument = New-IntraCombo $body (Get-IntraTypeItems) $Entry.Instrument (S 472) (S 192) (S 136)
+    [void](New-V8Label $body (Tr "Richtung") (S 312) ((S 224) + (S 2)) (S 152))
+    $fields.Direction = New-IntraCombo $body @(@("Long", "Long"), @("Short", "Short")) $Entry.Direction (S 472) (S 224) (S 136)
+    [void](New-V8Label $body (Tr "Gebührenprofil") (S 312) ((S 256) + (S 2)) (S 152))
+    $fields.Profile = New-IntraCombo $body @((Get-IntraState).FeeProfiles | ForEach-Object { , @($_.Id, (Tr $_.Name)) }) $Entry.FeeProfileId (S 472) (S 256) (S 136)
     $fields.Profile.DropDownWidth = S 260
     $pr = New-Object System.Windows.Forms.CheckBox
-    $pr.SetBounds((S 310), (S 290), (S 290), (S 22)); $pr.Text = Tr "Übungs-Trade"; $pr.Checked = [bool]$Entry.Practice
+    $pr.SetBounds((S 472), (S 288), (S 136), (UiPx CheckH)); $pr.Text = Tr "Übungs-Trade"; $pr.Checked = [bool]$Entry.Practice
     $body.Controls.Add($pr); $fields.Practice = $pr
     $script:IntraDlg = @{ Fields = $fields; Entry = $Entry }
     $r.Dlg.Tag.Validate = {
@@ -621,16 +622,16 @@ function Show-IntraImportDialog {
     $r = New-StandardDialog -Title $title -Subtitle ([System.IO.Path]::GetFileName($path)) -W 980 -BodyH 440 -OkText (Get-IntraText "Importieren" "Import") -CancelText (Tr "Abbrechen") -Key "IntraImport"
     $body = $r.Body
     $isIb = ($probe.Kind -eq "IBKR")
-    $l1 = New-V8Label $body (Get-IntraText "IBKR-Basiswährung" "IBKR base currency") 0 (S 4) (S 130)
-    $base = New-IntraCombo $body (Get-IntraCurrencyItems) "EUR" (S 134) 0 (S 90)
-    $l2 = New-V8Label $body (Get-IntraText "Zeiten in der Datei" "Times in the file") (S 250) (S 4) (S 130)
-    $zone = New-IntraCombo $body @(@("NewYork", (Get-IntraText "US-Ostküste (New York)" "US Eastern (New York)")), @("Utc", "UTC"), @("Local", (Get-IntraText "wie dieser PC" "same as this PC"))) "NewYork" (S 384) 0 (S 220)
+    $l1 = New-V8Label $body (Get-IntraText "IBKR-Basiswährung" "IBKR base currency") 0 (S 2) (S 128)
+    $base = New-IntraCombo $body (Get-IntraCurrencyItems) "EUR" (S 136) 0 (S 92)
+    $l2 = New-V8Label $body (Get-IntraText "Zeiten in der Datei" "Times in the file") (S 244) (S 2) (S 128)
+    $zone = New-IntraCombo $body @(@("NewYork", (Get-IntraText "US-Ostküste (New York)" "US Eastern (New York)")), @("Utc", "UTC"), @("Local", (Get-IntraText "wie dieser PC" "same as this PC"))) "NewYork" (S 380) 0 (S 220)
     foreach ($ctl in $l1, $base, $l2, $zone) { $ctl.Visible = $isIb }
     $top = if ($isIb) { S 32 } else { 0 }
-    $g = New-V8Grid $body 0 $top (S 948) ((S 350) - $top) -Editable
+    $g = New-V8Grid $body 0 $top (S 948) ((S 348) - $top) -Editable
     Add-V8Column $g "Use" "OK" 35 "check"
     foreach ($col in @(@("Date", "Datum Ausstieg", 105), @("Symbol", "Symbol", 60), @("Type", "Art", 90), @("Qty", "Menge", 60), @("Entry", "Einstieg", 65), @("Exit", "Ausstieg", 65), @("Result", "Ergebnis", 90), @("Hint", (Get-IntraText "Hinweis" "Note"), 220))) { Add-V8Column $g $col[0] $col[1] $col[2] -ReadOnly }
-    $sum = New-V8Label $body "" 0 (S 358) (S 948) (S 80)
+    $sum = New-V8Label $body "" 0 (S 356) (S 948) (S 80)
     $script:IntraImport = @{ Text = $text; Base = $base; Zone = $zone; Grid = $g; Summary = $sum; Result = $null }
     $base.Add_SelectedIndexChanged({ Update-IntraImportPreview })
     $zone.Add_SelectedIndexChanged({ Update-IntraImportPreview })
@@ -656,37 +657,39 @@ function New-IntraJournalPage {
     $script:Intra.Journal = $null
     $s = Get-IntraState
     $j = @{ Stats = $null }
-    $mode = New-IntraCombo $Page @(@("P", (Get-IntraText "Übungs-Trades" "Practice trades")), @("R", (Get-IntraText "Echte Trades" "Real trades"))) $(if ($s.Practice) { "P" } else { "R" }) 0 (S 2) (S 160)
+    # 20.2: tool row after the UI rules (8 px gaps, inputs centred on the buttons)
+    $tx = Get-UiRowPositions -X 0 -Widths @((S 160), (S 140), (S 192), (S 100), (S 160), (S 140)) -Gap (UiPx Gap)
+    $mode = New-IntraCombo $Page @(@("P", (Get-IntraText "Übungs-Trades" "Practice trades")), @("R", (Get-IntraText "Echte Trades" "Real trades"))) $(if ($s.Practice) { "P" } else { "R" }) $tx[0] (S 2) (S 160)
     $mode.Add_SelectedIndexChanged({ Update-IntraJournalView })
     $j.Mode = $mode
-    $new = New-V8Button $Page (Tr "Neuer Eintrag ...") (S 170) 0 (S 140)
+    $new = New-V8Button $Page (Tr "Neuer Eintrag ...") $tx[1] 0 (S 140) -Role Primary
     $new.Add_Click({
         $s = Get-IntraState
         $e = ConvertTo-JournalEntry ([PSCustomObject]@{ Date = (Get-Date).ToString("yyyy-MM-dd"); Time = (Get-Date).ToString("HH:mm"); Symbol = $(if ($s.Active) { $s.Active } else { "?" }); Practice = ((Get-IntraComboKey $script:Intra.Journal.Mode) -eq "P"); AccountCurrency = $s.AccountCurrency; Instrument = $s.Instrument; Currency = $s.AccountCurrency })
         [void](Show-IntraEntryDialog -Entry $e -IsNew $true)
     })
-    $edit = New-V8Button $Page (Tr "Bearbeiten / schließen ...") (S 316) 0 (S 190); $edit.Add_Click({ Edit-IntraSelectedEntry })
-    $del = New-V8Button $Page (Tr "Löschen") (S 512) 0 (S 100); $del.Add_Click({ Remove-IntraSelectedEntry })
-    $imp = New-V8Button $Page (Get-IntraText "CSV importieren ..." "Import CSV ...") (S 618) 0 (S 160); $imp.Add_Click({ Show-IntraImportDialog })
-    $rev = New-V8Button $Page (Tr "Auswertung ...") (S 784) 0 (S 140); $rev.Add_Click({ Show-IntraReviewDialog })
-    $topH = [int](($H - (S 62)) * 0.5)
-    $g = New-V8Grid $Page 0 (S 34) $W $topH
+    $edit = New-V8Button $Page (Tr "Bearbeiten / schließen ...") $tx[2] 0 (S 192); $edit.Add_Click({ Edit-IntraSelectedEntry })
+    $del = New-V8Button $Page (Tr "Löschen") $tx[3] 0 (S 100); $del.Add_Click({ Remove-IntraSelectedEntry })
+    $imp = New-V8Button $Page (Get-IntraText "CSV importieren ..." "Import CSV ...") $tx[4] 0 (S 160); $imp.Add_Click({ Show-IntraImportDialog })
+    $rev = New-V8Button $Page (Tr "Auswertung ...") $tx[5] 0 (S 140); $rev.Add_Click({ Show-IntraReviewDialog })
+    $topH = [int](($H - (S 64)) * 0.5)
+    $g = New-V8Grid $Page 0 (S 36) $W $topH
     $g.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Left, Right"
     foreach ($col in @(@("Date", "Datum", 110), @("Symbol", "Symbol", 70), @("Type", "Art", 100), @("Setup", "Setup", 90), @("Qty", "Menge", 55), @("Entry", "Einstieg", 65), @("Stop", "Stop", 65), @("Exit", "Ausstieg", 65), @("Result", "Ergebnis", 100), @("R", "R", 55))) { Add-V8Column $g $col[0] $col[1] $col[2] }
     $g.Add_CellDoubleClick({ param($sender, $e) if ($e.RowIndex -ge 0) { Edit-IntraSelectedEntry } })
     $j.Grid = $g
-    $sum = New-V8Label $Page "" 0 ((S 40) + $topH) $W (S 20); $sum.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Left, Right"; $sum.Font = $fontUiBold; $j.Summary = $sum
+    $sum = New-V8Label $Page "" 0 ((S 40) + $topH) $W (UiPx LabelH); $sum.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Left, Right"; $sum.Font = $fontUiBold; $j.Summary = $sum
     $y = (S 64) + $topH; $bh = $H - $y
-    $half = [int](($bh - (S 6)) / 2)
+    $half = [int](($bh - (UiPx Gap)) / 2)
     $k = 0
     foreach ($def in @(@("BySetup", "Setup"), @("ByHour", "Stunde"))) {
-        $sg = New-V8Grid $Page 0 ($y + $k * ($half + (S 6))) (S 460) $half
+        $sg = New-V8Grid $Page 0 ($y + $k * ($half + (UiPx Gap))) (S 460) $half
         $sg.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Left"
         Add-V8Column $sg "G" $def[1] 100; Add-V8Column $sg "N" "Trades" 55; Add-V8Column $sg "W" "Trefferquote" 80; Add-V8Column $sg "T" "Ergebnis" 80; Add-V8Column $sg "AR" "Ø R" 55
         $j[$def[0]] = $sg; $k++
     }
     $pn = New-Object System.Windows.Forms.Panel
-    $pn.SetBounds((S 470), $y, ($W - (S 470)), $bh); $pn.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left, Right"
+    $pn.SetBounds((S 468), $y, ($W - (S 468)), $bh); $pn.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left, Right"
     Enable-DoubleBuffering -Control $pn
     $pn.Add_Paint({ param($sender, $e) try { Write-IntraCurve -G $e.Graphics -W $sender.ClientSize.Width -H $sender.ClientSize.Height } catch { Write-WidgetLog "Intraday curve: $($_.Exception.Message)" "WARN" } })
     $pn.Add_Resize({ param($sender, $e) $sender.Invalidate() })
@@ -697,19 +700,19 @@ function New-IntraJournalPage {
 # ---- learning help ------------------------------------------------------------------
 function New-IntraLearnPage {
     param($Page, [int]$W, [int]$H)
-    $g = New-V8Grid $Page 0 0 ($W - (S 390)) $H
+    $g = New-V8Grid $Page 0 0 ($W - (S 392)) $H
     $g.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left, Right"
     Add-V8Column $g "Term" "Begriff" 70; Add-V8Column $g "Text" "Erklärung" 300
     $g.Columns["Text"].DefaultCellStyle.WrapMode = [System.Windows.Forms.DataGridViewTriState]::True
     $script:Intra.LearnGrid = $g
     $g.AutoSizeRowsMode = [System.Windows.Forms.DataGridViewAutoSizeRowsMode]::AllCells
     foreach ($x in Get-IntradayGlossary) { [void]$g.Rows.Add($x.Term, (Get-IntraText $x.De $x.En)) }
-    $lab = New-V8Label $Page (Tr "Checkliste (ein Punkt je Zeile):") ($W - (S 380)) 0 (S 380)
+    $lab = New-V8Label $Page (Tr "Checkliste (ein Punkt je Zeile):") ($W - (S 384)) 0 (S 384)
     $lab.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Right"
-    $tb = New-V8Text $Page ((Get-IntraState).Checklist -join "`r`n") ($W - (S 380)) (S 22) (S 380)
+    $tb = New-V8Text $Page ((Get-IntraState).Checklist -join "`r`n") ($W - (S 384)) (S 24) (S 384)
     $tb.Multiline = $true; $tb.AcceptsReturn = $true; $tb.ScrollBars = "Vertical"; $tb.Height = S 260; $tb.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Right"
     $script:Intra.ChecklistBox = $tb
-    $save = New-V8Button $Page (Tr "Checkliste speichern") ($W - (S 380)) (S 290) (S 180); $save.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Right"
+    $save = New-V8Button $Page (Tr "Checkliste speichern") ($W - (S 384)) (S 292) (S 180) -Role Primary; $save.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Right"
     $save.Add_Click({
         $s = Get-IntraState
         $s.Checklist = @($script:Intra.ChecklistBox.Lines | ForEach-Object { $_.Trim() } | Where-Object { $_ })
@@ -801,11 +804,11 @@ function Show-IntraReviewDialog {
     $dlg = New-DialogForm -Title "Auswertung" -W (S 760) -H (S 640) -Key "IntraReview"
     $tb = New-Object System.Windows.Forms.TextBox
     $tb.Multiline = $true; $tb.ReadOnly = $true; $tb.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical; $tb.WordWrap = $false
-    $tb.SetBounds((S 12), (S 12), (S 730), (S 540)); $tb.Font = New-Object System.Drawing.Font("Consolas", 9.5)
+    $tb.SetBounds((S 12), (S 12), (S 736), (S 580)); $tb.Font = $fontMonoLarge   # 20.2: shared font step
     $tb.BackColor = $script:Pal.Input; $tb.ForeColor = $script:Pal.Text; $tb.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
     $tb.Text = Get-IntraReviewText
     $dlg.Controls.Add($tb)
-    $ok = New-V8Button $dlg (Tr "Schließen") (S 642) (S 566) (S 100); $ok.DialogResult = [System.Windows.Forms.DialogResult]::OK; $dlg.AcceptButton = $ok
+    $ok = New-V8Button $dlg (Tr "Schließen") (S 652) (S 600) (UiPx ButtonW) -Role Primary; $ok.DialogResult = [System.Windows.Forms.DialogResult]::OK; $dlg.AcceptButton = $ok
     [void]$dlg.ShowDialog($script:Intra.Form)
     $dlg.Dispose()
 }

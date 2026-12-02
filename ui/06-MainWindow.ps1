@@ -126,7 +126,7 @@ function Apply-ThemeToAllControls {
     Style-FlatButton -Btn $btnTray     -BgColor $p.Input -FgColor $p.Muted  -BorderColor $p.Border
     Style-FlatButton -Btn $btnPin `
         -BgColor $(if ($script:Config.TopMost) { $p.Accent } else { $p.Input }) `
-        -FgColor $(if ($script:Config.TopMost) { $p.HeaderBg } else { $p.Text }) `
+        -FgColor $(if ($script:Config.TopMost) { $p.OnAccent } else { $p.Text }) `
         -BorderColor $(if ($script:Config.TopMost) { $p.Accent } else { $p.Border })
 
     $lstCurrencyDropdown.BackColor = $p.Input
@@ -1541,7 +1541,7 @@ function Show-AlertLogDialog {
     $dlg.Controls.Add($btnClr)
     $btnClose = New-Object System.Windows.Forms.Button
     $btnClose.SetBounds((S 654), (S 394), (S 94), (S 28)); $btnClose.Anchor = $aBR
-    Style-FlatButton -Btn $btnClose -BgColor $p.Accent -FgColor $p.HeaderBg -BorderColor $p.Accent
+    Style-FlatButton -Btn $btnClose -BgColor $p.Accent -FgColor $p.OnAccent -BorderColor $p.Accent
     $btnClose.Text = "Schließen"
     $btnClose.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
     $dlg.Controls.Add($btnClose)

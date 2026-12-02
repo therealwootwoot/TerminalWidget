@@ -519,6 +519,16 @@ function Update-IntraStatus {
     $c.Status.Text = ($parts -join "   ·   ")
 }
 
+function Update-IntraLayout {
+    # 20.2: the pages start below the banner only while it is shown, so no empty strip stays above them
+    $c = $script:Intra
+    if ($null -eq $c -or $null -eq $c.PageTop) { return }
+    $top = [int]$c.PageTop
+    if ($c.Banner.Visible) { $top += (UiPx BannerH) + (UiPx Gap) }
+    $h = $c.Form.ClientSize.Height - $top - [int]$c.PageBottom
+    foreach ($pg in @($c.Pages.Values)) { $pg.SetBounds($pg.Left, $top, $pg.Width, [math]::Max((S 100), $h)) }
+}
+
 function Update-IntraBanner {
     $c = $script:Intra
     if ($null -eq $c) { return }
@@ -526,10 +536,11 @@ function Update-IntraBanner {
     $day = Get-JournalDayResult -Entries (Get-IntraJournal) -Date (Get-Date).ToString("yyyy-MM-dd") -Practice $s.Practice -AccountCurrency $s.AccountCurrency
     $st = Get-DailyLossState -DayResult $day -Limit $s.DailyLossLimit
     if ($st -eq "Near" -and -not $s.LossNear) { $st = "" }
-    $c.Banner.Visible = ($st -ne "")
+    $show = ($st -ne "")
+    if ($c.Banner.Visible -ne $show) { $c.Banner.Visible = $show; Update-IntraLayout }
     if ($st -eq "") { return }
     $mode = if ($s.Practice) { Get-IntraText "Übung" "practice" } else { Get-IntraText "echt" "real" }
-    $c.Banner.BackColor = if ($st -eq "Near") { $script:Pal.Warn } else { $colRed }
+    Set-UiBanner -Label $c.Banner -Kind $(if ($st -eq "Near") { "Warn" } else { "Danger" })
     if ($st -eq "Near") { $c.Banner.Text = (Get-IntraText "Tagesverlustlimit nähert sich ({0}): heute {1:N2} {2}, Limit {3:N2}. Nur ein Hinweis, nichts wird gesperrt." "Daily loss limit nearing ({0}): today {1:N2} {2}, limit {3:N2}. A warning only, nothing is blocked.") -f $mode, $day, $s.AccountCurrency, $s.DailyLossLimit }
     else { $c.Banner.Text = (Get-IntraText "Tagesverlustlimit erreicht ({0}): heute {1:N2} {2}, Limit {3:N2}. Nur ein Hinweis, nichts wird gesperrt." "Daily loss limit reached ({0}): today {1:N2} {2}, limit {3:N2}. A warning only, nothing is blocked.") -f $mode, $day, $s.AccountCurrency, $s.DailyLossLimit }
 }
@@ -670,10 +681,7 @@ function Set-IntraView {
     $c = $script:Intra
     if ($null -eq $c) { return }
     $c.View = $View
-    foreach ($b in @($c.ViewBtns)) {
-        if ([string]$b.Tag -eq $View) { Style-FlatButton -Btn $b -BgColor $script:Pal.Accent -FgColor $script:Pal.OnAccent -BorderColor $script:Pal.Accent }
-        else { Style-FlatButton -Btn $b -BgColor $script:Pal.Card -FgColor $script:Pal.Text -BorderColor $script:Pal.Border }
-    }
+    foreach ($b in @($c.ViewBtns)) { Set-UiButtonRole -Btn $b -Role $(if ([string]$b.Tag -eq $View) { "SegmentActive" } else { "Segment" }) }
     if ($null -ne $c.Chart) { $c.Chart.Invalidate() }
 }
 
@@ -683,10 +691,7 @@ function Set-IntraPage {
     $c.Page = $Page
     foreach ($k in @($c.Pages.Keys)) { $c.Pages[$k].Visible = ($k -eq $Page) }
     foreach ($vb in @($c.ViewBtns)) { $vb.Visible = ($Page -eq "Levels") }   # the period only matters for the chart page
-    foreach ($b in $c.Tabs) {
-        if ([string]$b.Tag -eq $Page) { Style-FlatButton -Btn $b -BgColor $script:Pal.Accent -FgColor $script:Pal.OnAccent -BorderColor $script:Pal.Accent }
-        else { Style-FlatButton -Btn $b -BgColor $script:Pal.Card -FgColor $script:Pal.Text -BorderColor $script:Pal.Border }
-    }
+    foreach ($b in $c.Tabs) { Set-UiButtonRole -Btn $b -Role $(if ([string]$b.Tag -eq $Page) { "TabActive" } else { "Tab" }) }
     if ($Page -eq "Calc") { Update-IntraCalc }
     elseif ($Page -eq "Journal") { Update-IntraJournalView }
     elseif ($Page -eq "Learn") { $c.LearnGrid.AutoResizeRows(); $c.LearnGrid.ClearSelection() }
@@ -698,7 +703,7 @@ function New-IntraLevelPage {
     $c = $script:Intra
     $aTL = [System.Windows.Forms.AnchorStyles]"Top, Left"
     $list = New-Object System.Windows.Forms.ListBox
-    $list.SetBounds(0, 0, (S 120), ($H - (S 100))); $list.BackColor = $script:Pal.Input; $list.ForeColor = $script:Pal.Text
+    $list.SetBounds(0, 0, (S 120), ($H - (S 104))); $list.BackColor = $script:Pal.Input; $list.ForeColor = $script:Pal.Text
     $list.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle; $list.IntegralHeight = $false; $list.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left"
     $list.Add_SelectedIndexChanged({ if ($null -ne $script:Intra -and -not $script:Intra.Filling -and $null -ne $script:Intra.SymbolList.SelectedItem) { (Get-IntraState).Active = [string]$script:Intra.SymbolList.SelectedItem; Update-IntraViews } })
     $Page.Controls.Add($list); $c.SymbolList = $list
@@ -706,16 +711,16 @@ function New-IntraLevelPage {
     $cmsList = New-Object System.Windows.Forms.ContextMenuStrip
     [void]$cmsList.Items.Add((Get-IntraText "Aus Depot / Beobachtung hinzufügen ..." "Add from depot / watchlist ..."), $null, { Show-IntraPickDialog })
     $list.ContextMenuStrip = $cmsList
-    $box = New-V8Text $Page "" 0 ($H - (S 94)) (S 120)
+    $box = New-V8Text $Page "" 0 ($H - (S 96)) (S 120)
     $box.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
     $box.Add_KeyDown({ param($sender, $e) if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Enter) { $e.SuppressKeyPress = $true; Add-IntraSymbols $sender.Text; $sender.Text = "" } })
     $c.SymbolBox = $box
     $add = New-V8Button $Page (Tr "Hinzufügen") 0 ($H - (S 64)) (S 120); $add.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
     $add.Add_Click({ Add-IntraSymbols $script:Intra.SymbolBox.Text; $script:Intra.SymbolBox.Text = "" })
-    $del = New-V8Button $Page (Tr "Entfernen") 0 ($H - (S 32)) (S 120); $del.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
+    $del = New-V8Button $Page (Tr "Entfernen") 0 ($H - (S 28)) (S 120); $del.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
     $del.Add_Click({ Remove-IntraSymbol })
 
-    $g = New-V8Grid $Page (S 128) 0 (S 402) ($H - (S 68)) -Editable
+    $g = New-V8Grid $Page (S 128) 0 (S 400) ($H - (S 68)) -Editable
     $g.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left"
     Add-V8Column $g "Alert" "Alarm" 44 "check"
     Add-V8Column $g "Name" "Marke" 156 -ReadOnly
@@ -738,25 +743,25 @@ function New-IntraLevelPage {
         Save-IntraState
     })
     $c.LevelGrid = $g
-    $bAdd = New-V8Button $Page (Tr "Marke +") (S 128) ($H - (S 64)) (S 130); $bAdd.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
+    $bAdd = New-V8Button $Page (Tr "Marke +") (S 128) ($H - (S 60)) (S 128); $bAdd.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
     $bAdd.Add_Click({ Show-IntraMarkDialog })
-    $bDel = New-V8Button $Page (Tr "Marke löschen") (S 262) ($H - (S 64)) (S 130); $bDel.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
+    $bDel = New-V8Button $Page (Tr "Marke löschen") (S 264) ($H - (S 60)) (S 128); $bDel.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
     $bDel.Add_Click({ Remove-IntraMark })
-    $bAl = New-V8Button $Page (Tr "Alarme ...") (S 396) ($H - (S 64)) (S 130); $bAl.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
+    $bAl = New-V8Button $Page (Tr "Alarme ...") (S 400) ($H - (S 60)) (S 128); $bAl.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
     $bAl.Add_Click({ Show-IntraAlertSettings })
-    [void](New-V8Label $Page (Tr "Eröffnungsspanne:") (S 128) ($H - (S 24)) (S 130) -Muted)
+    [void](New-V8Label $Page (Tr "Eröffnungsspanne:") (S 128) ($H - (S 24) + (S 2)) (S 128) -Muted)
     $page0 = $Page.Controls[$Page.Controls.Count - 1]; $page0.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
     $or = New-Object System.Windows.Forms.ComboBox
     $or.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList; $or.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
     $or.BackColor = $script:Pal.Input; $or.ForeColor = $script:Pal.Text
-    $or.SetBounds((S 262), ($H - (S 28)), (S 90), (S 24)); $or.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
+    $or.SetBounds((S 264), ($H - (S 24)), (S 92), (S 24)); $or.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
     foreach ($m in 5, 15, 30) { [void]$or.Items.Add("$m min") }
     $or.SelectedIndex = [array]::IndexOf(@(5, 15, 30), [int](Get-IntraState).OpeningMinutes)
     $or.Add_SelectedIndexChanged({ param($sender, $e) $s = Get-IntraState; $s.OpeningMinutes = @(5, 15, 30)[$sender.SelectedIndex]; Save-IntraState; foreach ($sym in $s.Symbols) { Update-IntraDerived -Symbol $sym }; Update-IntraViews })
     $Page.Controls.Add($or)
 
     $pn = New-Object System.Windows.Forms.Panel
-    $pn.SetBounds((S 538), 0, ($W - (S 538)), $H); $pn.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left, Right"
+    $pn.SetBounds((S 536), 0, ($W - (S 536)), $H); $pn.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left, Right"
     Enable-DoubleBuffering -Control $pn
     $pn.Add_Paint({ param($sender, $e) try { Write-IntraChart -G $e.Graphics -W $sender.ClientSize.Width -H $sender.ClientSize.Height } catch { Write-WidgetLog "Intraday chart: $($_.Exception.Message)" "WARN" } })
     $pn.Add_Resize({ param($sender, $e) $sender.Invalidate() })
@@ -767,16 +772,16 @@ function New-IntraScanPage {
     param($Page, [int]$W, [int]$H)
     $c = $script:Intra
     $s = Get-IntraState
-    $g = New-V8Grid $Page 0 0 $W ($H - (S 180))
+    $g = New-V8Grid $Page 0 0 $W ($H - (S 184))
     $g.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left, Right"
     foreach ($col in @(@("Symbol", "Symbol", 90), @("Price", "Kurs", 80), @("Change", "Tag", 70), @("Gap", "Gap", 70), @("RelVol", "Rel. Volumen", 80), @("VwapDist", "Abstand VWAP", 90), @("Age", "Kursalter", 80))) { Add-V8Column $g $col[0] $col[1] $col[2] }
     $g.Add_CellDoubleClick({ param($sender, $e) if ($e.RowIndex -ge 0) { (Get-IntraState).Active = [string]$sender.Rows[$e.RowIndex].Cells["Symbol"].Value; Update-IntraSymbolList; Set-IntraPage "Levels" } })
     $c.ScanGrid = $g
     $bottomLeft = [System.Windows.Forms.AnchorStyles]"Bottom, Left"
-    $y = $H - (S 172)
+    $y = $H - (S 176)
     foreach ($def in @(@("AlertsOn", "Alarme, wenn der Kurs eine angehakte Marke erreicht (nur bei offenem Fenster, je Marke einmal am Tag)", 0), @("Sound", "mit Ton", 600))) {
         $cb = New-Object System.Windows.Forms.CheckBox
-        $cb.SetBounds((S $def[2]), $y, (S $(if ($def[2]) { 100 } else { 590 })), (S 22)); $cb.Text = Tr $def[1]; $cb.Tag = $def[0]; $cb.Checked = [bool]$s.($def[0]); $cb.Anchor = $bottomLeft
+        $cb.SetBounds((S $def[2]), ($y + (S 2)), (S $(if ($def[2]) { 100 } else { 592 })), (UiPx CheckH)); $cb.Text = Tr $def[1]; $cb.Tag = $def[0]; $cb.Checked = [bool]$s.($def[0]); $cb.Anchor = $bottomLeft
         $cb.Add_CheckedChanged({ param($sender, $e) $st = Get-IntraState; $st.([string]$sender.Tag) = [bool]$sender.Checked; Save-IntraState })
         $Page.Controls.Add($cb)
     }
@@ -796,42 +801,49 @@ function Show-IntradayWindow {
     $s = Get-IntraState
     $W = 1180; $H = 740
     $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-    $d = New-DialogForm -Title (Tr "Handel (Lernen)") -W ([math]::Min((S $W), $wa.Width - (S 20))) -H ([math]::Min((S $H), $wa.Height - (S 50))) -Key "Intraday"
+    $d = New-DialogForm -Title (Tr "Handel (Lernen)") -W ([math]::Min((S $W), $wa.Width - (S 20))) -H ([math]::Min((S $H), $wa.Height - (S 48))) -Key "Intraday"
     $d.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::Sizable
     $d.MaximizeBox = $true; $d.MinimizeBox = $true; $d.ShowInTaskbar = $true
     $d.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
     $cw = $d.ClientSize.Width; $chh = $d.ClientSize.Height
     $script:Intra = @{ Form = $d; Page = "Levels"; Pages = @{}; Tabs = @(); Data = @{}; Filling = $false; LiveBusy = $false; SlowBusy = $false
         LiveAt = [DateTime]::MinValue; LastLive = [DateTime]::MinValue; AlertLines = (New-Object System.Collections.ArrayList); Offline = [bool]$script:IntraOffline; Timer = $null }
-    $x = S 10
+    # 20.2 (stage 8): header after the shared UI rules - page tabs left, period switch right, 12 px margins, 8 px gaps
+    $m = UiPx Margin; $gap = UiPx Gap; $bh = UiPx ButtonH
+    $x = $m
     foreach ($def in @(@("Levels", "Marken"), @("Calc", "Risikorechner"), @("Scan", "Scanner"), @("Journal", "Journal"), @("Learn", "Lernen"))) {
-        $b = New-V8Button $d (Tr $def[1]) $x (S 8) (S 130); $b.Tag = $def[0]
+        $b = New-V8Button $d (Tr $def[1]) $x $m (UiPx TabW) -Role Tab; $b.Tag = $def[0]
         $b.Add_Click({ param($sender, $e) Set-IntraPage ([string]$sender.Tag) })
         $script:Intra.Tabs += $b
-        $x += S 136
+        $x += (UiPx TabW) + $gap
     }
-    $rpBtn = New-V8Button $d (Get-IntraText "Replay ..." "Replay ...") $x (S 8) (S 130)
+    $rpBtn = New-V8Button $d (Get-IntraText "Replay ..." "Replay ...") ($x + (UiPx Section) - $gap) $m (UiPx TabW)
     $rpBtn.Add_Click({ Show-IntraReplayWindow })
-    # v20.0: period of the chart (day / week / month)
+    # v20.0: period of the chart (day / week / month); 20.2: a segmented switch at the right edge
     $script:Intra.View = "Day"; $script:Intra.ViewBtns = @()
-    $vx = $x + (S 140)
-    foreach ($vd in @(@("Day", "Tag"), @("Week", "Woche"), @("Month", "Monat"))) {
-        $vb = New-V8Button $d (Tr $vd[1]) $vx (S 8) (S 62); $vb.Tag = $vd[0]
+    $views = @(@("Day", "Tag"), @("Week", "Woche"), @("Month", "Monat"))
+    $vx = $cw - $m - $views.Count * (UiPx SegmentW) - ($views.Count - 1) * (UiPx XsGap)
+    foreach ($vd in $views) {
+        $vb = New-V8Button $d (Tr $vd[1]) $vx $m (UiPx SegmentW) -Role Segment; $vb.Tag = $vd[0]
+        $vb.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Right"
         $vb.Add_Click({ param($sender, $e) Set-IntraView ([string]$sender.Tag) })
         $script:Intra.ViewBtns += $vb
-        $vx += S 66
+        $vx += (UiPx SegmentW) + (UiPx XsGap)
     }
+    $top = $m + $bh + $gap
     $banner = New-Object System.Windows.Forms.Label
-    $banner.SetBounds((S 10), (S 42), ($cw - (S 20)), (S 26)); $banner.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Left, Right"
-    $banner.BackColor = $colRed; $banner.ForeColor = [System.Drawing.Color]::White; $banner.Font = $fontUiBold; $banner.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter; $banner.Visible = $false
+    $banner.SetBounds($m, $top, ($cw - 2 * $m), (UiPx BannerH)); $banner.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Left, Right"
+    Set-UiBanner -Label $banner -Kind Danger; $banner.Visible = $false
     $d.Controls.Add($banner); $script:Intra.Banner = $banner
-    $status = New-V8Label $d "" (S 10) ($chh - (S 24)) ($cw - (S 20)) -Muted
-    $status.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left, Right"; $status.AutoEllipsis = $true
+    $status = New-V8Label $d "" $m ($chh - $m - (UiPx StatusH)) ($cw - 2 * $m) (UiPx StatusH) -Muted
+    $status.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left, Right"; $status.AutoEllipsis = $true; $status.Font = $fontUiCaption
     $script:Intra.Status = $status
-    $pw = $cw - (S 20); $ph = $chh - (S 106)
+    # pages fill the room between header and status line; the banner pushes them down only while it is shown (Update-IntraLayout)
+    $script:Intra.PageTop = $top; $script:Intra.PageBottom = $m + (UiPx StatusH) + $gap
+    $pw = $cw - 2 * $m; $ph = $chh - $top - $script:Intra.PageBottom
     foreach ($name in "Levels", "Calc", "Scan", "Journal", "Learn") {
         $pg = New-Object System.Windows.Forms.Panel
-        $pg.SetBounds((S 10), (S 74), $pw, $ph); $pg.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left, Right"; $pg.AutoScroll = ($name -eq "Calc")
+        $pg.SetBounds($m, $top, $pw, $ph); $pg.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left, Right"; $pg.AutoScroll = ($name -eq "Calc")
         $pg.Visible = $false; $pg.BackColor = $d.BackColor
         $d.Controls.Add($pg); $script:Intra.Pages[$name] = $pg
     }
@@ -882,24 +894,24 @@ function Show-IntraMarkDialog {
     $slot = Get-IntraSlot $s.Active
     $day = if ($null -ne $slot.Levels -and $slot.Levels.SessionDate) { [string]$slot.Levels.SessionDate } else { (Get-Date).ToString("yyyy-MM-dd") }
     $gmt = if ($null -ne $slot.Chart) { [int]$slot.Chart.GmtOffset } else { 0 }
-    $dlg = New-DialogForm -Title "Neue Marke" -W (S 420) -H (S 420) -Key "IntraMark"
+    $dlg = New-DialogForm -Title "Neue Marke" -W (S 420) -H (S 344) -Key "IntraMark"
     $typeKeys = @("Line", "Zone", "Trend", "Note")
     $typeTexts = @($typeKeys | ForEach-Object { Get-IntraMarkTypeText $_ })
     $y = S 12
-    [void](New-V8Label $dlg (Tr "Art") (S 12) $y (S 130)); $cbType = New-V8Combo $dlg $typeTexts $typeTexts[0] (S 150) $y (S 250); $y += S 34
-    [void](New-V8Label $dlg (Tr "Name") (S 12) $y (S 130)); $tbName = New-V8Text $dlg "" (S 150) $y (S 250); $y += S 34
-    [void](New-V8Label $dlg (Tr "Kurs (Zone: unten)") (S 12) $y (S 138)); $tbP1 = New-V8Text $dlg "" (S 150) $y (S 250); $y += S 34
-    [void](New-V8Label $dlg (Tr "Kurs 2 (Zone: oben)") (S 12) $y (S 138)); $tbP2 = New-V8Text $dlg "" (S 150) $y (S 250); $y += S 34
-    [void](New-V8Label $dlg (Tr "Trend: Zeit 1 (HH:mm)") (S 12) $y (S 138)); $tbT1 = New-V8Text $dlg "" (S 150) $y (S 250); $y += S 34
-    [void](New-V8Label $dlg (Tr "Trend: Zeit 2 (HH:mm)") (S 12) $y (S 138)); $tbT2 = New-V8Text $dlg "" (S 150) $y (S 250); $y += S 34
-    [void](New-V8Label $dlg (Tr "Notiz") (S 12) $y (S 130)); $tbNote = New-V8Text $dlg "" (S 150) $y (S 250); $y += S 34
+    [void](New-V8Label $dlg (Tr "Art") (S 12) ($y + (S 2)) (S 136)); $cbType = New-V8Combo $dlg $typeTexts $typeTexts[0] (S 156) $y (S 248); $y += UiPx RowStep
+    [void](New-V8Label $dlg (Tr "Name") (S 12) ($y + (S 2)) (S 136)); $tbName = New-V8Text $dlg "" (S 156) $y (S 248); $y += UiPx RowStep
+    [void](New-V8Label $dlg (Tr "Kurs (Zone: unten)") (S 12) ($y + (S 2)) (S 136)); $tbP1 = New-V8Text $dlg "" (S 156) $y (S 248); $y += UiPx RowStep
+    [void](New-V8Label $dlg (Tr "Kurs 2 (Zone: oben)") (S 12) ($y + (S 2)) (S 136)); $tbP2 = New-V8Text $dlg "" (S 156) $y (S 248); $y += UiPx RowStep
+    [void](New-V8Label $dlg (Tr "Trend: Zeit 1 (HH:mm)") (S 12) ($y + (S 2)) (S 136)); $tbT1 = New-V8Text $dlg "" (S 156) $y (S 248); $y += UiPx RowStep
+    [void](New-V8Label $dlg (Tr "Trend: Zeit 2 (HH:mm)") (S 12) ($y + (S 2)) (S 136)); $tbT2 = New-V8Text $dlg "" (S 156) $y (S 248); $y += UiPx RowStep
+    [void](New-V8Label $dlg (Tr "Notiz") (S 12) ($y + (S 2)) (S 136)); $tbNote = New-V8Text $dlg "" (S 156) $y (S 248); $y += UiPx RowStep
     $cbAlert = New-Object System.Windows.Forms.CheckBox
-    $cbAlert.SetBounds((S 150), $y, (S 250), (S 24)); $cbAlert.Text = (Tr "Alarm bei Berührung"); $cbAlert.Checked = $true; $cbAlert.ForeColor = $script:Pal.Text
+    $cbAlert.SetBounds((S 156), $y, (S 248), (UiPx CheckH)); $cbAlert.Text = (Tr "Alarm bei Berührung"); $cbAlert.Checked = $true; $cbAlert.ForeColor = $script:Pal.Text
     $dlg.Controls.Add($cbAlert); $y += S 40
-    $lblErr = New-V8Label $dlg "" (S 12) $y (S 388) -Muted
+    $lblErr = New-V8Label $dlg "" (S 12) $y (S 392) -Muted
     # event handlers do not reliably see the locals of this function: everything they need is in one $script: value
     $script:IntraMarkDlg = @{ Dlg = $dlg; Type = $cbType; Keys = $typeKeys; Name = $tbName; P1 = $tbP1; P2 = $tbP2; T1 = $tbT1; T2 = $tbT2; Note = $tbNote; Alert = $cbAlert; Err = $lblErr; Day = $day; Gmt = $gmt }
-    $ok = New-V8Button $dlg (Tr "Speichern") (S 300) ($y + (S 24)) (S 100); $dlg.AcceptButton = $ok
+    $ok = New-V8Button $dlg (Tr "Speichern") (S 308) ($y + (S 28)) (UiPx ButtonW) -Role Primary; $dlg.AcceptButton = $ok
     $ok.Add_Click({
         $f = $script:IntraMarkDlg; $st = Get-IntraState
         $p1 = ConvertFrom-UserNumber $f.P1.Text; $p2 = ConvertFrom-UserNumber $f.P2.Text
@@ -918,13 +930,13 @@ function Show-IntraMarkDialog {
 
 function Show-IntraAlertSettings {
     $s = Get-IntraState
-    $dlg = New-DialogForm -Title "Alarme" -W (S 440) -H (S 230) -Key "IntraAlerts"
-    [void](New-V8Label $dlg (Tr "Relatives Volumen ab (0 = aus)") (S 12) (S 16) (S 230)); $tbRv = New-V8Text $dlg ("{0:0.#}" -f $s.RelVolThreshold) (S 250) (S 14) (S 100)
+    $dlg = New-DialogForm -Title "Alarme" -W (S 440) -H (S 232) -Key "IntraAlerts"
+    [void](New-V8Label $dlg (Tr "Relatives Volumen ab (0 = aus)") (S 12) ((S 12) + (S 2)) (S 232)); $tbRv = New-V8Text $dlg ("{0:0.#}" -f $s.RelVolThreshold) (S 252) (S 12) (S 100)
     $cbNear = New-Object System.Windows.Forms.CheckBox
-    $cbNear.SetBounds((S 12), (S 56), (S 410), (S 24)); $cbNear.Text = (Tr "Warnen, wenn das Tagesverlustlimit zu 80 % erreicht ist"); $cbNear.Checked = $s.LossNear; $cbNear.ForeColor = $script:Pal.Text
+    $cbNear.SetBounds((S 12), (S 52), (S 416), (UiPx CheckH)); $cbNear.Text = (Tr "Warnen, wenn das Tagesverlustlimit zu 80 % erreicht ist"); $cbNear.Checked = $s.LossNear; $cbNear.ForeColor = $script:Pal.Text
     $dlg.Controls.Add($cbNear)
-    [void](New-V8Label $dlg (Tr "VWAP und Eröffnungsspanne stellst du in der Tabelle mit dem Haken Alarm ein.") (S 12) (S 92) (S 410) (S 40) -Muted)
-    $ok = New-V8Button $dlg (Tr "Speichern") (S 322) (S 150) (S 100); $ok.DialogResult = [System.Windows.Forms.DialogResult]::OK; $dlg.AcceptButton = $ok
+    [void](New-V8Label $dlg (Tr "VWAP und Eröffnungsspanne stellst du in der Tabelle mit dem Haken Alarm ein.") (S 12) (S 88) (S 416) (S 40) -Muted)
+    $ok = New-V8Button $dlg (Tr "Speichern") (S 332) (S 192) (UiPx ButtonW) -Role Primary; $ok.DialogResult = [System.Windows.Forms.DialogResult]::OK; $dlg.AcceptButton = $ok
     if ($dlg.ShowDialog($script:Intra.Form) -eq [System.Windows.Forms.DialogResult]::OK) {
         $rv = ConvertFrom-UserNumber $tbRv.Text
         if (-not [double]::IsNaN($rv) -and $rv -ge 0 -and $rv -le 100) { $s.RelVolThreshold = $rv }
@@ -943,13 +955,13 @@ function Show-IntraPickDialog {
     $room = 10 - $have.Count
     if ($cands.Count -eq 0 -or $room -le 0) { Set-TransientStatus $(if ($room -le 0) { Get-IntraText "Die Liste ist voll (10 Werte)." "The list is full (10 symbols)." } else { Get-IntraText "Alle Werte aus Depot und Beobachtung sind schon in der Liste." "All depot and watchlist symbols are already in the list." }); return }
     $dlg = New-DialogForm -Title (Get-IntraText "Aus Depot / Beobachtung" "From depot / watchlist") -W (S 380) -H (S 420) -Key "IntraPick"
-    [void](New-V8Label $dlg ((Get-IntraText "Wähle bis zu {0} Werte:" "Pick up to {0} symbols:") -f $room) (S 12) (S 10) (S 340))
+    [void](New-V8Label $dlg ((Get-IntraText "Wähle bis zu {0} Werte:" "Pick up to {0} symbols:") -f $room) (S 12) (S 12) (S 356))
     $cl = New-Object System.Windows.Forms.CheckedListBox
-    $cl.SetBounds((S 12), (S 36), (S 340), (S 290)); $cl.CheckOnClick = $true; $cl.IntegralHeight = $false
+    $cl.SetBounds((S 12), (S 36), (S 356), (S 336)); $cl.CheckOnClick = $true; $cl.IntegralHeight = $false
     $cl.BackColor = $script:Pal.Input; $cl.ForeColor = $script:Pal.Text; $cl.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
     foreach ($x in $cands) { [void]$cl.Items.Add($x) }
     $dlg.Controls.Add($cl)
-    $ok = New-V8Button $dlg (Tr "Hinzufügen") (S 252) (S 338) (S 100); $ok.DialogResult = [System.Windows.Forms.DialogResult]::OK; $dlg.AcceptButton = $ok
+    $ok = New-V8Button $dlg (Tr "Hinzufügen") (S 272) (S 380) (UiPx ButtonW) -Role Primary; $ok.DialogResult = [System.Windows.Forms.DialogResult]::OK; $dlg.AcceptButton = $ok
     if ($dlg.ShowDialog($script:Intra.Form) -eq [System.Windows.Forms.DialogResult]::OK) {
         $pick = @($cl.CheckedItems | ForEach-Object { [string]$_ } | Select-Object -First $room)
         if ($pick.Count -gt 0) { Add-IntraSymbols ($pick -join " ") }
@@ -1057,26 +1069,32 @@ function Show-IntraReplayWindow {
         [void][System.Windows.Forms.MessageBox]::Show((Get-IntraText "Noch kein Archiv: Es füllt sich, sobald das Widget die Verlaufsdaten deiner Scanner-Werte geladen hat (ca. 1 Minute nach dem Öffnen des Intraday-Fensters). Danach wächst es mit jedem Abruf bis auf 90 Tage." "No archive yet: it fills once the widget has loaded the history of your scanner symbols (about a minute after opening the Intraday window). Then it grows with every fetch up to 90 days."), "Replay")
         return
     }
-    $dlg = New-DialogForm -Title "Replay" -W (S 1090) -H (S 700) -Key "IntraReplay"
+    $dlg = New-DialogForm -Title "Replay" -W (S 1088) -H (S 700) -Key "IntraReplay"
     $dlg.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::Sizable
     $script:IntraReplay = @{ Dlg = $dlg; Slot = $null; Open = $null; Bars = @(); Upto = 0 }
     $r = $script:IntraReplay
-    $x = S 12
-    $r.SymCombo = New-V8Combo $dlg $archived $(if ($archived -contains $s.Active) { $s.Active } else { $archived[0] }) $x (S 10) (S 110); $x += S 118
-    $r.DayCombo = New-V8Combo $dlg @() "" $x (S 10) (S 130); $x += S 138
-    $r.ViewCombo = New-V8Combo $dlg @("Tag", "Woche") "Tag" $x (S 10) (S 80); $x += S 88
-    $r.Play = New-V8Button $dlg (Tr "Start") $x (S 8) (S 90); $x += S 96
-    $bStep = New-V8Button $dlg (Tr "Schritt") $x (S 8) (S 90); $x += S 96
-    $bBack = New-V8Button $dlg (Tr "Anfang") $x (S 8) (S 90); $x += S 96
-    $r.Speed = New-V8Combo $dlg @("1 / s", "2 / s", "5 / s", "10 / s") "2 / s" $x (S 10) (S 80); $x += S 92
-    $bLong = New-V8Button $dlg (Tr "Long") $x (S 8) (S 80); $x += S 86
-    $bShort = New-V8Button $dlg (Tr "Short") $x (S 8) (S 80); $x += S 86
-    $bClose = New-V8Button $dlg (Tr "Schließen") $x (S 8) (S 90)
-    $r.Status = New-V8Label $dlg "" (S 12) (S 44) (S 1060) -Muted
-    $r.Stats = New-V8Label $dlg "" (S 12) (S 640) (S 1060) -Muted
+    # 20.2: one tool row after the UI rules - inputs centred on the 28 px buttons, 8 px gaps, a wider gap before the trade buttons
+    $m = UiPx Margin
+    $rx = Get-UiRowPositions -X $m -Widths @((S 112), (S 128), (S 80), (S 92), (S 92), (S 92), (S 80), (S 80), (S 80), (S 92)) -Gap (UiPx Gap)
+    $iy = $m + (S 2)
+    $r.SymCombo = New-V8Combo $dlg $archived $(if ($archived -contains $s.Active) { $s.Active } else { $archived[0] }) $rx[0] $iy (S 112)
+    $r.DayCombo = New-V8Combo $dlg @() "" $rx[1] $iy (S 128)
+    $r.ViewCombo = New-V8Combo $dlg @("Tag", "Woche") "Tag" $rx[2] $iy (S 80)
+    $r.Play = New-V8Button $dlg (Tr "Start") $rx[3] $m (S 92) -Role Primary
+    $bStep = New-V8Button $dlg (Tr "Schritt") $rx[4] $m (S 92)
+    $bBack = New-V8Button $dlg (Tr "Anfang") $rx[5] $m (S 92)
+    $r.Speed = New-V8Combo $dlg @("1 / s", "2 / s", "5 / s", "10 / s") "2 / s" $rx[6] $iy (S 80)
+    $tg = (UiPx Section) - (UiPx Gap)
+    $bLong = New-V8Button $dlg (Tr "Long") ($rx[7] + $tg) $m (S 80)
+    $bShort = New-V8Button $dlg (Tr "Short") ($rx[8] + $tg) $m (S 80)
+    $bClose = New-V8Button $dlg (Tr "Schließen") ($rx[9] + $tg) $m (S 92)
+    $cwr = $dlg.ClientSize.Width; $chr = $dlg.ClientSize.Height
+    $r.Status = New-V8Label $dlg "" $m ($m + (UiPx ButtonH) + (UiPx Gap)) ($cwr - 2 * $m) -Muted
+    $r.Stats = New-V8Label $dlg "" $m ($chr - $m - (UiPx LabelH)) ($cwr - 2 * $m) -Muted
     $r.Status.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Left, Right"; $r.Stats.Anchor = [System.Windows.Forms.AnchorStyles]"Bottom, Left, Right"
+    $chartTop = $r.Status.Bottom + (UiPx XsGap)
     $pn = New-Object System.Windows.Forms.Panel
-    $pn.SetBounds((S 12), (S 68), (S 1060), (S 566)); $pn.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left, Right"
+    $pn.SetBounds($m, $chartTop, ($cwr - 2 * $m), ($r.Stats.Top - (UiPx XsGap) - $chartTop)); $pn.Anchor = [System.Windows.Forms.AnchorStyles]"Top, Bottom, Left, Right"
     Enable-DoubleBuffering -Control $pn
     $pn.Add_Paint({ param($sender, $e) try { Write-IntraChart -G $e.Graphics -W $sender.ClientSize.Width -H $sender.ClientSize.Height -Slot $script:IntraReplay.Slot } catch { Write-WidgetLog "Replay chart: $($_.Exception.Message)" "WARN" } })
     $pn.Add_Resize({ param($sender, $e) $sender.Invalidate() })

@@ -313,7 +313,7 @@ function Show-SettingsDialog {
         $t = New-Object System.Windows.Forms.Label
         $t.Location = New-Object System.Drawing.Point($X0, (S 14))
         $t.AutoSize = $true
-        $t.Font = New-Object System.Drawing.Font("Segoe UI", 12, [System.Drawing.FontStyle]::Bold)
+        $t.Font = $fontUiTitle   # 20.2: page titles use the title step like dialog titles
         $t.ForeColor = $p.Text
         $t.UseMnemonic = $false
         $t.Text = Get-SettingsPageTitle -Id $Id -Language $lang
@@ -810,7 +810,7 @@ function Show-SettingsDialog {
     $bar.Controls.Add($btnCancel)
     $btnOk = New-Object System.Windows.Forms.Button
     $btnOk.Size = New-Object System.Drawing.Size((S 94), (S 28))
-    Style-FlatButton -Btn $btnOk -BgColor $p.Accent -FgColor $p.HeaderBg -BorderColor $p.Accent
+    Style-FlatButton -Btn $btnOk -BgColor $p.Accent -FgColor $p.OnAccent -BorderColor $p.Accent
     $btnOk.Font = $fontUiBold
     $btnOk.Text = "OK"
     $bar.Controls.Add($btnOk)
@@ -1232,7 +1232,7 @@ function Show-NoteDialog {
     $dlg.Controls.Add($bDel)
     $bOk = New-Object System.Windows.Forms.Button
     $bOk.SetBounds((S 300), (S 262), (S 100), (S 28)); $bOk.Anchor = $aBR
-    Style-FlatButton -Btn $bOk -BgColor $p.Accent -FgColor $p.HeaderBg -BorderColor $p.Accent
+    Style-FlatButton -Btn $bOk -BgColor $p.Accent -FgColor $p.OnAccent -BorderColor $p.Accent
     $bOk.Text = "Speichern"; $bOk.DialogResult = [System.Windows.Forms.DialogResult]::OK
     $dlg.Controls.Add($bOk)
     $bCa = New-Object System.Windows.Forms.Button
@@ -1399,7 +1399,7 @@ function Show-GlossaryDialog {
     $tx.WordWrap = $true
     $tx.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
     $tx.BackColor = $p.Card; $tx.ForeColor = $p.Text; $tx.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
-    $tx.Font = New-Object System.Drawing.Font("Segoe UI", 10.0)
+    $tx.Font = $fontUiLarge
     $dlg.Controls.Add($tx)
 
     $script:GlossCtl = @{ Filter = $tbF; List = $lb; Text = $tx; All = @(Get-GlossaryEntries | Sort-Object Term) }
