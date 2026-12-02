@@ -490,6 +490,9 @@ function Show-SettingsDialog {
     }
     $addNote = {
         param([string]$Text, [int]$Lines = 1)
+        # 20.3.2: as many lines as the text needs at this width (a long note was cut off at the right)
+        $need = [System.Windows.Forms.TextRenderer]::MeasureText($Text, $fontUi, (New-Object System.Drawing.Size((S 470), 0)), [System.Windows.Forms.TextFormatFlags]::WordBreak).Height
+        $Lines = [math]::Max($Lines, [int][math]::Ceiling($need / [double](S 18)))
         $l = New-Object System.Windows.Forms.Label
         $l.SetBounds($X0, $lay.Y, (S 470), (S (18 * $Lines)))
         $l.ForeColor = $p.Muted

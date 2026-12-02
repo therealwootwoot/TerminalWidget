@@ -911,7 +911,7 @@ function New-V8Text {
 
 function New-V8Combo {
     param($Parent, [string[]]$Items, [string]$Selected, [int]$X, [int]$Y, [int]$W)
-    $c = New-Object System.Windows.Forms.ComboBox
+    $c = New-ThemedCombo   # 20.3.2: themed like the main window (the plain one stayed white in dark themes)
     $c.SetBounds($X, $Y, $W, (UiPx InputH)); $c.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
     $c.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat; $c.BackColor = $script:Pal.Input; $c.ForeColor = $script:Pal.Text
     foreach ($i in @($Items)) { [void]$c.Items.Add($i) }

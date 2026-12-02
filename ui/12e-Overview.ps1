@@ -292,12 +292,15 @@ function Write-OvAllocation {
     $grp = @{}
     foreach ($it in $items) { $k0 = if ($it.Name) { [string]$it.Name } else { Tr "Unbekannt" }; if (-not $grp.ContainsKey($k0)) { $grp[$k0] = 0.0 }; $grp[$k0] += [double]$it.Value }
     $slices = @(Get-AllocationSlices -Items @($grp.Keys | ForEach-Object { @{ Name = $_; Value = $grp[$_] } }) -MaxSlices 6 -OtherName (Tr "Übrige"))
+    # 20.3.2: the warning line gets its own room below the donut (it overlapped the ring)
+    $warnH = 0
     if ($slices.Count -gt 0 -and $slices[0].Pct -ge 50 -and $slices[0].Name -ne (Tr "Unbekannt")) {
+        $warnH = S 24
         Write-OvText $G ("⚠ " + ((Tr "Klumpen: {0} ist {1:N0}% des Depots") -f $slices[0].Name, $slices[0].Pct)) $fontUi $p.Warn ($R.X + (S 14)) ($R.Bottom - (S 24)) ($R.Width - (S 28)) (S 18)
     }
     if ($slices.Count -eq 0) { Write-OvText $G (Tr "Keine Positionen") $fontUi $p.Muted $R.X $R.Y $R.Width $R.Height "Center"; return }
-    $size = [math]::Max((S 60), [math]::Min([int]($R.Width * 0.46), $R.Height - (S 58)))
-    $dx = $R.X + (S 18); $dy = $R.Y + (S 40) + [int](($R.Height - (S 52) - $size) / 2)
+    $size = [math]::Max((S 60), [math]::Min([int]($R.Width * 0.46), $R.Height - (S 58) - $warnH))
+    $dx = $R.X + (S 18); $dy = $R.Y + (S 40) + [int](($R.Height - (S 52) - $warnH - $size) / 2)
     $pal = @(Get-SeriesPalette -Count 7)
     $ring = [math]::Max((S 10), [int]($size * 0.16))
     $arc = New-Object System.Drawing.Rectangle(($dx + [int]($ring / 2)), ($dy + [int]($ring / 2)), ($size - $ring), ($size - $ring))
