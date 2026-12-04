@@ -1,0 +1,11 @@
+AAPL 142.08 USD ▲ 0.86 % 
+MSFT 150.47 USD ▲ 0.77 % 
+NVDA 301.85 USD ▲ 0.98 % 
+AMZN 356.61 USD ▼ 1.75 % 
+TSLA 248.19 USD ▲ 2.29 % 
+SAP.DE 189.06 USD ▼ 1.16 % 
+SIE.DE 73.95 USD ▼ 0.27 % 
+OMV.VI 264.09 USD ▼ 1.11 % 
+EBS.VI 363.27 USD ▲ 0.97 % 
+ASML.AS 212.05 USD ▲ 0.14 % 
+Fenster nach 1.06 s   ·   erster Kurs nach 1.06 s   ·   erste Ladung fertig nach 1.07 s   ·   Laden zuletzt 0.02 s, beste 0.02 s   ·   längste UI-Pause 26 ms   ·   Stand 20:04:37 (alle 30 s)
