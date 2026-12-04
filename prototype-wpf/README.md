@@ -41,3 +41,12 @@ andere Datenquellen, Englisch.
 
 `Core` (Daten und Berechnung, ohne Oberfläche), `Tests` (`dotnet run --project Tests`), `App` (WPF).
 Keine Fremdpakete.
+
+## Version 2 (2026-12-04)
+
+- Marken-Tabelle und Linien im Chart: Vortageshoch/-tief/-schluss, klassische Pivots, Eröffnungsspanne (15 min),
+  Tageshoch/-tief, VWAP. Formeln wie im Widget; der Vortag kommt aus den Börsenzeit-Kerzen der 5-Tage-Abfrage
+  (das Widget nimmt Tageskerzen), kleine Abweichungen sind möglich.
+- Jede Abfrage lädt jetzt 5 Tage statt 1 Tag (mehr Daten, dafür Vortagesmarken). Die Statuszeile zeigt
+  "Laden zuletzt / beste": die beste Zeit ist praktisch die Netzwerk-Untergrenze bei 10 Symbolen.
+- Anzeigefehler behoben (abgeschnittene Zeit links, überlagerte Preisbeschriftung oben).

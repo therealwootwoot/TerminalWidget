@@ -48,8 +48,8 @@ Check("previous day levels", Near(L("Vortageshoch"), 92) && Near(L("Vortagestief
 double pivot = 272.0 / 3;
 Check("pivot P", Near(L("Pivot P"), pivot));
 Check("pivot R/S", Near(L("Pivot R1"), 2 * pivot - 89) && Near(L("Pivot S1"), 2 * pivot - 92) && Near(L("Pivot R2"), pivot + 3) && Near(L("Pivot S2"), pivot - 3));
-Check("opening range 15 min", Near(L("Eröffn.spanne Hoch"), 105) && Near(L("Eröffn.spanne Tief"), 100));
-Check("opening range 30 min", Levels.Compute(lv, 30).Single(x => x.Name == "Eröffn.spanne Hoch").Value == 110);
+Check("opening range 15 min", Near(L("Eröffn. Hoch"), 105) && Near(L("Eröffn. Tief"), 100));
+Check("opening range 30 min", Levels.Compute(lv, 30).Single(x => x.Name == "Eröffn. Hoch").Value == 110);
 Check("day high and low", Near(L("Tageshoch"), 110) && Near(L("Tagestief"), 100));
 Check("VWAP of the day", Near(L("VWAP"), 931.0 / 9));
 Check("no previous day, no previous levels", !Levels.Compute(one).Any(x => x.Name.StartsWith("Vortages")));

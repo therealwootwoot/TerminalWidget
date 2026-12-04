@@ -144,7 +144,7 @@ public partial class MainWindow : Window
         LevelList.ItemsSource = chartData is null ? null : LevelRow.Build(chartData, levels);
         ChartTitle.Text = row is null ? "" : row.Data is null ? row.Symbol : $"{row.Symbol} · {row.Data.Name}";
         ChartInfo.Text = row?.Data is { } d
-            ? $"{row.PriceText}   {row.ChangeText}   ·   5-Minuten-Kerzen vom {DateTime.ParseExact(d.Bars[^1].Day, "yyyy-MM-dd", CultureInfo.InvariantCulture):d}, Uhrzeit dieses PCs"
+            ? $"{row.PriceText}   {row.ChangeText}   ·   5-Min-Kerzen vom {DateTime.ParseExact(d.Bars[^1].Day, "yyyy-MM-dd", CultureInfo.InvariantCulture):d} (Ortszeit)"
             : row?.Error ?? "Kurse werden geladen …";
     }
 

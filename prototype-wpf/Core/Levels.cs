@@ -33,8 +33,8 @@ public static class Levels
             var range = today.Where(b => TimeOfDay(chart, b) >= start && TimeOfDay(chart, b) < end).ToList();
             if (range.Count > 0)
             {
-                list.Add(new("Eröffn.spanne Hoch", range.Max(b => b.High)));
-                list.Add(new("Eröffn.spanne Tief", range.Min(b => b.Low)));
+                list.Add(new("Eröffn. Hoch", range.Max(b => b.High)));
+                list.Add(new("Eröffn. Tief", range.Min(b => b.Low)));
             }
             list.Add(new("Tageshoch", today.Max(b => b.High)));
             list.Add(new("Tagestief", today.Min(b => b.Low)));

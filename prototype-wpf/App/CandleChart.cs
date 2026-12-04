@@ -35,7 +35,7 @@ public sealed class CandleChart : FrameworkElement
         {
             ["Vortageshoch"] = grey, ["Vortagestief"] = grey,
             ["Pivot R2"] = violet, ["Pivot R1"] = violet, ["Pivot P"] = violet, ["Pivot S1"] = violet, ["Pivot S2"] = violet,
-            ["Eröffn.spanne Hoch"] = yellow, ["Eröffn.spanne Tief"] = yellow,
+            ["Eröffn. Hoch"] = yellow, ["Eröffn. Tief"] = yellow,
         };
     }
 
