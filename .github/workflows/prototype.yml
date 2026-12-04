@@ -9,6 +9,8 @@ on:
 jobs:
   build:
     runs-on: windows-latest
+    permissions:
+      contents: write   # only to publish the screenshots to the branch prototype-shots
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-dotnet@v5
@@ -42,3 +44,22 @@ jobs:
           name: prototype-shots
           path: shots
           if-no-files-found: ignore
+      - name: Publish screenshots to the branch prototype-shots (viewable without a download)
+        if: always() && github.ref == 'refs/heads/prototype-wpf'
+        continue-on-error: true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if (-not (Test-Path shots)) { exit 0 }
+          $d = Join-Path $env:RUNNER_TEMP 'shotsrepo'
+          New-Item -ItemType Directory -Path $d | Out-Null
+          Copy-Item shots/* $d
+          Set-Location $d
+          git init -q -b prototype-shots
+          git config user.name 'github-actions'
+          git config user.email 'actions@users.noreply.github.com'
+          git add -A
+          git commit -q -m 'screenshots'
+          git remote add origin "https://x-access-token:$($env:GH_TOKEN)@github.com/$($env:GITHUB_REPOSITORY).git"
+          git push -f origin prototype-shots

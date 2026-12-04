@@ -11,10 +11,10 @@ public sealed class CandleChart : FrameworkElement
 {
     public static readonly Brush Up = Frozen(34, 197, 94);
     public static readonly Brush Down = Frozen(239, 68, 68);
-    private static readonly Brush Muted = Frozen(140, 155, 175);
-    private static readonly Brush Text = Frozen(244, 247, 252);
+    public static readonly Brush Muted = Frozen(140, 155, 175);
+    public static readonly Brush Text = Frozen(244, 247, 252);
     private static readonly Brush Vwap = Frozen(245, 158, 11);
-    private static readonly Brush Accent = Frozen(56, 189, 248);
+    public static readonly Brush Accent = Frozen(56, 189, 248);
     private static readonly Brush Box = Frozen(22, 28, 38);
     private static readonly Pen GridPen = FrozenPen(Frozen(32, 40, 52), 1);
     private static readonly Pen UpPen = FrozenPen(Up, 1);
@@ -23,15 +23,33 @@ public sealed class CandleChart : FrameworkElement
     private static readonly Pen CrossPen = FrozenPen(Muted, 1, dashed: true);
     private static readonly Pen PrevPen = FrozenPen(Accent, 1, dashed: true);
 
+    private static readonly Dictionary<string, (Brush Label, Pen Line)> LevelStyles = BuildStyles();
+
+    private static Dictionary<string, (Brush, Pen)> BuildStyles()
+    {
+        (Brush, Pen) Style(byte r, byte g, byte b) => (Frozen(r, g, b), FrozenPen(Frozen(r, g, b, 150), 1, dashed: true));
+        var grey = Style(148, 163, 184);
+        var violet = Style(168, 85, 247);
+        var yellow = Style(250, 204, 21);
+        return new()
+        {
+            ["Vortageshoch"] = grey, ["Vortagestief"] = grey,
+            ["Pivot R2"] = violet, ["Pivot R1"] = violet, ["Pivot P"] = violet, ["Pivot S1"] = violet, ["Pivot S2"] = violet,
+            ["Eröffn.spanne Hoch"] = yellow, ["Eröffn.spanne Tief"] = yellow,
+        };
+    }
+
     private Chart? _chart;
+    private IReadOnlyList<Level> _levels = [];
     private double[] _vwap = [];
     private Point? _mouse;
 
     public CandleChart() => ClipToBounds = true;
 
-    public void Show(Chart? chart)
+    public void Show(Chart? chart, IReadOnlyList<Level>? levels = null)
     {
         _chart = chart;
+        _levels = levels ?? [];
         _vwap = chart is null ? [] : Indicators.Vwap(chart.Bars);
         InvalidateVisual();
     }
@@ -68,7 +86,7 @@ public sealed class CandleChart : FrameworkElement
         {
             double price = max - (max - min) * k / 4, y = Math.Round(Y(price)) + 0.5;
             dc.DrawLine(GridPen, new Point(0, y), new Point(width, y));
-            Write(dc, price.ToString("N2"), new Point(width + 8, y - 8), Muted);
+            Write(dc, price.ToString("N2"), new Point(width + 8, Math.Clamp(y - 8, 0, height - 16)), Muted);
         }
 
         double maxVolume = Math.Max(1, bars.Max(b => b.Volume));
@@ -92,18 +110,29 @@ public sealed class CandleChart : FrameworkElement
             if (!double.IsNaN(_vwap[i - 1]) && !double.IsNaN(_vwap[i]) && bars[i].Regular)
                 dc.DrawLine(VwapPen, new Point(X(i - 1), Y(_vwap[i - 1])), new Point(X(i), Y(_vwap[i])));
 
+        var labelYs = new List<double>();
         if (showPrevious)
         {
             dc.DrawLine(PrevPen, new Point(0, Y(_chart.PrevClose)), new Point(width, Y(_chart.PrevClose)));
             Write(dc, "Vortagesschluss", new Point(4, Y(_chart.PrevClose) - 17), Accent);
+            labelYs.Add(Y(_chart.PrevClose));
         }
-        Write(dc, "VWAP", new Point(width - 40, 2), Vwap);
+        // marks inside the visible price range only; the scale is not widened for them
+        foreach (var level in _levels)
+        {
+            if (!LevelStyles.TryGetValue(level.Name, out var style) || level.Value < min || level.Value > max) continue;
+            double y = Math.Round(Y(level.Value)) + 0.5;
+            dc.DrawLine(style.Line, new Point(0, y), new Point(width, y));
+            if (labelYs.Any(l => Math.Abs(l - y) < 14)) continue;
+            Write(dc, level.Name, new Point(4, y - 17), style.Label);
+            labelYs.Add(y);
+        }
 
         // times in the PC's local time; skip labels that would overlap
         double lastLabel = -100;
         for (int i = 0; i < bars.Count; i++)
         {
-            if (X(i) - lastLabel < 90 || X(i) > width - 20) continue;
+            if (X(i) - lastLabel < 90 || X(i) < 20 || X(i) > width - 20) continue;
             Write(dc, LocalTime(bars[i].Time), new Point(X(i) - 14, height + 4), Muted);
             lastLabel = X(i);
         }
@@ -136,9 +165,9 @@ public sealed class CandleChart : FrameworkElement
 
     private void Write(DrawingContext dc, string text, Point at, Brush brush) => dc.DrawText(Format(text, brush), at);
 
-    private static SolidColorBrush Frozen(byte r, byte g, byte b)
+    private static SolidColorBrush Frozen(byte r, byte g, byte b, byte a = 255)
     {
-        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+        var brush = new SolidColorBrush(Color.FromArgb(a, r, g, b));
         brush.Freeze();
         return brush;
     }

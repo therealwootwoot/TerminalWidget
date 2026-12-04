@@ -31,6 +31,7 @@ public partial class MainWindow : Window
     private List<Row> _rows = [];
     private CancellationTokenSource? _loading;
     private double _windowMs = double.NaN, _firstPriceMs = double.NaN, _allMs = double.NaN;
+    private double _lastLoadMs = double.NaN, _bestLoadMs = double.NaN;
     private bool _firstLoadLogged;
     private string _lastUpdate = "–";
 
@@ -101,6 +102,7 @@ public partial class MainWindow : Window
         if (_feed.IsPaused) { ShowStatus(); return; }
         var run = _loading = new CancellationTokenSource();
         var rows = _rows;
+        var timer = Stopwatch.StartNew();
         try
         {
             if (_demo)
@@ -109,6 +111,9 @@ public partial class MainWindow : Window
             }
             else await _feed.LoadAsync(rows.Select(r => r.Symbol).ToList(), r => { if (!run.IsCancellationRequested) Apply(r); }, run.Token);
 
+            _lastLoadMs = timer.Elapsed.TotalMilliseconds;
+            // the best time counts only when every symbol was loaded (it is the network floor)
+            if (rows.All(r => r.Error is null && r.Data is not null) && !(_bestLoadMs <= _lastLoadMs)) _bestLoadMs = _lastLoadMs;
             _lastUpdate = DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
             if (!_firstLoadLogged) { _allMs = SinceStart(); _firstLoadLogged = true; LogStartup(); }
         }
@@ -133,7 +138,10 @@ public partial class MainWindow : Window
     private void ShowSelected()
     {
         var row = List.SelectedItem as Row;
-        Chart.Show(row?.Data);
+        var chartData = row?.Data;
+        var levels = chartData is null ? new List<Level>() : Levels.Compute(chartData);
+        Chart.Show(chartData, levels);
+        LevelList.ItemsSource = chartData is null ? null : LevelRow.Build(chartData, levels);
         ChartTitle.Text = row is null ? "" : row.Data is null ? row.Symbol : $"{row.Symbol} · {row.Data.Name}";
         ChartInfo.Text = row?.Data is { } d
             ? $"{row.PriceText}   {row.ChangeText}   ·   5-Minuten-Kerzen vom {DateTime.ParseExact(d.Bars[^1].Day, "yyyy-MM-dd", CultureInfo.InvariantCulture):d}, Uhrzeit dieses PCs"
@@ -145,7 +153,7 @@ public partial class MainWindow : Window
     private void ShowStatus()
     {
         string pause = _feed.IsPaused ? $"   ·   Quelle drosselt, Pause bis {_feed.PausedUntil.ToLocalTime():HH:mm:ss}" : "";
-        StatusText.Text = $"Fenster nach {Seconds(_windowMs)}   ·   erster Kurs nach {Seconds(_firstPriceMs)}   ·   erste Ladung fertig nach {Seconds(_allMs)}" +
+        StatusText.Text = $"Fenster nach {Seconds(_windowMs)}   ·   erster Kurs nach {Seconds(_firstPriceMs)}   ·   erste Ladung fertig nach {Seconds(_allMs)}   ·   Laden zuletzt {Seconds(_lastLoadMs)}, beste {Seconds(_bestLoadMs)}" +
                           $"   ·   längste UI-Pause {_longestPause:N0} ms   ·   Stand {_lastUpdate} (alle 30 s){pause}";
     }
 

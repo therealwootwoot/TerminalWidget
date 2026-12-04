@@ -5,8 +5,10 @@ namespace Proto.Core;
 
 public sealed record Bar(long Time, string Day, bool Regular, double Open, double High, double Low, double Close, double Volume);
 
-/// <summary>The newest trading day of one symbol. PrevClose is NaN if unknown.</summary>
-public sealed record Chart(string Symbol, string Name, string Currency, double Price, long PriceTime, double PrevClose, IReadOnlyList<Bar> Bars)
+/// <summary>The newest trading day of one symbol (Bars) and the days before it (Earlier). PrevClose is NaN if unknown.
+/// GmtOffset and RegStartTod (local seconds of the regular opening, -1 if unknown) turn bar times into exchange time.</summary>
+public sealed record Chart(string Symbol, string Name, string Currency, double Price, long PriceTime, double PrevClose, IReadOnlyList<Bar> Bars,
+    IReadOnlyList<Bar> Earlier, long GmtOffset = 0, long RegStartTod = -1)
 {
     public double ChangePct => PrevClose > 0 && Price > 0 ? (Price / PrevClose - 1.0) * 100.0 : double.NaN;
 }
@@ -71,11 +73,13 @@ public static class ChartParser
         }
 
         var bars = all;
+        IReadOnlyList<Bar> earlier = [];
         double prevClose = double.NaN;
         if (all.Count > 0)
         {
             string newest = all[^1].Day;
             bars = all.Where(b => b.Day == newest).ToList();
+            earlier = all.Where(b => b.Day != newest).ToList();
             // several days (fallback request): the last regular bar before the newest day
             var before = all.LastOrDefault(b => b.Day != newest && b.Regular);
             if (before is not null) prevClose = before.Close;
@@ -92,7 +96,7 @@ public static class ChartParser
             if (price <= 0 || (!last.Regular && last.Time > priceTime)) { price = last.Close; priceTime = last.Time; }
         }
         string symbol = Text(meta, "symbol") ?? "";
-        return new Chart(symbol, Text(meta, "shortName") ?? symbol, currency, price, priceTime, prevClose, bars);
+        return new Chart(symbol, Text(meta, "shortName") ?? symbol, currency, price, priceTime, prevClose, bars, earlier, offset, regStart);
     }
 
     private static long TimeOfDay(long seconds) => ((seconds % 86400) + 86400) % 86400;

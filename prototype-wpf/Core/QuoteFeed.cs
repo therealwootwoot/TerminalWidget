@@ -73,10 +73,8 @@ public sealed class QuoteFeed
 
     private async Task<FetchResult> OneAsync(string symbol, CancellationToken cancel)
     {
-        var chart = ChartParser.Parse(await _http.GetStringAsync(Url(symbol, "1d"), cancel));
-        // before the open the one-day answer can be empty: take the newest day of the last five
-        if (chart is null || chart.Bars.Count == 0)
-            chart = ChartParser.Parse(await _http.GetStringAsync(Url(symbol, "5d"), cancel));
+        // five days in one request: the newest day is shown, the days before it give the previous-day levels
+        var chart = ChartParser.Parse(await _http.GetStringAsync(Url(symbol, "5d"), cancel));
         return chart is null || chart.Bars.Count == 0
             ? new FetchResult(symbol, null, "keine Daten")
             : new FetchResult(symbol, chart, null);

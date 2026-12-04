@@ -40,6 +40,20 @@ Check("several days: only the newest", days.Bars.Count == 1);
 Check("several days: previous close from the bars", Near(days.PrevClose, 91));
 Check("empty answer", ChartParser.Parse("""{"chart":{"result":null,"error":{}}}""") is null);
 
+// levels by hand: previous day H 92, L 89, C 91 -> P = 272/3; today bars 09:30, 09:35 (opening range), 09:50 (outside the 15 minutes)
+var lv = ChartParser.Parse(Json("USD", $"{T + 1800 - 86400},{T + 1800},{T + 2100},{T + 3000}", "90,101,103,104", "92,102,105,110", "89,100,101,103", "91,101,102,107", "5,5,5,5"))!;
+double L(string name) => Levels.Compute(lv).Single(x => x.Name == name).Value;
+Check("earlier day kept", lv.Earlier.Count == 1 && lv.Bars.Count == 3);
+Check("previous day levels", Near(L("Vortageshoch"), 92) && Near(L("Vortagestief"), 89) && Near(L("Vortagesschluss"), 91));
+double pivot = 272.0 / 3;
+Check("pivot P", Near(L("Pivot P"), pivot));
+Check("pivot R/S", Near(L("Pivot R1"), 2 * pivot - 89) && Near(L("Pivot S1"), 2 * pivot - 92) && Near(L("Pivot R2"), pivot + 3) && Near(L("Pivot S2"), pivot - 3));
+Check("opening range 15 min", Near(L("Eröffn.spanne Hoch"), 105) && Near(L("Eröffn.spanne Tief"), 100));
+Check("opening range 30 min", Levels.Compute(lv, 30).Single(x => x.Name == "Eröffn.spanne Hoch").Value == 110);
+Check("day high and low", Near(L("Tageshoch"), 110) && Near(L("Tagestief"), 100));
+Check("VWAP of the day", Near(L("VWAP"), 931.0 / 9));
+Check("no previous day, no previous levels", !Levels.Compute(one).Any(x => x.Name.StartsWith("Vortages")));
+
 Check("symbols cleaned", string.Join(",", Symbols.Clean(["aapl, msft;AAPL", "bad symbol!", "^gdaxi eurusd=x"])) == "AAPL,MSFT,BAD,^GDAXI,EURUSD=X");
 Check("at most 10", Symbols.Clean(Enumerable.Range(1, 15).Select(i => "S" + i)).Count == 10);
 Check("widget file", Symbols.FromJson("""{"Symbols":["sap.de","OMV.VI"]}""").Count == 2);
@@ -66,7 +80,8 @@ var slow = new QuoteFeed(new Fake(_ => throw new TaskCanceledException()));
 got.Clear();
 await slow.LoadAsync(["AAA"], got.Add);
 Check("time limit is reported", got.Single().Error == "Zeitlimit");
-Check("demo data", DemoData.Create("AAPL").Bars.Count == 78);
+var demo = DemoData.Create("AAPL");
+Check("demo data", demo.Bars.Count == 78 && demo.Earlier.Count == 156 && Levels.Compute(demo).Any(x => x.Name == "Pivot P"));
 
 Console.WriteLine($"{passed} passed, {failed} failed");
 return failed == 0 ? 0 : 1;
