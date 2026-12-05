@@ -419,6 +419,26 @@ function Get-DialogPlacement {
 }
 
 # ---- 15.0: what is new since the version that ran before ----
+function Get-ScriptLocationInfo {
+    # 20.10: where the widget files live. A network drive or UNC path makes every start slower
+    # (about 100 small files are read). Only measures and advises; nothing is copied.
+    param([string]$Path)
+    $r = [PSCustomObject]@{ Network = $false; Kind = "lokal"; Text = "lokal" }
+    if (-not $Path) { return $r }
+    try {
+        if ($Path.StartsWith("\\")) { $r.Network = $true; $r.Kind = "UNC" }
+        else {
+            $root = [IO.Path]::GetPathRoot($Path)
+            if ($root -and $root.Length -ge 2 -and $root[1] -eq ':') {
+                $di = New-Object System.IO.DriveInfo($root.Substring(0, 1))
+                if ($di.DriveType -eq [System.IO.DriveType]::Network) { $r.Network = $true; $r.Kind = "Netzlaufwerk" }
+            }
+        }
+    } catch { }
+    if ($r.Network) { $r.Text = "$($r.Kind): der Start ist hier langsamer. Tipp: den Widget-Ordner (mit core und ui) auf einen lokalen Datenträger kopieren und von dort starten." }
+    return $r
+}
+
 function Get-WhatsNewItems {
     # Since = version seen last ("" = older than 15.0). Open = window the entry can jump to, or "".
     param([string]$Since = "", [string]$Current = "15.0")
@@ -452,6 +472,7 @@ function Get-WhatsNewItems {
         @("20.2", "Einheitliche Oberfläche", "Gemeinsame Regeln für Farben, Abstände und Schrift. Das Fenster Handel hat Reiter links und den Zeitraum-Schalter rechts, gleiche Abstände auf allen Seiten, Hauptknöpfe in der Akzentfarbe; Warnbalken mit lesbarer Schrift; Text auf Akzent-Knöpfen in allen Designs lesbar.", "Intraday"),
         @("20.8.1", "IBKR-Import geprüft", "Flex-Bericht mit Tagesauszügen: offene Positionen nur vom neuesten Tag. Devisenzeilen werden nicht gebucht, sondern gezählt. Test-Skript für IBKR korrigiert.", ""),
         @("20.9", "Abnahme-Korrekturen", "Ruhezustand wird im Protokoll nicht mehr als Hänger gemeldet. Google-News-Quellen heißen in der Datenquellen-Ansicht nach ihrer Suche.", ""),
+        @("20.10", "Starttempo und Speicherort", "Fünf Teile des Rechenkerns werden erst beim Gebrauch geladen. HEALTH und Log melden, wenn das Widget auf einem Netzlaufwerk liegt (mit Tipp zur lokalen Kopie).", ""),
         @("20.0", "Woche und Monat im Intraday-Chart", "Im Intraday-Fenster schaltet 'Tag / Woche / Monat' den Chart um: 5 Handelstage in 5-Minuten-Kerzen oder 22 Tageskerzen, mit Wochen- und Monatshoch/-tief und denen der Vorperiode. Eigene Linien, Zonen und Notizen gelten in jedem Zeitraum.", "Intraday")
     )
     $cur = $null; $old = $null

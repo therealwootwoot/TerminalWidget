@@ -655,6 +655,9 @@ if (-not (Test-Path $script:CorePath)) {
         "Terminal Widget", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
     exit 1
 }
+# 20.10: rarely needed core parts are not parsed at start; stubs load them on first use (see Register-CoreLazyParts)
+$script:CoreLazyNames = @("07-Report", "08-Import", "09-Alerts", "10-News", "13-Trading")
+if (-not $env:TW_NO_LAZY) { $script:CoreSkipParts = $script:CoreLazyNames }
 try {
     . $script:CorePath
 } catch {
@@ -670,8 +673,36 @@ if (-not (Get-Command Get-LayoutNames -ErrorAction SilentlyContinue)) {
     exit 1
 }
 
+# 20.10: stubs for the core parts skipped above. A stub loads its part, then calls the real function.
+# The parts only hold functions (checked by a test), so loading later changes nothing else.
+$script:CoreLazy = [ordered]@{}
+function Import-CoreLazyPart {
+    param([string]$Name, [string]$By = "")
+    $lp = $script:CoreLazy[$Name]
+    if ($null -eq $lp -or $lp.Loaded) { return }
+    $lp.Loaded = $true
+    $t0 = $script:StartWatch.ElapsedMilliseconds
+    $code = [IO.File]::ReadAllText([IO.Path]::Combine($script:CoreDir, "$Name.ps1"), [Text.Encoding]::UTF8)
+    $code = [regex]::Replace($code, '(?m)^function\s+(?!script:|global:)', 'function script:')
+    . ([ScriptBlock]::Create($code))
+    Write-WidgetLog ("Startup: core part {0} loaded on demand ({1}) in {2} ms" -f $Name, $(if ($By) { $By } else { "background" }), ($script:StartWatch.ElapsedMilliseconds - $t0))
+}
+function Register-CoreLazyParts {
+    foreach ($name in @($script:CoreSkipParts)) {
+        $script:CoreLazy[$name] = @{ Loaded = $false }
+        $text = [IO.File]::ReadAllText([IO.Path]::Combine($script:CoreDir, "$name.ps1"), [Text.Encoding]::UTF8)
+        foreach ($m in [regex]::Matches($text, '(?m)^function\s+([A-Za-z0-9_-]+)')) {
+            $fn = $m.Groups[1].Value
+            Set-Item -Path ("function:script:" + $fn) -Value ([ScriptBlock]::Create("Import-CoreLazyPart '$name' '$fn'; & '$fn' @args"))
+        }
+    }
+}
+if (-not $env:TW_NO_LAZY -and $script:CoreSkipParts) {
+    try { Register-CoreLazyParts } catch { foreach ($n in @($script:CoreSkipParts)) { . ([IO.Path]::Combine($script:CoreDir, "$n.ps1")) } }
+}
+
 Set-StartStep "Core" "Lade Einstellungen ..."
-$script:AppVersion    = "20.9"
+$script:AppVersion    = "20.10"
 $script:SchemaVersion = 5
 $script:AppTitle      = "Terminal Widget v$($script:AppVersion)"
 
@@ -1868,6 +1899,7 @@ function Get-StartPartText {
     }
 }
 Write-WidgetLog ("Startup: main script ready after {0} ms" -f $script:StartWatch.ElapsedMilliseconds)
+try { $twLoc = Get-ScriptLocationInfo -Path $script:ScriptDir; Write-WidgetLog ("Startup: Speicherort {0}" -f $twLoc.Text) $(if ($twLoc.Network) { "WARN" } else { "INFO" }) } catch { }
 # 20.4: the Core is split into core\*.ps1; load time per part (also in HEALTH)
 if ($script:CorePartTimes) { Write-WidgetLog ("Startup: core parts " + ($script:CorePartTimes -join ", ")) }
 Write-WidgetLog ("Startup: splash {0}" -f $(if ($script:SplashInfo) { $script:SplashInfo } else { "not started (ui\00-Start.ps1 missing?)" }))
@@ -1902,6 +1934,7 @@ function Register-LazyPart {
 }
 function Import-NextLazyPart {
     # background warm-up: one part per call; $false when all are loaded
+    foreach ($k in @($script:CoreLazy.Keys)) { if (-not $script:CoreLazy[$k].Loaded) { Import-CoreLazyPart $k; return $true } }
     foreach ($k in @($script:LazyParts.Keys)) { if (-not $script:LazyParts[$k].Loaded) { Import-LazyPart $k; return $true } }
     return $false
 }

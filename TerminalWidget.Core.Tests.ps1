@@ -5248,3 +5248,33 @@ Describe "Data-source status (20.8)" {
         Format-SourceAge ($now.AddHours(-5)) $now | Should -Be "vor 5 Std"
     }
 }
+
+Describe "Start speed (20.10)" {
+    It "recognises a UNC path as network, a local path not" {
+        (Get-ScriptLocationInfo -Path "\\server\share\TerminalWidget").Network | Should -BeTrue
+        (Get-ScriptLocationInfo -Path "\\server\share\TerminalWidget").Text | Should -Match "lokal"
+        (Get-ScriptLocationInfo -Path $PSScriptRoot).Network | Should -BeFalse
+        (Get-ScriptLocationInfo -Path "").Network | Should -BeFalse
+    }
+    It "loads only parts on demand that hold nothing but functions" {
+        # TerminalWidget.ps1 skips these core parts at start and loads them on first use
+        $src = Get-Content (Join-Path $PSScriptRoot "TerminalWidget.ps1") -Raw
+        $m = [regex]::Match($src, '\$script:CoreLazyNames\s*=\s*@\(([^)]*)\)')
+        $m.Success | Should -BeTrue
+        $names = @([regex]::Matches($m.Groups[1].Value, '"([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+        $names.Count | Should -BeGreaterThan 0
+        foreach ($n in $names) {
+            $file = Join-Path $PSScriptRoot "core\$n.ps1"
+            Test-Path $file | Should -BeTrue
+            $tokens = $null; $errs = $null
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$tokens, [ref]$errs)
+            foreach ($s in $ast.EndBlock.Statements) {
+                if ($s -is [System.Management.Automation.Language.FunctionDefinitionAst]) { continue }
+                # nothing else at the top level (a stub would never run it)
+                "$n : $($s.Extent.Text.Split("`n")[0])" | Should -BeNullOrEmpty
+            }
+            $text = [IO.File]::ReadAllText($file)
+            ($text -match 'ValueFromPipeline|\$input\b|(?m)^\s*process\s*\{') | Should -BeFalse   # the stub does not pass pipeline input on
+        }
+    }
+}
