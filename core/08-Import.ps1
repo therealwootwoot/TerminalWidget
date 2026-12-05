@@ -439,6 +439,13 @@ function ConvertFrom-FlexReport {
     $cancels = New-Object System.Collections.Generic.List[object]
     $badDates = 0
     $knownDiv = @{}
+    # a report broken out by day has one statement per day: positions are a state, not
+    # a movement, so only the newest day of each account counts
+    $newest = @{}
+    foreach ($st in $statements) {
+        $acc = $st.GetAttribute("accountId"); $t = ConvertFrom-IbkrDate $st.GetAttribute("toDate")
+        if (-not $newest.ContainsKey($acc) -or [string]::CompareOrdinal($t, $newest[$acc]) -gt 0) { $newest[$acc] = $t }
+    }
     foreach ($st in $statements) {
         $acc = $st.GetAttribute("accountId")
         if ($acc -and $out.Accounts -notcontains $acc) { $out.Accounts += $acc }
@@ -456,7 +463,7 @@ function ConvertFrom-FlexReport {
         foreach ($el in $rows) {
             if ($el.GetAttribute("levelOfDetail").ToUpperInvariant() -ne $use) { continue }
             $cat = $el.GetAttribute("assetCategory").ToUpperInvariant()
-            if ($cat -notin @("STK", "FUND")) { & $skip $(if ($cat) { $cat } else { "?" }); continue }
+            if ($cat -notin @("STK", "FUND")) { & $skip $(if ($cat -eq "CASH") { "Devisen (nur Umrechnung)" } elseif ($cat) { $cat } else { "?" }); continue }
             $date = ConvertFrom-IbkrDate (& $first $el @("tradeDate", "dateTime"))
             if (-not $date) { $badDates++; continue }
             $side = $el.GetAttribute("buySell").ToUpperInvariant()
@@ -512,7 +519,7 @@ function ConvertFrom-FlexReport {
         }
 
         # ---- open positions (for the comparison after the import)
-        $rows = @($st.SelectNodes("OpenPositions/OpenPosition"))
+        $rows = if ($t -eq $newest[$acc]) { @($st.SelectNodes("OpenPositions/OpenPosition")) } else { @() }
         $hasSummary = @($rows | Where-Object { $_.GetAttribute("levelOfDetail").ToUpperInvariant() -eq "SUMMARY" }).Count -gt 0
         foreach ($el in $rows) {
             if ($hasSummary -and $el.GetAttribute("levelOfDetail").ToUpperInvariant() -ne "SUMMARY") { continue }
