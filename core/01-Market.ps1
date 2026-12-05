@@ -356,6 +356,17 @@ function Get-MarketState {
     return @{ State = "CLOSED"; Short = "Zu"; NextSec = $open; Holiday = "" }
 }
 
+function Get-MarketCountdownText {
+    # 20.12: short countdown for the tray tooltip: "schließt 2h 05m" (open) or "öffnet 14h 30m" (closed, Pre, Post)
+    param($State, [long]$NowSec)
+    if ($null -eq $State -or $State.State -eq "OPEN24" -or [long]$State.NextSec -le 0) { return "" }
+    $left = [long]$State.NextSec - $NowSec
+    if ($left -le 0) { return "" }
+    $verb = switch ([string]$State.State) { "REGULAR" { "schließt" } "PRE" { "öffnet" } "POST" { "" } default { "öffnet" } }
+    if (-not $verb) { return "" }
+    return ("{0} {1}" -f $verb, (Format-Duration -Sec $left))
+}
+
 function Format-Duration {
     param([long]$Sec)
     if ($Sec -lt 0) { $Sec = 0 }

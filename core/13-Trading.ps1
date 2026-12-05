@@ -1340,7 +1340,13 @@ function Get-SwingStats {
             [PSCustomObject]@{ Id = $_.Id; Symbol = $_.Symbol; Date = $_.Date; Direction = $_.Direction; Entry = $_.Entry; Stop = $_.Stop; Target = $_.Target; Days = (Get-JournalHoldDays $_ $AsOfDate) } })
     $longest = [double]::NaN
     foreach ($e in $closed) { $h = Get-JournalHoldDays $e; if (-not [double]::IsNaN($h) -and ([double]::IsNaN($longest) -or $h -gt $longest)) { $longest = $h } }
+    # 20.12: longest run of losing closed trades (by exit date), a number swing traders watch
+    $streak = 0; $lossStreak = 0
+    foreach ($e in @($closed | Sort-Object @{ Expression = { "{0} {1}" -f $(if ($_.ExitDate) { $_.ExitDate } else { $_.Date }), $(if ($_.ExitTime) { $_.ExitTime } else { $_.Time }) } })) {
+        if ([double]$e.Result -lt 0) { $streak++; if ($streak -gt $lossStreak) { $lossStreak = $streak } } else { $streak = 0 }
+    }
     return [PSCustomObject]@{
+        LossStreak = $lossStreak
         Stats = $base; AvgHoldDays = (& $avg $closed); AvgHoldWin = (& $avg @($closed | Where-Object { [double]$_.Result -gt 0 }))
         AvgHoldLoss = (& $avg @($closed | Where-Object { [double]$_.Result -le 0 })); LongestHold = $longest; ByHold = $byHold; OpenTrades = $open
     }

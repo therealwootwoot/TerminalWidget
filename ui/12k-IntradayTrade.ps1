@@ -881,6 +881,7 @@ function Get-IntraReviewText {
         $sw = Get-SwingStats -Entries $all -Practice $practice -AccountCurrency $acc -AsOfDate $Date
         $t.Add((Get-IntraText "HALTEDAUER (abgeschlossene Swing-Trades, Kalendertage)" "HOLDING TIME (closed swing trades, calendar days)"))
         $t.Add(((Get-IntraText "  Ø {0}   Gewinner Ø {1}   Verlierer Ø {2}   längster {3}" "  Avg {0}   winners avg {1}   losers avg {2}   longest {3}") -f (Format-IntraNumber $sw.AvgHoldDays "0.0" ""), (Format-IntraNumber $sw.AvgHoldWin "0.0" ""), (Format-IntraNumber $sw.AvgHoldLoss "0.0" ""), (Format-IntraNumber $sw.LongestHold "0" "")))
+        $t.Add(((Get-IntraText "  Längste Verlustserie: {0} Trades   Offen: {1}" "  Longest losing streak: {0} trades   Open: {1}") -f $sw.LossStreak, @($sw.OpenTrades).Count))
         foreach ($grp in @($sw.ByHold)) { $t.Add(("  {0,-16} {1,3} Trades   {2,5}   {3,10:N2}   Ø R {4}" -f ($grp.Name + (Get-IntraText " Tage" " days")), $grp.Count, (Format-IntraNumber $grp.WinRate "0" " %"), $grp.Total, (Format-IntraNumber $grp.AvgR "+0.00;-0.00;0.00"))) }
         $t.Add((Get-IntraText "OFFENE SWING-TRADES" "OPEN SWING TRADES"))
         if (@($sw.OpenTrades).Count -eq 0) { $t.Add("  -") }

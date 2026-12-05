@@ -474,6 +474,7 @@ function Get-WhatsNewItems {
         @("20.9", "Abnahme-Korrekturen", "Ruhezustand wird im Protokoll nicht mehr als Hänger gemeldet. Google-News-Quellen heißen in der Datenquellen-Ansicht nach ihrer Suche.", ""),
         @("20.10", "Starttempo und Speicherort", "Fünf Teile des Rechenkerns werden erst beim Gebrauch geladen. HEALTH und Log melden, wenn das Widget auf einem Netzlaufwerk liegt (mit Tipp zur lokalen Kopie).", ""),
         @("20.11", "Esc schließt jedes Fenster", "Jedes Fenster aus der gemeinsamen Dialog-Vorlage lässt sich mit Esc schließen.", ""),
+        @("20.12", "Swing-Feinschliff, Tray-Countdown", "Swing-Auswertung mit längster Verlustserie. Das Tray-Symbol zeigt im Tooltip, wann die Börse öffnet oder schließt.", ""),
         @("20.0", "Woche und Monat im Intraday-Chart", "Im Intraday-Fenster schaltet 'Tag / Woche / Monat' den Chart um: 5 Handelstage in 5-Minuten-Kerzen oder 22 Tageskerzen, mit Wochen- und Monatshoch/-tief und denen der Vorperiode. Eigene Linien, Zonen und Notizen gelten in jedem Zeitraum.", "Intraday")
     )
     $cur = $null; $old = $null
