@@ -463,7 +463,7 @@ function ConvertFrom-FlexReport {
         foreach ($el in $rows) {
             if ($el.GetAttribute("levelOfDetail").ToUpperInvariant() -ne $use) { continue }
             $cat = $el.GetAttribute("assetCategory").ToUpperInvariant()
-            if ($cat -notin @("STK", "FUND")) { & $skip $(if ($cat) { $cat } else { "?" }); continue }
+            if ($cat -notin @("STK", "FUND")) { & $skip $(if ($cat -eq "CASH") { "Devisen (nur Umrechnung)" } elseif ($cat) { $cat } else { "?" }); continue }
             $date = ConvertFrom-IbkrDate (& $first $el @("tradeDate", "dateTime"))
             if (-not $date) { $badDates++; continue }
             $side = $el.GetAttribute("buySell").ToUpperInvariant()

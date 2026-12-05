@@ -3713,6 +3713,18 @@ Describe "IBKR Flex import (12.2)" {
         $x = "<FlexQueryResponse><FlexStatements>" + (& $st "U1" "20261201" 15) + (& $st "U1" "20261202" 0) + "</FlexStatements></FlexQueryResponse>"
         @((ConvertFrom-FlexReport -Text $x).Positions).Count | Should -Be 0
     }
+    It "does not book currency conversions and says so" {
+        $x = "<FlexQueryResponse><FlexStatements><FlexStatement accountId='U1' fromDate='20261204' toDate='20261204'><Trades>" +
+             "<Trade assetCategory='CASH' symbol='EUR.USD' buySell='SELL' quantity='-13.1' tradePrice='1.08' currency='USD' tradeDate='20261204' tradeID='9' levelOfDetail='EXECUTION'/>" +
+             "<Trade assetCategory='STK' symbol='EVRL' buySell='BUY' quantity='10' tradePrice='1.4182' currency='USD' ibCommission='-0.14185' ibCommissionCurrency='USD' tradeDate='20261204' tradeID='10' isin='US0000000001' levelOfDetail='EXECUTION'/>" +
+             "</Trades></FlexStatement></FlexStatements></FlexQueryResponse>"
+        $r = ConvertFrom-FlexReport -Text $x
+        @($r.Trades).Count | Should -Be 1
+        $r.Trades[0].Ident | Should -Be "EVRL"
+        $r.Trades[0].Isin | Should -Be "US0000000001"
+        $r.Trades[0].Ids[0] | Should -Be "T10"
+        $r.Skipped["Devisen (nur Umrechnung)"] | Should -Be 1
+    }
     It "keeps the IBKR access out of the diagnostics" {
         $c = Get-DiagnosticConfig ([PSCustomObject]@{ IbkrTokenEnc = "abc"; IbkrQueryId = "123456"; Currency = "EUR" })
         ($c | ConvertTo-Json) | Should -Not -Match "abc|123456"
