@@ -5369,3 +5369,18 @@ Describe "Start speed (20.10)" {
         }
     }
 }
+
+Describe "Release consistency (21.0)" {
+    It "has the same version in version.json and in the script" {
+        $v = (Get-Content (Join-Path $PSScriptRoot "version.json") -Raw | ConvertFrom-Json).version
+        $src = Get-Content (Join-Path $PSScriptRoot "TerminalWidget.ps1") -Raw
+        $m = [regex]::Match($src, '\$script:AppVersion\s*=\s*"([^"]+)"')
+        $m.Success | Should -BeTrue
+        $m.Groups[1].Value | Should -Be $v
+    }
+    It "has release notes and a what's-new entry for the current version" {
+        $v = (Get-Content (Join-Path $PSScriptRoot "version.json") -Raw | ConvertFrom-Json).version
+        Test-Path (Join-Path $PSScriptRoot "docs\CHANGES-v$v.md") | Should -BeTrue
+        @(Get-WhatsNewItems -Since "0.1" -Current $v | Where-Object { $_.Version -eq $v }).Count | Should -Be 1
+    }
+}

@@ -48,4 +48,4 @@ Keine eigenen `New-Object System.Drawing.Font(...)` in den ui-Teilen; Ausnahmen:
 - Die Bedienelemente des Fensters Handel liegen im 4-px-Raster.
 
 ## Noch offen
-Hauptfenster, Charts und Menüs folgen nach deinen Bildschirmfotos; dort sind die Maße noch die alten.
+Hauptfenster, Charts und Menüs folgen nach Bildschirmfotos; dort sind die Maße noch die alten. Seit 20.11 schließt Esc jedes Fenster der Dialog-Vorlage.
