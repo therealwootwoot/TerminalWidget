@@ -19,7 +19,24 @@ function Say { param([string]$Text) $script:Out.Add($Text); Write-Host $Text }
 
 # the Client Portal Gateway uses a self-signed certificate on localhost only
 $script:SkipCert = ($PSVersionTable.PSEdition -eq "Core")
-if (-not $script:SkipCert) { [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { param($s, $c, $ch, $e) $true } }
+if (-not $script:SkipCert) {
+    # PS 5.1: a script block callback fails on the TLS thread (no runspace), so it has to be compiled; localhost only
+    if (-not ("IbkrLocalCert" -as [type])) {
+        Add-Type -ReferencedAssemblies System -TypeDefinition @"
+using System.Net;
+using System.Net.Security;
+public static class IbkrLocalCert {
+    public static void Enable() {
+        ServicePointManager.ServerCertificateValidationCallback = (sender, cert, chain, errors) => {
+            var req = sender as HttpWebRequest;
+            return errors == SslPolicyErrors.None || (req != null && req.RequestUri.IsLoopback);
+        };
+    }
+}
+"@
+    }
+    [IbkrLocalCert]::Enable()
+}
 [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
 
 function Invoke-Cp {
@@ -50,7 +67,7 @@ try {
             $snap = @(Invoke-Cp $url)[0]
             Say ("Snapshot: last {0}  bid {1}  ask {2}  data type '{3}'" -f $snap."31", $snap."84", $snap."86", $snap."6509")
             Say "  (data type: R = real time, D = delayed, Z = frozen; empty = no market data subscription for this symbol)"
-            $aOk = $true; $aData = if ([string]$snap."6509" -match "R") { "real time" } elseif ([string]$snap."6509" -match "D|Z") { "delayed" } else { "no data" }
+            $aOk = $true; $aData = if ([string]$snap."6509" -match "R") { "real time" } elseif ([string]$snap."6509" -match "^Z") { "frozen (market closed, run again during trading hours)" } elseif ([string]$snap."6509" -match "^[DY]") { "delayed" } else { "no data" }
         }
     }
 } catch { Say ("Gateway not reachable or error: {0}" -f $_.Exception.Message); Say "  Start the Client Portal Gateway first (see docs\IBKR-Verbindungstest.md)." }
