@@ -5134,6 +5134,7 @@ Describe "Swing mode (20.6)" {
         $s.AvgHoldWin | Should -Be 4
         $s.AvgHoldLoss | Should -Be 1
         $s.LongestHold | Should -Be 4
+        $s.LossStreak | Should -Be 1
         (@($s.ByHold) | ForEach-Object { $_.Name }) -join "," | Should -Be "0-1,2-5"
         @($s.OpenTrades).Count | Should -Be 1
         $s.OpenTrades[0].Days | Should -Be 7
@@ -5246,6 +5247,19 @@ Describe "Data-source status (20.8)" {
         (Format-SourceReport -Stats @{} -Now $now) | Should -Match "noch keine Anfragen"
         Format-SourceAge $null $now | Should -Be "-"
         Format-SourceAge ($now.AddHours(-5)) $now | Should -Be "vor 5 Std"
+    }
+}
+
+Describe "Tray countdown (20.12)" {
+    It "says when the market closes or opens" {
+        (Get-MarketCountdownText -State @{ State = "REGULAR"; NextSec = 10000L } -NowSec 2800L) | Should -Be "schließt 2h 00m"
+        (Get-MarketCountdownText -State @{ State = "CLOSED"; NextSec = 100000L } -NowSec 1000L) | Should -Be "öffnet 1d 3h"
+        (Get-MarketCountdownText -State @{ State = "PRE"; NextSec = 4600L } -NowSec 1000L) | Should -Be "öffnet 1h 00m"
+    }
+    It "says nothing for 24/7, after hours or without a time" {
+        (Get-MarketCountdownText -State @{ State = "OPEN24"; NextSec = 0L } -NowSec 1L) | Should -Be ""
+        (Get-MarketCountdownText -State @{ State = "POST"; NextSec = 5000L } -NowSec 1L) | Should -Be ""
+        (Get-MarketCountdownText -State $null -NowSec 1L) | Should -Be ""
     }
 }
 

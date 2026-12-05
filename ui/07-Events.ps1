@@ -446,7 +446,10 @@ function Update-AllUiViews {
 
         $ms = Get-MarketState -Tp $q.Tp -NowSec ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
         $stateTxt = if ($null -ne $ms) { " " + $ms.Short } else { "" }
+        # 20.12: countdown to open / close in the tray tooltip (only if it fits the 63 characters)
+        $cdTxt = if ($null -ne $ms) { Get-MarketCountdownText -State $ms -NowSec ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) } else { "" }
         $tt = "{0}: {1:N2} {2} ({3}{4:N2}%){5}" -f $sym, $dispPrice, $curr, $sign, $q.ChangePct, $stateTxt
+        if ($cdTxt -and ($tt.Length + $cdTxt.Length + 3) -le 63) { $tt = $tt + " · " + $cdTxt }
         # v4.4: second line with today's portfolio result
         $dl = Get-TrayDepotLine -Currency $baseCur
         if ($dl -and ($tt.Length + $dl.Length + 1) -le 63) { $tt = $tt + "`n" + $dl }
