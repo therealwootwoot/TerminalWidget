@@ -794,7 +794,8 @@ function Set-DialogEscape {
     # 20.11: every dialog closes with Esc. Dialogs that already have a Cancel button or handle Esc themselves are left alone.
     param([System.Windows.Forms.Form]$Dlg)
     try {
-        if ($null -ne $Dlg.CancelButton -or $Dlg.Tag -is [hashtable] -and $Dlg.Tag.ContainsKey("NoEscape")) { return }
+        if ($null -ne $Dlg.CancelButton) { return }
+        if (($Dlg.Tag -is [hashtable]) -and $Dlg.Tag.ContainsKey("NoEscape")) { return }
         if ($Dlg.KeyPreview) { return }   # has its own key handler (it handles Esc, as the dialogs did before 20.11)
         $Dlg.KeyPreview = $true
         $Dlg.Add_KeyDown({
