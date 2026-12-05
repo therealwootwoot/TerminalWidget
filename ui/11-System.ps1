@@ -1311,6 +1311,8 @@ function Get-HealthChecks {
     }
     # v5.5: start time, memory, polling load
     if ($null -ne $script:StartupMs) { & $add "Startzeit" $(if ([int]$script:StartupMs -gt 15000) { "WARN" } else { "INFO" }) ("{0:N1} s bis zum Fenster" -f ([int]$script:StartupMs / 1000.0)) }
+    $loc = Get-ScriptLocationInfo -Path $script:ScriptDir
+    & $add "Speicherort" $(if ($loc.Network) { "WARN" } else { "OK" }) $loc.Text
     if ($script:StartupParts) { & $add "Startzeit je Teil" "INFO" ($script:StartupParts -join ", ") }
     if ($script:CorePartTimes) { & $add "Startzeit Rechenkern" "INFO" ($script:CorePartTimes -join ", ") }
     try {
