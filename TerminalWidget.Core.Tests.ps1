@@ -5250,6 +5250,49 @@ Describe "Data-source status (20.8)" {
     }
 }
 
+Describe "Depot transfer (20.13)" {
+    BeforeAll {
+        $script:TxA = @(
+            [PSCustomObject]@{ Id = "1"; Date = "2026-01-05"; Ticker = "ABBN.SW"; Type = "Kauf"; Shares = 10.0; Price = 50.0; Fee = 1.0; Currency = "CHF"; Note = "" },
+            [PSCustomObject]@{ Id = "2"; Date = "2026-02-05"; Ticker = "NVDA"; Type = "Kauf"; Shares = 2.0; Price = 100.0; Fee = 0.0; Currency = "USD"; Note = "x" },
+            [PSCustomObject]@{ Id = "3"; Date = "2026-03-05"; Ticker = "abbn.sw"; Type = "Dividende"; Shares = 0.0; Price = 8.0; Fee = 0.0; Currency = "CHF"; Note = "" })
+        $script:PortA = @{ "ABBN.SW" = [PSCustomObject]@{ Ticker = "ABBN.SW"; Shares = 10.0; AvgPrice = 50.1; Currency = "CHF"; BuyAmount = 0.0; TargetAvg = 0.0 }; "NVDA" = [PSCustomObject]@{ Ticker = "NVDA"; Shares = 2.0; AvgPrice = 100.0; Currency = "USD"; BuyAmount = 0.0; TargetAvg = 0.0 } }
+    }
+    It "moves bookings and position to an empty target depot" {
+        $r = Move-TickerBetweenDepots -SourceTx $script:TxA -SourcePort $script:PortA -TargetTx @() -TargetPort @{} -Ticker "ABBN.SW" -FromName "Hauptdepot"
+        $r.Moved | Should -Be 2
+        @($r.SourceTx).Count | Should -Be 1
+        $r.SourceTx[0].Ticker | Should -Be "NVDA"
+        @($r.TargetTx).Count | Should -Be 2
+        $r.TargetTx[0].Note | Should -Be "Übertrag von Hauptdepot"
+        $r.TargetTx[0].Price | Should -Be 50.0
+        $r.SourcePort.ContainsKey("ABBN.SW") | Should -BeFalse
+        $r.SourcePort.ContainsKey("NVDA") | Should -BeTrue
+        $r.TargetPort["ABBN.SW"].Shares | Should -Be 10
+        $r.HadPosition | Should -BeTrue
+        @($script:TxA).Count | Should -Be 3   # inputs stay as they were
+    }
+    It "merges into an existing position with a weighted average" {
+        $tp = @{ "ABBN.SW" = [PSCustomObject]@{ Ticker = "ABBN.SW"; Shares = 30.0; AvgPrice = 60.0; Currency = "CHF"; BuyAmount = 0.0; TargetAvg = 0.0 } }
+        $r = Move-TickerBetweenDepots -SourceTx $script:TxA -SourcePort $script:PortA -TargetTx @() -TargetPort $tp -Ticker "abbn.sw"
+        $r.TargetPort["ABBN.SW"].Shares | Should -Be 40
+        [math]::Round($r.TargetPort["ABBN.SW"].AvgPrice, 4) | Should -Be 57.525
+        $r.Warning | Should -Be ""
+    }
+    It "warns about a different currency and moves only the bookings" {
+        $tp = @{ "ABBN.SW" = [PSCustomObject]@{ Ticker = "ABBN.SW"; Shares = 5.0; AvgPrice = 60.0; Currency = "EUR"; BuyAmount = 0.0; TargetAvg = 0.0 } }
+        $r = Move-TickerBetweenDepots -SourceTx $script:TxA -SourcePort $script:PortA -TargetTx @() -TargetPort $tp -Ticker "ABBN.SW"
+        $r.Warning | Should -Match "Währung"
+        $r.TargetPort["ABBN.SW"].Shares | Should -Be 5
+    }
+    It "does nothing for an unknown ticker" {
+        $r = Move-TickerBetweenDepots -SourceTx $script:TxA -SourcePort $script:PortA -TargetTx @() -TargetPort @{} -Ticker "XYZ"
+        $r.Moved | Should -Be 0
+        $r.HadPosition | Should -BeFalse
+        @($r.SourceTx).Count | Should -Be 3
+    }
+}
+
 Describe "Tray countdown (20.12)" {
     It "says when the market closes or opens" {
         (Get-MarketCountdownText -State @{ State = "REGULAR"; NextSec = 10000L } -NowSec 2800L) | Should -Be "schließt 2h 00m"

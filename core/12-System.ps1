@@ -315,7 +315,7 @@ function Get-MirrorPruneList {
 
 function Get-MirrorHealth {
     param([string]$Dir, [string]$Last, [string]$ErrorText, [DateTime]$Now = (Get-Date))
-    if (-not $Dir) { return [PSCustomObject]@{ State = "INFO"; Detail = "nicht eingerichtet (Befehl KOPIE)" } }
+    if (-not $Dir) { return [PSCustomObject]@{ State = "INFO"; Detail = "nicht eingerichtet: Die Daten liegen nur auf diesem PC (Befehl KOPIE richtet eine Zweitkopie ein, z. B. auf einem Laufwerk im Netz oder in der Cloud)" } }
     $d = [DateTime]::MinValue
     $has = [DateTime]::TryParseExact([string]$Last, "s", [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$d)
     $age = if ($has) { "letzte Kopie {0}" -f $d.ToString("dd.MM.yyyy HH:mm") } else { "noch keine Kopie" }
@@ -475,6 +475,7 @@ function Get-WhatsNewItems {
         @("20.10", "Starttempo und Speicherort", "Fünf Teile des Rechenkerns werden erst beim Gebrauch geladen. HEALTH und Log melden, wenn das Widget auf einem Netzlaufwerk liegt (mit Tipp zur lokalen Kopie).", ""),
         @("20.11", "Esc schließt jedes Fenster", "Jedes Fenster aus der gemeinsamen Dialog-Vorlage lässt sich mit Esc schließen.", ""),
         @("20.12", "Swing-Feinschliff, Tray-Countdown", "Swing-Auswertung mit längster Verlustserie. Das Tray-Symbol zeigt im Tooltip, wann die Börse öffnet oder schließt.", ""),
+        @("20.13", "Depotübertrag und Korrektur Mitarbeiterkauf", "Portfolio > Position in anderes Depot übertragen. Korrektur: Der Marktkurs eines Mitarbeiterkaufs ging nach dem Neustart verloren.", ""),
         @("20.0", "Woche und Monat im Intraday-Chart", "Im Intraday-Fenster schaltet 'Tag / Woche / Monat' den Chart um: 5 Handelstage in 5-Minuten-Kerzen oder 22 Tageskerzen, mit Wochen- und Monatshoch/-tief und denen der Vorperiode. Eigene Linien, Zonen und Notizen gelten in jedem Zeitraum.", "Intraday")
     )
     $cur = $null; $old = $null

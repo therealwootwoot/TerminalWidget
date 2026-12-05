@@ -1858,6 +1858,46 @@ function Get-DailyReturnMap {
     return $out
 }
 
+function Move-TickerBetweenDepots {
+    # 20.13: depot transfer. All bookings and the open position of one ticker move from the source depot
+    # to the target depot; prices, dates and fees stay as booked, so cost basis and history are kept.
+    # Portfolios are hashtables Ticker -> entry (Shares, AvgPrice, Currency, BuyAmount, TargetAvg).
+    # Returns the new lists (the inputs are not changed) and what happened.
+    param([array]$SourceTx, [hashtable]$SourcePort, [array]$TargetTx, [hashtable]$TargetPort, [string]$Ticker, [string]$FromName = "")
+    $u = $Ticker.Trim().ToUpperInvariant()
+    $srcKeep = @(); $moved = @()
+    foreach ($t in @($SourceTx)) {
+        if ($null -eq $t) { continue }
+        if (([string]$t.Ticker).ToUpperInvariant() -eq $u) { $moved += $t } else { $srcKeep += $t }
+    }
+    $note = if ($FromName) { "Übertrag von $FromName" } else { "Übertrag" }
+    $newMoved = @(foreach ($t in $moved) {
+        $c = $t.PSObject.Copy()
+        $old = if ($c.PSObject.Properties["Note"]) { [string]$c.Note } else { "" }
+        $c | Add-Member -NotePropertyName Note -NotePropertyValue $(if ($old) { "$old ($note)" } else { $note }) -Force
+        $c
+    })
+    $sp = @{}; foreach ($k in $SourcePort.Keys) { $sp[$k] = $SourcePort[$k] }
+    $tp = @{}; foreach ($k in $TargetPort.Keys) { $tp[$k] = $TargetPort[$k] }
+    $warn = ""
+    $hadPos = $sp.ContainsKey($u)
+    if ($hadPos) {
+        $e = $sp[$u]; [void]$sp.Remove($u)
+        if ($tp.ContainsKey($u)) {
+            $x = $tp[$u]
+            if ([string]$x.Currency -eq [string]$e.Currency) {
+                $sh = [double]$x.Shares + [double]$e.Shares
+                $avg = if ($sh -gt 0) { (([double]$x.Shares * [double]$x.AvgPrice) + ([double]$e.Shares * [double]$e.AvgPrice)) / $sh } else { [double]$x.AvgPrice }
+                $m = $x.PSObject.Copy(); $m.Shares = $sh; $m.AvgPrice = $avg; $tp[$u] = $m
+            } else { $warn = "Die Position $u hat im Zieldepot eine andere Währung: nur die Buchungen wurden übertragen, die Position bitte von Hand prüfen." }
+        } else { $tp[$u] = $e }
+    }
+    return [PSCustomObject]@{
+        SourceTx = @($srcKeep); TargetTx = @(@($TargetTx | Where-Object { $null -ne $_ }) + $newMoved)
+        SourcePort = $sp; TargetPort = $tp; Moved = $moved.Count; HadPosition = $hadPos; Warning = $warn
+    }
+}
+
 function Get-DividendMonths {
     # v15.6: expected dividends of the next 12 months grouped by month -> 12 entries @{ Key "yyyy-MM"; Amount }
     param([array]$Items, [DateTime]$Today = (Get-Date))

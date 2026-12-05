@@ -417,8 +417,72 @@ function Import-WatchlistCsv {
     Set-TransientStatus ((Tr "{0} neue Ticker importiert") -f $n) 5
 }
 
+# ---- 20.13: depot transfer ----
+function Invoke-DepotTransfer {
+    # moves all bookings and the position of one ticker from the open depot to another depot
+    param([string]$Ticker, [string]$TargetId)
+    $srcId = [string]$script:Config.ActiveDepot
+    if ($TargetId -eq $srcId) { return "Quelle und Ziel sind dasselbe Depot." }
+    $dirOf = { param($id) if (-not $id) { $script:DataDir } else { Join-Path $script:DepotDir $id } }
+    $tDir = & $dirOf $TargetId
+    if (-not (Test-Path $tDir)) { New-Item -ItemType Directory -Path $tDir -Force | Out-Null }
+    $tPortPath = Join-Path $tDir "portfolio.json"; $tTxPath = Join-Path $tDir "transactions.json"
+    [void](Backup-DataFiles -Reason "vor_depotuebertrag")
+    $tTx = @(Load-JsonState -Path $tTxPath -DefaultValue @() | ForEach-Object { $_ } | Where-Object { $null -ne $_ })
+    $tPort = @{}
+    $raw = Load-JsonState -Path $tPortPath -DefaultValue $null
+    if ($null -ne $raw) { foreach ($prop in $raw.PSObject.Properties) { if ($null -ne $prop.Value) { $tPort[$prop.Name.ToUpper()] = $prop.Value } } }
+    $r = Move-TickerBetweenDepots -SourceTx $script:Transactions.ToArray() -SourcePort $script:Portfolio -TargetTx $tTx -TargetPort $tPort -Ticker $Ticker -FromName (Get-DepotName $srcId)
+    if ($r.Moved -eq 0 -and -not $r.HadPosition) { return "Für $Ticker gibt es weder Buchungen noch eine Position." }
+    # target first; the source only changes after that was written
+    Save-JsonState -Path $tTxPath -Data @($r.TargetTx)
+    Save-JsonState -Path $tPortPath -Data $r.TargetPort
+    $script:Transactions = New-Object System.Collections.Generic.List[PSObject]
+    foreach ($t in @($r.SourceTx)) { $script:Transactions.Add($t) }
+    $script:Portfolio = @{}
+    foreach ($k in $r.SourcePort.Keys) { $script:Portfolio[$k] = $r.SourcePort[$k] }
+    Save-Transactions
+    Save-JsonState -Path $script:PortfolioPath -Data $script:Portfolio
+    Write-WidgetLog ("Depot transfer: {0} ({1} bookings) from '{2}' to '{3}'" -f $Ticker, $r.Moved, (Get-DepotName $srcId), (Get-DepotName $TargetId))
+    Refresh-AllMarketData
+    Update-AllUiViews
+    return $(if ($r.Warning) { $r.Warning } else { "" })
+}
+
+function Show-DepotTransferDialog {
+    $depots = @(Get-DepotList | Where-Object { [string]$_.Id -ne [string]$script:Config.ActiveDepot })
+    if ($depots.Count -eq 0) { Show-InfoBox -Text "Es gibt nur ein Depot. Lege zuerst über die Depot-Auswahl ein zweites an." -Title "Depotübertrag"; return }
+    $tickers = @(@($script:Portfolio.Keys) + @($script:Transactions | ForEach-Object { $_.Ticker }) | Where-Object { $_ } | Sort-Object -Unique)
+    if ($tickers.Count -eq 0) { Show-InfoBox -Text "Dieses Depot enthält keine Positionen." -Title "Depotübertrag"; return }
+    $p = $script:Pal
+    $sd = New-StandardDialog -Title "Depotübertrag" -Subtitle ("Von '{0}' in ein anderes Depot" -f (Get-DepotName ([string]$script:Config.ActiveDepot))) -W 420 -BodyH 76 -OkText "Übertragen"
+    $dlg = $sd.Dlg
+    $mk = {
+        param($text, $y, $items)
+        $l = New-Object System.Windows.Forms.Label; $l.SetBounds(0, ($y + (S 2)), (UiPx LabelW), (UiPx LabelH)); $l.Text = $text; $l.ForeColor = $p.Muted
+        $c = New-Object System.Windows.Forms.ComboBox; $c.SetBounds((UiPx LabelW), $y, (UiPx FieldW), (UiPx InputH)); $c.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
+        $c.BackColor = $p.Input; $c.ForeColor = $p.Text; $c.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+        foreach ($i in $items) { [void]$c.Items.Add($i) }
+        if ($c.Items.Count -gt 0) { $c.SelectedIndex = 0 }
+        $sd.Body.Controls.Add($l); $sd.Body.Controls.Add($c)
+        return $c
+    }
+    $cmbT = & $mk "Wertpapier" 4 $tickers
+    $cmbD = & $mk "Zieldepot" (4 + (UiPx RowStep)) @($depots | ForEach-Object { $_.Name })
+    $dlg.Tag.Validate = { param($t) "" }
+    if ($dlg.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK) {
+        $tk = [string]$cmbT.SelectedItem
+        $target = $depots[$cmbD.SelectedIndex]
+        $dlg.Dispose()
+        if (-not (Confirm-Action -Text ("{0} mit allen Buchungen und der Position nach '{1}' übertragen?`r`n`r`nVorher wird ein Backup angelegt." -f $tk, $target.Name) -Title "Depotübertrag")) { return }
+        $msg = Invoke-DepotTransfer -Ticker $tk -TargetId ([string]$target.Id)
+        if ($msg) { Show-InfoBox -Text $msg -Title "Depotübertrag" } else { Set-TransientStatus ("{0} nach '{1}' übertragen" -f $tk, $target.Name) 5 }
+    } else { $dlg.Dispose() }
+}
+
 # ---- menu ----
 Add-BarLine $mbPort
+[void](Add-BarItem $mbPort "Position in anderes Depot übertragen ..." { Show-DepotTransferDialog })
 [void](Add-BarItem $mbPort "Ziele und Kosten ..." { Show-GoalsCostsDialog })
 [void](Add-BarItem $mbPort "Watchlist exportieren (CSV) ..." { Export-WatchlistCsv })
 [void](Add-BarItem $mbPort "Watchlist importieren (CSV) ..." { Import-WatchlistCsv })

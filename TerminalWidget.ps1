@@ -702,7 +702,7 @@ if (-not $env:TW_NO_LAZY -and $script:CoreSkipParts) {
 }
 
 Set-StartStep "Core" "Lade Einstellungen ..."
-$script:AppVersion    = "20.12"
+$script:AppVersion    = "20.13"
 $script:SchemaVersion = 5
 $script:AppTitle      = "Terminal Widget v$($script:AppVersion)"
 
@@ -1389,6 +1389,8 @@ foreach ($t in @(Load-JsonState -Path $script:TransactionsPath -DefaultValue @()
             Realized = [double]$t.Realized
             Note     = [string]$t.Note
             Broker   = [string]$t.Broker                      # 10.4
+            # 20.13: was dropped when loading, so an employee purchase lost its market price at the next start
+            MarketPrice = $(if ($t.PSObject.Properties["MarketPrice"]) { [double]$t.MarketPrice } else { 0.0 })
         })
     }
 }
