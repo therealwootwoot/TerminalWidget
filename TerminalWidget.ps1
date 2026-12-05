@@ -702,7 +702,7 @@ if (-not $env:TW_NO_LAZY -and $script:CoreSkipParts) {
 }
 
 Set-StartStep "Core" "Lade Einstellungen ..."
-$script:AppVersion    = "20.10"
+$script:AppVersion    = "20.11"
 $script:SchemaVersion = 5
 $script:AppTitle      = "Terminal Widget v$($script:AppVersion)"
 

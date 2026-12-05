@@ -790,6 +790,24 @@ function Set-AccessibilityDefaults {
     } catch { }
 }
 
+function Set-DialogEscape {
+    # 20.11: every dialog closes with Esc. Dialogs that already have a Cancel button or handle Esc themselves are left alone.
+    param([System.Windows.Forms.Form]$Dlg)
+    try {
+        if ($null -ne $Dlg.CancelButton -or $Dlg.Tag -is [hashtable] -and $Dlg.Tag.ContainsKey("NoEscape")) { return }
+        if ($Dlg.KeyPreview) { return }   # has its own key handler (it handles Esc, as the dialogs did before 20.11)
+        $Dlg.KeyPreview = $true
+        $Dlg.Add_KeyDown({
+            param($sender, $e)
+            if ($e.KeyCode -ne [System.Windows.Forms.Keys]::Escape) { return }
+            $ac = $sender.ActiveControl
+            if ($ac -is [System.Windows.Forms.ComboBox] -and $ac.DroppedDown) { return }   # Esc closes the list first
+            $e.Handled = $true; $e.SuppressKeyPress = $true
+            try { $sender.Close() } catch { }
+        })
+    } catch { }
+}
+
 function New-DialogForm {
     # v5.5: Key = remember position (and size, if sizable) under this name
     param([string]$Title, [int]$W, [int]$H, [string]$Key = "")
@@ -805,7 +823,7 @@ function New-DialogForm {
     $d.ClientSize = New-Object System.Drawing.Size($W, $H)
     $d.Add_HandleCreated($script:DialogChromeHandler)
     # v4.7: English mode translates the static texts once the dialog is built
-    $d.Add_Shown({ param($sender, $e) Apply-Language $sender; Set-AccessibilityDefaults $sender; Add-FocusRings $sender; Set-ViewPolish $sender })
+    $d.Add_Shown({ param($sender, $e) Apply-Language $sender; Set-AccessibilityDefaults $sender; Add-FocusRings $sender; Set-ViewPolish $sender; Set-DialogEscape $sender })
     if ($null -ne $form.Icon) { $d.Icon = $form.Icon }   # 9.0: not the default Windows icon
     $d.Text = Tr $Title
     if ($Key) { Register-DialogPlacement -Dlg $d -Key $Key }
