@@ -214,6 +214,7 @@ function Invoke-ParallelFetch {
     if ($script:IsClosing -or -not $Urls -or $Urls.Count -eq 0) { return $results }
 
     $batch = @($Urls | Where-Object { $_ } | Select-Object -Unique)
+    $answers = @{}
     $cts = New-Object System.Threading.CancellationTokenSource
     $cts.CancelAfter([TimeSpan]::FromSeconds([math]::Max(2, $TimeoutSec)))
     $oldCursor = [System.Windows.Forms.Cursor]::Current
@@ -240,11 +241,13 @@ function Invoke-ParallelFetch {
                 $resp = $t.Result
                 try {
                     $code = [int]$resp.StatusCode
+                    $answers[$u] = @{ Code = $code; Error = ""; Parsed = (-not $resp.IsSuccessStatusCode) }
                     if ($resp.IsSuccessStatusCode) {
                         # Content is already buffered (ResponseContentRead), so .Result does not block
                         $body = $resp.Content.ReadAsStringAsync().Result
                         # v5.7: RSS / XML stays text, everything else is JSON
                         $results[$u] = if ($body.TrimStart().StartsWith("<")) { $body } else { ($body | ConvertFrom-Json) }
+                        $answers[$u].Parsed = $true
                     } elseif ($code -eq 429) {
                         $script:LastRateLimited = $true
                         Write-WidgetLog "HTTP 429 (rate limited): $u" "WARN"
@@ -259,13 +262,16 @@ function Invoke-ParallelFetch {
             } elseif ($null -ne $t -and $t.IsFaulted) {
                 $inner = if ($t.Exception -and $t.Exception.InnerException) { $t.Exception.InnerException.Message } else { "unknown" }
                 Write-WidgetLog "Request failed: $u ($inner)" "WARN"
+                $answers[$u] = @{ Code = 0; Error = $inner; Parsed = $false }
             } elseif ($null -ne $t -and $t.IsCanceled) {
                 Write-WidgetLog "Request timed out: $u" "WARN"
+                $answers[$u] = @{ Code = 0; Error = "Zeitüberschreitung"; Parsed = $false }
             }
         }
     } finally {
         [System.Windows.Forms.Cursor]::Current = $oldCursor
         $cts.Dispose()
+        Add-SourceAnswers $answers
     }
     return $results
 }
@@ -330,7 +336,7 @@ $script:FetchWorkerScript = {
                     $resp = $t.Result
                     try {
                         $code = [int]$resp.StatusCode
-                        $m = @{ Code = $code; Error = ""; ETag = ""; Modified = "" }
+                        $m = @{ Code = $code; Error = ""; ETag = ""; Modified = ""; Parsed = $false }
                         try {
                             if ($null -ne $resp.Headers.ETag) { $m.ETag = $resp.Headers.ETag.ToString() }
                             if ($null -ne $resp.Content -and $null -ne $resp.Content.Headers.LastModified) { $m.Modified = $resp.Content.Headers.LastModified.ToString("r") }
@@ -341,6 +347,7 @@ $script:FetchWorkerScript = {
                         } elseif ($resp.IsSuccessStatusCode) {
                             $body = $resp.Content.ReadAsStringAsync().Result
                             $results[$u] = if ($body.TrimStart().StartsWith("<")) { $body } else { ($body | ConvertFrom-Json) }
+                            $m.Parsed = $true   # 20.8: for the data-source view (a body that is not JSON counts as a fault)
                         } elseif ($code -eq 429) {
                             $state.RateLimited = $true
                             $logs.Add("WARN|HTTP 429 (rate limited): $u")
@@ -438,6 +445,23 @@ $script:FetchWorkerScript = {
     $Box.Meta        = $meta
 }
 
+# 20.8: answers per data source (Get-SourceName), shown under ? > Datenquellen and in HEALTH
+$script:SourceStats = @{}
+$script:SourceSince = Get-Date
+function Add-SourceAnswers {
+    # counts the answers of one fetch job (on the UI thread)
+    param($Meta)
+    if ($null -eq $Meta) { return }
+    try {
+        foreach ($u in @($Meta.Keys)) {
+            $m = $Meta[$u]
+            if ($null -eq $m) { continue }
+            $parsed = ($null -eq $m.Parsed) -or [bool]$m.Parsed
+            [void](Add-SourceResult -Stats $script:SourceStats -Url ([string]$u) -Code ([int]$m.Code) -ErrorText ([string]$m.Error) -HasResult $parsed)
+        }
+    } catch { Write-WidgetLog "Source stats: $($_.Exception.Message)" "WARN" }
+}
+
 $script:WorkerShared = [hashtable]::Synchronized(@{ Cancel = $false; PreferQ2 = $false; Cond = [hashtable]::Synchronized(@{}) })
 $script:FetchJobs    = New-Object System.Collections.Generic.List[PSObject]
 $script:FetchLog     = New-Object System.Collections.Generic.Queue[object]   # v5.7: @{ T; P } per request
@@ -466,6 +490,7 @@ function Complete-FetchJob {
     }
     if ($null -eq $box.Results) { $box.Results = @{} }
     if ($null -eq $box.ExtraFx) { $box.ExtraFx = @{} }
+    Add-SourceAnswers $box.Meta
     if ($script:IsClosing -or $null -eq $Job.OnComplete) { return }
     try {
         & $Job.OnComplete $box $Job.Context

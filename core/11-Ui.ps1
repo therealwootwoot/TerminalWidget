@@ -251,6 +251,7 @@ function Get-TerminalFunctions {
         "HEALTH" = @{ Scope = "G";  Desc = "Zustand prüfen: Datendateien, Backups, Datenquelle, Schriften" }
         "IMG"    = @{ Scope = "G";  Desc = "Bild: IMG = Chart in die Zwischenablage, IMG SAVE, IMG WIN (ganzes Fenster)" }
         "PROV"   = @{ Scope = "G";  Desc = "Datenquellen testen: was liefern deine Twelve-Data- / Finnhub-Schlüssel?" }
+        "QUELLEN" = @{ Scope = "G"; Desc = "Datenquellen: welche Quelle antwortet, welche hat Fehler und seit wann" }
         "DIAG"   = @{ Scope = "G";  Desc = "Diagnose als ZIP exportieren (Log, Einstellungen ohne Zugangsdaten, Zustand)" }
         "PUSH"   = @{ Scope = "G";  Desc = "Handy-Push einrichten" }
         "GLOS"   = @{ Scope = "G";  Desc = "Glossar" }

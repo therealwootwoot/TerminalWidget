@@ -915,3 +915,130 @@ function Test-ShortHistory {
     if (-not [DateTime]::TryParseExact($To, "yyyy-MM-dd", $inv, [System.Globalization.DateTimeStyles]::None, [ref]$b)) { return $true }
     return (($b - $a).TotalDays -lt $MinDays)
 }
+
+# ------------------------------------------------------------------------------
+# 20.7: data-source status. Every answer of a request is counted per source
+# (Yahoo prices, Twelve Data, Finnhub, each news host ...) so one view shows
+# which source works, which fails and since when.
+# ------------------------------------------------------------------------------
+function Get-SourceName {
+    # Url -> @{ Name; Kind } (Kind: Prices / Search / Profile / Provider / News / Other)
+    param([string]$Url)
+    $u = $null
+    if (-not [Uri]::TryCreate($Url, [UriKind]::Absolute, [ref]$u)) { return @{ Name = "?"; Kind = "Other" } }
+    $h = $u.Host.ToLowerInvariant()
+    $path = $u.AbsolutePath.ToLowerInvariant()
+    if ($h -match '(^|\.)finance\.yahoo\.com$') {
+        $hn = $h.Split(".")[0]
+        if ($path -like "/v8/finance/chart*") { return @{ Name = "Yahoo Kurse ($hn)"; Kind = "Prices" } }
+        if ($path -like "*/finance/search*") { return @{ Name = "Yahoo Suche"; Kind = "Search" } }
+        if ($path -like "*/finance/quotesummary*" -or $path -like "*/getcrumb*") { return @{ Name = "Yahoo Profil und Termine"; Kind = "Profile" } }
+        if ($path -like "*/rss*") { return @{ Name = "News: Yahoo"; Kind = "News" } }
+        return @{ Name = "Yahoo ($hn)"; Kind = "Other" }
+    }
+    if ($h -eq "feeds.finance.yahoo.com") { return @{ Name = "News: Yahoo"; Kind = "News" } }
+    if ($h -like "*twelvedata.com") { return @{ Name = "Twelve Data"; Kind = "Provider" } }
+    if ($h -like "*finnhub.io") { return @{ Name = "Finnhub"; Kind = "Provider" } }
+    if ($h -like "*ntfy.sh" -or $h -like "*telegram.org") { return @{ Name = "Handy-Push"; Kind = "Other" } }
+    if ($h -like "*github*") { return @{ Name = "Update-Prüfung"; Kind = "Other" } }
+    if ($h.StartsWith("www.")) { $h = $h.Substring(4) }
+    return @{ Name = "News: $h"; Kind = "News" }
+}
+
+function Get-SourceOutcome {
+    # one answer -> @{ Ok; Text }. 404 (unknown symbol) and 304 (unchanged feed) are not a fault of the source.
+    param([int]$Code, [string]$ErrorText = "", [bool]$HasResult = $true)
+    if ($Code -eq 0) { return @{ Ok = $false; Text = $(if ($ErrorText) { $ErrorText } else { "keine Antwort" }) } }
+    if ($Code -eq 304 -or $Code -eq 404) { return @{ Ok = $true; Text = "" } }
+    if ($Code -ge 200 -and $Code -lt 300) {
+        if (-not $HasResult) { return @{ Ok = $false; Text = "Antwort nicht lesbar" } }
+        return @{ Ok = $true; Text = "" }
+    }
+    if ($Code -eq 429) { return @{ Ok = $false; Text = "HTTP 429: zu viele Anfragen" } }
+    if ($Code -eq 401 -or $Code -eq 403) { return @{ Ok = $false; Text = "HTTP ${Code}: Zugriff verweigert" } }
+    if ($Code -ge 500) { return @{ Ok = $false; Text = "HTTP ${Code}: Störung beim Anbieter" } }
+    return @{ Ok = $false; Text = "HTTP $Code" }
+}
+
+function Add-SourceResult {
+    # counts one answer in Stats (hashtable name -> entry); returns the entry
+    param([hashtable]$Stats, [string]$Url, [int]$Code, [string]$ErrorText = "", [bool]$HasResult = $true, [datetime]$At = [datetime]::MinValue)
+    if ($null -eq $Stats -or -not $Url) { return $null }
+    if ($At -eq [datetime]::MinValue) { $At = Get-Date }
+    $src = Get-SourceName $Url
+    $e = $Stats[$src.Name]
+    if ($null -eq $e) {
+        $e = @{ Name = $src.Name; Kind = $src.Kind; Ok = 0; Fail = 0; Streak = 0; LastOk = $null; LastFail = $null; LastError = ""; LastCode = 0; FirstFail = $null }
+        $Stats[$src.Name] = $e
+    }
+    $o = Get-SourceOutcome -Code $Code -ErrorText $ErrorText -HasResult $HasResult
+    $e.LastCode = $Code
+    if ($o.Ok) { $e.Ok++; $e.Streak = 0; $e.LastOk = $At; $e.FirstFail = $null }
+    else {
+        $e.Fail++; $e.Streak++; $e.LastFail = $At; $e.LastError = [string]$o.Text
+        if ($null -eq $e.FirstFail) { $e.FirstFail = $At }
+    }
+    return $e
+}
+
+function Get-SourceState {
+    # OK, WARN (last answer failed), ERR (3 or more failures in a row, nothing good since)
+    param($Entry)
+    if ($null -eq $Entry) { return "INFO" }
+    if ([int]$Entry.Streak -ge 3) { return "ERR" }
+    if ([int]$Entry.Streak -gt 0) { return "WARN" }
+    return "OK"
+}
+
+function Format-SourceAge {
+    param($At, [datetime]$Now)
+    if ($null -eq $At) { return "-" }
+    $m = ($Now - [datetime]$At).TotalMinutes
+    if ($m -lt 1) { return "gerade" }
+    if ($m -lt 90) { return ("vor {0:0} Min" -f $m) }
+    if ($m -lt 48 * 60) { return ("vor {0:0} Std" -f ($m / 60)) }
+    return ("vor {0:0} Tagen" -f ($m / 1440))
+}
+
+function Get-SourceRows {
+    # entries sorted: faults first, then by kind and name
+    param([hashtable]$Stats, [datetime]$Now)
+    $order = @{ "ERR" = 0; "WARN" = 1; "OK" = 2; "INFO" = 3 }
+    $kinds = @{ "Prices" = 0; "Provider" = 1; "Profile" = 2; "Search" = 3; "News" = 4; "Other" = 5 }
+    $rows = foreach ($e in @($Stats.Values)) {
+        $st = Get-SourceState $e
+        [PSCustomObject]@{
+            Name = [string]$e.Name; Kind = [string]$e.Kind; State = $st; Ok = [int]$e.Ok; Fail = [int]$e.Fail; Streak = [int]$e.Streak
+            LastOk = (Format-SourceAge $e.LastOk $Now); LastFail = (Format-SourceAge $e.LastFail $Now); Error = [string]$e.LastError; LastCode = [int]$e.LastCode
+            Since = $(if ($st -ne "OK" -and $null -ne $e.FirstFail) { Format-SourceAge $e.FirstFail $Now } else { "" })
+        }
+    }
+    return @($rows | Sort-Object @{ Expression = { $order[$_.State] } }, @{ Expression = { $kinds[$_.Kind] } }, Name)
+}
+
+function Format-SourceReport {
+    # text for the Datenquellen window and the diagnostics ZIP
+    param([hashtable]$Stats, [datetime]$Now, [datetime]$Since = [datetime]::MinValue)
+    $rows = @(Get-SourceRows -Stats $Stats -Now $Now)
+    $lines = New-Object System.Collections.Generic.List[string]
+    $bad = @($rows | Where-Object { $_.State -eq "ERR" }).Count; $warn = @($rows | Where-Object { $_.State -eq "WARN" }).Count
+    $head = if ($rows.Count -eq 0) { "Datenquellen: noch keine Anfragen" } elseif ($bad -gt 0) { "Datenquellen: {0} gestört, {1} mit letztem Fehler" -f $bad, $warn } elseif ($warn -gt 0) { "Datenquellen: {0} mit letztem Fehler" -f $warn } else { "Datenquellen: alle in Ordnung" }
+    $lines.Add($head)
+    if ($Since -ne [datetime]::MinValue) { $lines.Add(("Gezählt seit {0:dd.MM.yyyy HH:mm} (Start des Widgets)" -f $Since)) }
+    $lines.Add("")
+    $sym = @{ "OK" = "OK  "; "WARN" = "!!  "; "ERR" = "XX  "; "INFO" = "    " }
+    foreach ($r in $rows) {
+        $lines.Add(("{0}{1,-34} {2,5} ok {3,4} Fehler   letzte Antwort ok: {4}" -f $sym[$r.State], $r.Name, $r.Ok, $r.Fail, $r.LastOk).TrimEnd())
+        if ($r.State -ne "OK" -and $r.Error) {
+            $tail = if ($r.Streak -gt 1) { " ({0}x hintereinander, seit {1})" -f $r.Streak, $r.Since } else { "" }
+            $lines.Add(("      Fehler {0}: {1}{2}" -f $r.LastFail, $r.Error, $tail))
+            if ($r.Kind -eq "News" -and ($r.LastCode -eq 401 -or $r.LastCode -eq 403) -and $r.Streak -ge 3) { $lines.Add("      Die Seite sperrt das Widget. Unter Einstellungen > News-Feeds verwalten kannst du die Quelle ausschalten.") }
+            if ($r.LastCode -eq 429) { $lines.Add("      Der Anbieter bremst. Das Widget wartet automatisch länger zwischen den Anfragen.") }
+        }
+    }
+    $lines.Add("")
+    $lines.Add("OK = letzte Antwort in Ordnung, !! = letzte Antwort fehlerhaft, XX = 3 oder mehr Fehler hintereinander.")
+    $lines.Add("Yahoo Kurse: fällt query1 aus, versucht das Widget query2 (und umgekehrt).")
+    return ($lines -join "`r`n")
+}
+

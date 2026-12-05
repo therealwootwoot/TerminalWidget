@@ -463,6 +463,7 @@ function ConvertTo-JournalEntry {
         FxRate = $(if ($null -ne (& $num $Raw.FxRate)) { & $num $Raw.FxRate } else { 1.0 })
         FeeProfileId = (& $str $Raw.FeeProfileId "manual"); Spread = $(if ($null -ne (& $num $Raw.Spread)) { & $num $Raw.Spread } else { 0.0 })
         Note = (& $str $Raw.Note ""); ResultManual = [bool]$Raw.ResultManual; RiskManual = [bool]$Raw.RiskManual
+        Swing = [bool]$Raw.Swing   # 20.5: multi-day trade, kept apart from the intraday statistics
     }
 }
 
@@ -488,8 +489,9 @@ function Get-JournalGroup {
 function Get-JournalStats {
     # closed trades of one mode (practice or real) in one account currency.
     # A win is a result above zero. Hours are the hour of the entry. Drawdown: largest fall of the summed result from an earlier high (start = 0).
-    param([array]$Entries, [bool]$Practice, [string]$AccountCurrency = "EUR")
-    $mine = @(@($Entries) | Where-Object { $null -ne $_ -and [bool]$_.Practice -eq $Practice })
+    # 20.5: -Swing $true counts only swing trades, the default only intraday trades
+    param([array]$Entries, [bool]$Practice, [string]$AccountCurrency = "EUR", [bool]$Swing = $false)
+    $mine = @(@($Entries) | Where-Object { $null -ne $_ -and [bool]$_.Practice -eq $Practice -and [bool]$_.Swing -eq $Swing })
     $closed = @($mine | Where-Object { $null -ne $_.Result -and [string]$_.AccountCurrency -eq $AccountCurrency } |
         Sort-Object @{ Expression = { "{0} {1}" -f $(if ($_.ExitDate) { $_.ExitDate } else { $_.Date }), $(if ($_.ExitTime) { $_.ExitTime } else { $_.Time }) } }, Date, Time)
     $all = Get-JournalGroup -Items $closed -Name "all"
@@ -511,10 +513,10 @@ function Get-JournalStats {
 
 function Get-JournalDayResult {
     # summed result of the trades closed on one day
-    param([array]$Entries, [string]$Date, [bool]$Practice, [string]$AccountCurrency = "EUR")
+    param([array]$Entries, [string]$Date, [bool]$Practice, [string]$AccountCurrency = "EUR", [bool]$Swing = $false)
     $sum = 0.0
     foreach ($e in @($Entries)) {
-        if ($null -eq $e -or $null -eq $e.Result -or [bool]$e.Practice -ne $Practice -or [string]$e.AccountCurrency -ne $AccountCurrency) { continue }
+        if ($null -eq $e -or $null -eq $e.Result -or [bool]$e.Practice -ne $Practice -or [string]$e.AccountCurrency -ne $AccountCurrency -or [bool]$e.Swing -ne $Swing) { continue }
         $d = if ($e.ExitDate) { [string]$e.ExitDate } else { [string]$e.Date }
         if ($d -eq $Date) { $sum += [double]$e.Result }
     }
@@ -952,9 +954,9 @@ function ConvertTo-IntraTimeSec {
 function Get-JournalRuleBreaks {
     # closed trades of one mode and account currency; a trade can break several rules:
     # NoStop (no stop price), NoRisk (no risk amount), LowRR (planned reward/risk below the minimum),
-    # AfterLimit (entered after the day's closed result had already reached the daily loss limit)
-    param([array]$Entries, [bool]$Practice, [string]$AccountCurrency = "EUR", [double]$MinRewardRisk = 0.0, [double]$DailyLossLimit = 0.0)
-    $mine = @(@($Entries) | Where-Object { $null -ne $_ -and [bool]$_.Practice -eq $Practice -and [string]$_.AccountCurrency -eq $AccountCurrency -and $null -ne $_.Result })
+    # AfterLimit (entered after the day's closed result had already reached the daily loss limit; intraday only)
+    param([array]$Entries, [bool]$Practice, [string]$AccountCurrency = "EUR", [double]$MinRewardRisk = 0.0, [double]$DailyLossLimit = 0.0, [bool]$Swing = $false)
+    $mine = @(@($Entries) | Where-Object { $null -ne $_ -and [bool]$_.Practice -eq $Practice -and [string]$_.AccountCurrency -eq $AccountCurrency -and $null -ne $_.Result -and [bool]$_.Swing -eq $Swing })
     $out = @()
     foreach ($e in $mine) {
         $b = @()
@@ -964,7 +966,7 @@ function Get-JournalRuleBreaks {
             $risk = [math]::Abs([double]$e.Entry - [double]$e.Stop); $gain = [math]::Abs([double]$e.Target - [double]$e.Entry)
             if ($risk -gt 0 -and ($gain / $risk) -lt ($MinRewardRisk - 0.0001)) { $b += "LowRR" }
         }
-        if ($DailyLossLimit -gt 0 -and $e.Date -and $e.Time) {
+        if (-not $Swing -and $DailyLossLimit -gt 0 -and $e.Date -and $e.Time) {
             $before = 0.0
             foreach ($o in $mine) {
                 if ($o.Id -eq $e.Id) { continue }
@@ -981,12 +983,12 @@ function Get-JournalRuleBreaks {
 
 function Get-JournalWeek {
     # review of the calendar week (Monday to Sunday) that contains Date; trades count on their closing day
-    param([array]$Entries, [string]$Date, [bool]$Practice, [string]$AccountCurrency = "EUR")
+    param([array]$Entries, [string]$Date, [bool]$Practice, [string]$AccountCurrency = "EUR", [bool]$Swing = $false)
     $d = [DateTime]::ParseExact($Date, "yyyy-MM-dd", [System.Globalization.CultureInfo]::InvariantCulture)
     $mon = $d.AddDays(-((([int]$d.DayOfWeek) + 6) % 7))
     $from = $mon.ToString("yyyy-MM-dd"); $to = $mon.AddDays(6).ToString("yyyy-MM-dd")
     $items = @(@($Entries) | Where-Object {
-        if ($null -eq $_ -or $null -eq $_.Result -or [bool]$_.Practice -ne $Practice -or [string]$_.AccountCurrency -ne $AccountCurrency) { return $false }
+        if ($null -eq $_ -or $null -eq $_.Result -or [bool]$_.Practice -ne $Practice -or [string]$_.AccountCurrency -ne $AccountCurrency -or [bool]$_.Swing -ne $Swing) { return $false }
         $day = if ($_.ExitDate) { [string]$_.ExitDate } else { [string]$_.Date }
         return ([string]::CompareOrdinal($day, $from) -ge 0 -and [string]::CompareOrdinal($day, $to) -le 0)
     })
@@ -994,7 +996,7 @@ function Get-JournalWeek {
     $days = @()
     for ($i = 0; $i -lt 7; $i++) {
         $dd = $mon.AddDays($i).ToString("yyyy-MM-dd")
-        $days += [PSCustomObject]@{ Date = $dd; Result = (Get-JournalDayResult -Entries $items -Date $dd -Practice $Practice -AccountCurrency $AccountCurrency) }
+        $days += [PSCustomObject]@{ Date = $dd; Result = (Get-JournalDayResult -Entries $items -Date $dd -Practice $Practice -AccountCurrency $AccountCurrency -Swing $Swing) }
     }
     $best = $null; $worst = $null
     foreach ($e in $items) { if ($null -eq $best -or [double]$e.Result -gt [double]$best.Result) { $best = $e }; if ($null -eq $worst -or [double]$e.Result -lt [double]$worst.Result) { $worst = $e } }
@@ -1003,8 +1005,8 @@ function Get-JournalWeek {
 
 function Get-JournalSplits {
     # more splits of the closed trades: by instrument type, direction and weekday of the entry
-    param([array]$Entries, [bool]$Practice, [string]$AccountCurrency = "EUR")
-    $closed = @(@($Entries) | Where-Object { $null -ne $_ -and [bool]$_.Practice -eq $Practice -and [string]$_.AccountCurrency -eq $AccountCurrency -and $null -ne $_.Result })
+    param([array]$Entries, [bool]$Practice, [string]$AccountCurrency = "EUR", [bool]$Swing = $false)
+    $closed = @(@($Entries) | Where-Object { $null -ne $_ -and [bool]$_.Practice -eq $Practice -and [string]$_.AccountCurrency -eq $AccountCurrency -and $null -ne $_.Result -and [bool]$_.Swing -eq $Swing })
     $mk = { param($key) @($closed | Group-Object -Property $key | Sort-Object Name | ForEach-Object { Get-JournalGroup -Items @($_.Group) -Name $_.Name }) }
     return [PSCustomObject]@{
         ByInstrument = & $mk { if ($_.Instrument) { $_.Instrument } else { "-" } }
@@ -1294,4 +1296,117 @@ function Get-IntraSetupTemplates {
         [PSCustomObject]@{ Key = "VwapReclaim"; De = "VWAP zurückerobert"; En = "VWAP reclaim"; De2 = @("Kurs war unter dem VWAP und schließt wieder darüber", "Stop unter dem letzten Tief", "Kein Termin in der nächsten Stunde"); En2 = @("Price was below VWAP and closes back above", "Stop below the last low", "No event in the next hour") },
         [PSCustomObject]@{ Key = "Reversal"; De = "Umkehr"; En = "Reversal"; De2 = @("Starker Lauf in eine Richtung, dann Gegenkerze mit Volumen", "Marke aus Woche oder Monat in der Nähe", "Kleiner Stop, Ziel mindestens das Doppelte"); En2 = @("Strong run in one direction, then a counter bar with volume", "Week or month level nearby", "Small stop, target at least twice that") }
     )
+}
+
+# ------------------------------------------------------------------------------
+# 20.5: swing mode - multi-day trades with their own statistics and a daily-close
+# check of stop and target (a note only, no live alerts, no orders)
+# ------------------------------------------------------------------------------
+function Get-JournalHoldDays {
+    # calendar days from entry to exit (open trades: to AsOfDate); 0 = closed the same day, NaN without a valid date
+    param($Entry, [string]$AsOfDate = "")
+    $ci = [System.Globalization.CultureInfo]::InvariantCulture
+    $a = [DateTime]::MinValue; $b = [DateTime]::MinValue
+    if (-not [DateTime]::TryParseExact([string]$Entry.Date, "yyyy-MM-dd", $ci, [System.Globalization.DateTimeStyles]::None, [ref]$a)) { return [double]::NaN }
+    $to = if ($null -ne $Entry.Result -and $Entry.ExitDate) { [string]$Entry.ExitDate } elseif ($null -ne $Entry.Result) { [string]$Entry.Date } else { $AsOfDate }
+    if (-not [DateTime]::TryParseExact($to, "yyyy-MM-dd", $ci, [System.Globalization.DateTimeStyles]::None, [ref]$b)) { return [double]::NaN }
+    return [double][math]::Max(0, ($b - $a).Days)
+}
+
+function Get-SwingHoldBucket {
+    param([double]$Days)
+    if ([double]::IsNaN($Days)) { return "-" }
+    if ($Days -le 1) { return "0-1" }
+    if ($Days -le 5) { return "2-5" }
+    if ($Days -le 10) { return "6-10" }
+    if ($Days -le 20) { return "11-20" }
+    return "21+"
+}
+
+function Get-SwingStats {
+    # swing trades of one mode and account currency: the journal statistics plus holding time
+    # (average days of all, winning and losing closed trades, by holding-time bucket) and the open trades with their days so far
+    param([array]$Entries, [bool]$Practice, [string]$AccountCurrency = "EUR", [string]$AsOfDate = "")
+    $base = Get-JournalStats -Entries $Entries -Practice $Practice -AccountCurrency $AccountCurrency -Swing $true
+    $closed = @(@($Entries) | Where-Object { $null -ne $_ -and [bool]$_.Swing -and [bool]$_.Practice -eq $Practice -and [string]$_.AccountCurrency -eq $AccountCurrency -and $null -ne $_.Result })
+    $avg = {
+        param($items)
+        $v = @($items | ForEach-Object { Get-JournalHoldDays $_ } | Where-Object { -not [double]::IsNaN($_) })
+        if ($v.Count) { return [double](($v | Measure-Object -Sum).Sum / $v.Count) } else { return [double]::NaN }
+    }
+    $order = @{ "0-1" = 0; "2-5" = 1; "6-10" = 2; "11-20" = 3; "21+" = 4; "-" = 5 }
+    $byHold = @($closed | Group-Object -Property { Get-SwingHoldBucket (Get-JournalHoldDays $_) } | Sort-Object @{ Expression = { $order[$_.Name] } } | ForEach-Object { Get-JournalGroup -Items @($_.Group) -Name $_.Name })
+    $open = @(@($Entries) | Where-Object { $null -ne $_ -and [bool]$_.Swing -and [bool]$_.Practice -eq $Practice -and $null -eq $_.Result } | Sort-Object Date | ForEach-Object {
+            [PSCustomObject]@{ Id = $_.Id; Symbol = $_.Symbol; Date = $_.Date; Direction = $_.Direction; Entry = $_.Entry; Stop = $_.Stop; Target = $_.Target; Days = (Get-JournalHoldDays $_ $AsOfDate) } })
+    $longest = [double]::NaN
+    foreach ($e in $closed) { $h = Get-JournalHoldDays $e; if (-not [double]::IsNaN($h) -and ([double]::IsNaN($longest) -or $h -gt $longest)) { $longest = $h } }
+    return [PSCustomObject]@{
+        Stats = $base; AvgHoldDays = (& $avg $closed); AvgHoldWin = (& $avg @($closed | Where-Object { [double]$_.Result -gt 0 }))
+        AvgHoldLoss = (& $avg @($closed | Where-Object { [double]$_.Result -le 0 })); LongestHold = $longest; ByHold = $byHold; OpenTrades = $open
+    }
+}
+
+function Get-SwingCloseCutoff {
+    # last exchange day whose daily bar is complete: today once the regular session has ended, else yesterday
+    param($Tp, [long]$NowSec)
+    if ($null -eq $Tp) { return "" }
+    $today = Get-ExchangeLocalDate -Tp $Tp -TsSec $NowSec
+    $endDay = Get-ExchangeLocalDate -Tp $Tp -TsSec ([long]$Tp.RegEnd)
+    if ($NowSec -ge [long]$Tp.RegEnd -and $endDay -eq $today) { return $today.ToString("yyyy-MM-dd") }
+    return $today.AddDays(-1).ToString("yyyy-MM-dd")
+}
+
+function Get-SwingCheck {
+    # open swing trades whose last complete daily close is at or beyond the stop or the target.
+    # Daily: symbol -> daily bars (ConvertFrom-YahooOhlc); Cutoff: symbol -> last complete day (Get-SwingCloseCutoff).
+    # Options are skipped (their stop and target are premiums, not prices of the underlying).
+    param([array]$Entries, [hashtable]$Daily, [hashtable]$Cutoff)
+    $out = @()
+    foreach ($e in @($Entries)) {
+        if ($null -eq $e -or -not [bool]$e.Swing -or $null -ne $e.Result -or [string]$e.Instrument -eq "Option") { continue }
+        $sym = [string]$e.Symbol
+        if ($null -eq $Daily -or -not $Daily.ContainsKey($sym) -or $null -eq $Daily[$sym]) { continue }
+        $d = $Daily[$sym]
+        $cut = if ($null -ne $Cutoff -and $Cutoff.ContainsKey($sym)) { [string]$Cutoff[$sym] } else { "" }
+        $idx = -1
+        for ($i = @($d.Dates).Count - 1; $i -ge 0; $i--) {
+            $di = [string]$d.Dates[$i]
+            if ($cut -and [string]::CompareOrdinal($di, $cut) -gt 0) { continue }
+            if ([string]::CompareOrdinal($di, [string]$e.Date) -lt 0) { break }
+            $idx = $i; break
+        }
+        if ($idx -lt 0) { continue }
+        $close = [double]$d.Close[$idx]
+        $long = ([string]$e.Direction -ne "Short")
+        $kind = ""; $level = [double]::NaN
+        if ($null -ne $e.Stop -and $(if ($long) { $close -le [double]$e.Stop } else { $close -ge [double]$e.Stop })) { $kind = "Stop"; $level = [double]$e.Stop }
+        elseif ($null -ne $e.Target -and $(if ($long) { $close -ge [double]$e.Target } else { $close -le [double]$e.Target })) { $kind = "Target"; $level = [double]$e.Target }
+        if ($kind) { $out += [PSCustomObject]@{ Id = $e.Id; Symbol = $sym; Practice = [bool]$e.Practice; Kind = $kind; Close = $close; Level = $level; Date = [string]$d.Dates[$idx] } }
+    }
+    return $out
+}
+
+function Select-JournalPeriod {
+    # 20.7: journal entries whose entry date lies in the period of Today (yyyy-MM-dd).
+    # Period: All / Today / Week (Monday to Sunday) / Month; anything else = All.
+    param([array]$Entries, [string]$Period = "All", [string]$Today = "")
+    if ($Period -notin @("Today", "Week", "Month")) { return @($Entries | Where-Object { $null -ne $_ }) }
+    if (-not $Today) { $Today = (Get-Date).ToString("yyyy-MM-dd") }
+    $d = [datetime]::ParseExact($Today, "yyyy-MM-dd", [Globalization.CultureInfo]::InvariantCulture)
+    $from = $d; $to = $d
+    if ($Period -eq "Week") { $from = $d.AddDays(-((([int]$d.DayOfWeek) + 6) % 7)); $to = $from.AddDays(6) }
+    elseif ($Period -eq "Month") { $from = New-Object DateTime($d.Year, $d.Month, 1); $to = $from.AddMonths(1).AddDays(-1) }
+    $f = $from.ToString("yyyy-MM-dd"); $t = $to.ToString("yyyy-MM-dd")
+    return @($Entries | Where-Object { $null -ne $_ -and [string]::CompareOrdinal([string]$_.Date, $f) -ge 0 -and [string]::CompareOrdinal([string]$_.Date, $t) -le 0 })
+}
+
+function Compare-JournalSortValue {
+    # 20.7: sort order of two journal cells; numbers by value, numbers before text ("-", "offen"), text without case
+    param($A, $B)
+    $na = ($A -is [double] -or $A -is [int] -or $A -is [long]) -and -not [double]::IsNaN([double]$A)
+    $nb = ($B -is [double] -or $B -is [int] -or $B -is [long]) -and -not [double]::IsNaN([double]$B)
+    if ($na -and $nb) { return [math]::Sign([double]$A - [double]$B) }
+    if ($na) { return -1 }
+    if ($nb) { return 1 }
+    return [math]::Sign([string]::Compare([string]$A, [string]$B, [StringComparison]::OrdinalIgnoreCase))
 }
