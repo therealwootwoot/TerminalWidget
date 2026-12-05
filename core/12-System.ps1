@@ -476,6 +476,7 @@ function Get-WhatsNewItems {
         @("20.11", "Esc schließt jedes Fenster", "Jedes Fenster aus der gemeinsamen Dialog-Vorlage lässt sich mit Esc schließen.", ""),
         @("20.12", "Swing-Feinschliff, Tray-Countdown", "Swing-Auswertung mit längster Verlustserie. Das Tray-Symbol zeigt im Tooltip, wann die Börse öffnet oder schließt.", ""),
         @("20.13", "Depotübertrag und Korrektur Mitarbeiterkauf", "Portfolio > Position in anderes Depot übertragen. Korrektur: Der Marktkurs eines Mitarbeiterkaufs ging nach dem Neustart verloren.", ""),
+        @("20.14", "Steuer-Schätzung (KESt)", "Portfolio > Steuer-Schätzung (KESt): Veräußerungen, Dividenden, Verlustausgleich und Quellensteuer-Anrechnung als Schätzung für die Steuererklärung.", ""),
         @("20.0", "Woche und Monat im Intraday-Chart", "Im Intraday-Fenster schaltet 'Tag / Woche / Monat' den Chart um: 5 Handelstage in 5-Minuten-Kerzen oder 22 Tageskerzen, mit Wochen- und Monatshoch/-tief und denen der Vorperiode. Eigene Linien, Zonen und Notizen gelten in jedem Zeitraum.", "Intraday")
     )
     $cur = $null; $old = $null

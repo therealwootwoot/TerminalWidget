@@ -5250,6 +5250,40 @@ Describe "Data-source status (20.8)" {
     }
 }
 
+Describe "KESt estimate (20.14)" {
+    BeforeAll {
+        $mk = { param($d, $t, $ty, $s, $p, $f) [PSCustomObject]@{ Id = [Guid]::NewGuid().ToString("N"); Date = $d; Ticker = $t; Type = $ty; Shares = [double]$s; Price = [double]$p; Fee = [double]$f; Currency = "EUR"; Note = "" } }
+        $script:KTx = @(
+            (& $mk "2026-01-10" "AAA" "Kauf" 10 100 0), (& $mk "2026-06-01" "AAA" "Verkauf" 10 130 2),
+            (& $mk "2026-02-01" "BBB" "Kauf" 10 50 0), (& $mk "2026-05-01" "BBB" "Dividende" 0 100 20))
+    }
+    It "taxes gains and dividends at 27.5 percent and credits foreign tax up to 15 percent" {
+        $rep = Get-RealizedReport -Transactions $script:KTx -Year 2026 -Base "EUR"
+        $e = Get-KestEstimate -Report $rep
+        [math]::Round($e.Gains, 2) | Should -Be 300        # 298 + 2 sale fee added back
+        [math]::Round($e.DividendsGross, 2) | Should -Be 100
+        [math]::Round($e.CreditableTax, 2) | Should -Be 15
+        [math]::Round($e.ExcessTax, 2) | Should -Be 5
+        [math]::Round($e.TaxGross, 2) | Should -Be 110
+        [math]::Round($e.TaxDue, 2) | Should -Be 95
+    }
+    It "offsets losses against dividends and never gives a negative tax" {
+        $tx = @($script:KTx) + @((& $mk "2026-03-01" "CCC" "Kauf" 10 100 0), (& $mk "2026-07-01" "CCC" "Verkauf" 10 20 0))
+        $e = Get-KestEstimate -Report (Get-RealizedReport -Transactions $tx -Year 2026 -Base "EUR")
+        [math]::Round($e.SaleNet, 2) | Should -Be (300 - 800)
+        $e.TaxableBase | Should -BeLessThan 0
+        $e.TaxGross | Should -Be 0
+        $e.TaxDue | Should -Be 0
+        [math]::Round($e.LossUnused, 2) | Should -Be 400
+    }
+    It "is empty for a year without sales or dividends and the text mentions the result" {
+        $e = Get-KestEstimate -Report (Get-RealizedReport -Transactions $script:KTx -Year 2025 -Base "EUR")
+        $e.TaxDue | Should -Be 0
+        (Format-KestReport -Est $e) | Should -Match "GESCHÄTZTE NACHZAHLUNG"
+        (Format-KestReport -Est (Get-KestEstimate -Report (Get-RealizedReport -Transactions $script:KTx -Year 2026 -Base "EUR"))) | Should -Match "27,5|27\.5"
+    }
+}
+
 Describe "Depot transfer (20.13)" {
     BeforeAll {
         $script:TxA = @(

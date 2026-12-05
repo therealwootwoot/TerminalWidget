@@ -279,6 +279,76 @@ function Get-RealizedReport {
     }
 }
 
+function Get-KestEstimate {
+    # 20.14: estimate of the Austrian capital gains tax (KESt) for one year from the realized report.
+    # Not tax advice: a rough figure for the tax return (Beilage E1kv) of a foreign broker without KESt withholding.
+    # - gains and losses on sales offset each other, and losses also offset dividends (same year, no carry forward)
+    # - sale fees are not deductible in Austria (added back); buy fees stay in the cost here (the figure is a little low)
+    # - foreign withholding tax is credited up to Treaty (15 %) of the gross dividend; the excess is reclaimed at the source
+    param($Report, [double]$Rate = 0.275, [double]$Treaty = 0.15)
+    $sales = @(@($Report.Rows) | Where-Object { $null -ne $_ -and $_.Type -eq "Verkauf" })
+    $divs = @(@($Report.Rows) | Where-Object { $null -ne $_ -and $_.Type -eq "Dividende" })
+    $gains = 0.0; $losses = 0.0; $saleFees = 0.0
+    foreach ($s in $sales) {
+        $r = [double]$s.Result + [double]$s.Fee
+        if ($r -ge 0) { $gains += $r } else { $losses += $r }
+        $saleFees += [double]$s.Fee
+    }
+    $divGross = 0.0; $wht = 0.0; $credit = 0.0; $excess = 0.0
+    foreach ($d in $divs) {
+        $g = [double]$d.Proceeds; $w = [double]$d.Fee
+        $c = [math]::Min($w, $Treaty * $g)
+        $divGross += $g; $wht += $w; $credit += $c; $excess += ($w - $c)
+    }
+    $saleNet = $gains + $losses
+    $base = $saleNet + $divGross
+    $taxGross = [math]::Max(0.0, $base) * $Rate
+    $applied = [math]::Min($credit, $taxGross)
+    # per instrument
+    $by = @($sales | Group-Object -Property Ticker | Sort-Object Name | ForEach-Object {
+        $sum = 0.0; foreach ($x in @($_.Group)) { $sum += ([double]$x.Result + [double]$x.Fee) }
+        [PSCustomObject]@{ Ticker = $_.Name; Sales = @($_.Group).Count; Result = $sum } })
+    return [PSCustomObject]@{
+        Year = $Report.Year; Base = $Report.Base; Rate = $Rate; Treaty = $Treaty
+        Gains = $gains; Losses = $losses; SaleNet = $saleNet; SaleFees = $saleFees
+        DividendsGross = $divGross; WithholdingTax = $wht; CreditableTax = $credit; ExcessTax = $excess
+        TaxableBase = $base; TaxGross = $taxGross; CreditApplied = $applied; TaxDue = ($taxGross - $applied)
+        LossUnused = $(if ($base -lt 0) { -$base } else { 0.0 }); ByTicker = $by
+    }
+}
+
+function Format-KestReport {
+    param($Est)
+    $c = $Est.Base
+    $f = { param([double]$v) ("{0,12:N2} {1}" -f $v, $c) }
+    $l = New-Object System.Collections.Generic.List[string]
+    $l.Add(("STEUER-SCHÄTZUNG (KESt) {0}   Satz {1:0.0} %" -f $Est.Year, ($Est.Rate * 100)))
+    $l.Add("Nur eine Schätzung, keine Steuerberatung. Für Depots ohne KESt-Abzug (z. B. IBKR): Zahlen für die Steuererklärung (Beilage E1kv).")
+    $l.Add("")
+    $l.Add("VERÄUSSERUNGEN")
+    $l.Add(("  Gewinne                 " + (& $f $Est.Gains)))
+    $l.Add(("  Verluste                " + (& $f $Est.Losses)))
+    $l.Add(("  Saldo                   " + (& $f $Est.SaleNet)))
+    if ($Est.SaleFees -gt 0) { $l.Add(("  (Verkaufsgebühren {0:N2} {1} sind nicht abzugsfähig und schon dazugerechnet)" -f $Est.SaleFees, $c)) }
+    foreach ($t in @($Est.ByTicker)) { $l.Add(("    {0,-12} {1,2} Verkäufe {2}" -f $t.Ticker, $t.Sales, (& $f $t.Result))) }
+    $l.Add("")
+    $l.Add("DIVIDENDEN")
+    $l.Add(("  Brutto                  " + (& $f $Est.DividendsGross)))
+    $l.Add(("  Quellensteuer gezahlt   " + (& $f $Est.WithholdingTax)))
+    $l.Add(("  davon anrechenbar (bis {0:0} %) " -f ($Est.Treaty * 100)) + (& $f $Est.CreditableTax))
+    if ($Est.ExcessTax -gt 0.005) { $l.Add(("  Über {0:0} % hinaus: {1:N2} {2} beim Quellenstaat zurückfordern" -f ($Est.Treaty * 100), $Est.ExcessTax, $c)) }
+    $l.Add("")
+    $l.Add("ERGEBNIS")
+    $l.Add(("  Steuerpflichtig (nach Verlustausgleich) " + (& $f $Est.TaxableBase)))
+    $l.Add(("  KESt {0:0.0} %           " -f ($Est.Rate * 100)) + (& $f $Est.TaxGross))
+    $l.Add(("  minus anrechenbare Quellensteuer " + (& $f $Est.CreditApplied)))
+    $l.Add(("  GESCHÄTZTE NACHZAHLUNG  " + (& $f $Est.TaxDue)))
+    if ($Est.LossUnused -gt 0.005) { $l.Add(("  Netto-Verlust {0:N2} {1}: kein Vortrag ins nächste Jahr, aber Verlustausgleich mit anderen Kapitalerträgen bei der Veranlagung." -f $Est.LossUnused, $c)) }
+    $l.Add("")
+    $l.Add("Rechenweg: Verkaufsergebnis laut Jahresreport (Durchschnittskosten, Wechselkurs am Buchungstag). Gebühren beim Kauf stecken noch im Einstand; die Schätzung liegt dadurch etwas zu niedrig.")
+    return ($l -join "`r`n")
+}
+
 function Get-ReportCurrencies {
     # Currencies (other than EUR) whose FX history the report needs
     param([array]$Transactions, [int]$Year, [string]$Base = "EUR")

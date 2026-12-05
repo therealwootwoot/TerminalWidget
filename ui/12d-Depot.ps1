@@ -480,8 +480,26 @@ function Show-DepotTransferDialog {
     } else { $dlg.Dispose() }
 }
 
+function Show-KestDialog {
+    # 20.14: estimate of the Austrian capital gains tax for one year (from the realized report)
+    $y = Read-TextInput -Title "Steuer-Schätzung (KESt)" -Prompt "Für welches Jahr?" -Value ([string](Get-Date).Year) -Validate { param($t) $v = 0; if (-not [int]::TryParse($t.Trim(), [ref]$v) -or $v -lt 2000 -or $v -gt 2100) { "Bitte ein Jahr wie 2026 eingeben." } else { "" } }
+    if (-not $y) { return }
+    $base = [string]$script:Config.Currency; if (-not $base) { $base = "EUR" }
+    try {
+        $fb = @{}
+        foreach ($k in $script:FxFromEur.Keys) { $fb[$k] = [double]$script:FxFromEur[$k] }
+        $rep = Get-RealizedReport -Transactions $script:Transactions.ToArray() -Year ([int]$y) -Base $base -History (Get-FxHistoryMap) -FallbackFromEur $fb -Splits (Get-SplitMap)
+        $est = Get-KestEstimate -Report $rep
+        $txt = Format-KestReport -Est $est
+        if (@($rep.Warnings).Count -gt 0) { $txt += "`r`n`r`nHinweise aus dem Jahresreport:`r`n  " + (@($rep.Warnings) -join "`r`n  ") }
+    } catch { $txt = "Die Schätzung ging schief: " + $_.Exception.Message; Write-WidgetLog "KESt: $($_.Exception.Message)" "WARN" }
+    if ($script:SmokeMode) { Write-WidgetLog ("KESt`r`n" + $txt); return }
+    Show-HelpTextDialog -Title ("Steuer-Schätzung (KESt) {0}" -f $y) -Text $txt
+}
+
 # ---- menu ----
 Add-BarLine $mbPort
+[void](Add-BarItem $mbPort "Steuer-Schätzung (KESt) ..." { Show-KestDialog })
 [void](Add-BarItem $mbPort "Position in anderes Depot übertragen ..." { Show-DepotTransferDialog })
 [void](Add-BarItem $mbPort "Ziele und Kosten ..." { Show-GoalsCostsDialog })
 [void](Add-BarItem $mbPort "Watchlist exportieren (CSV) ..." { Export-WatchlistCsv })

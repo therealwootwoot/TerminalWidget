@@ -935,7 +935,7 @@ function Update-AnalysisDividends {
         $fb = @{}
         foreach ($k in $script:FxFromEur.Keys) { $fb[$k] = [double]$script:FxFromEur[$k] }
         $rep = Get-RealizedReport -Transactions $script:Transactions.ToArray() -Year (Get-Date).Year -Base $base -History (Get-FxHistoryMap) -FallbackFromEur $fb -Splits (Get-SplitMap)
-        $recv = [double]$rep.DividendsGross
+        $recv = [double]$rep.Totals.DividendsGross   # 20.14: was $rep.DividendsGross (always 0)
     } catch { Write-WidgetLog "Dividends received: $($_.Exception.Message)" "WARN" }
 
     $ac.DivForecast = [double]$tot.Income
