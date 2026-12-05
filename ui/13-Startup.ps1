@@ -3022,7 +3022,8 @@ try {
             $now = [long]$script:StallWatch.ElapsedMilliseconds
             $gap = $now - $script:StallLastMs
             $script:StallLastMs = $now
-            if ($gap -gt 2500) { Write-WidgetLog ("UI-Stall: {0} ms ohne Rückmeldung (Programmzeit {1:N0} s)" -f $gap, ($now / 1000)) "WARN" }
+            if ($gap -gt 60000) { Write-WidgetLog ("Ruhezustand oder Sperre: {0:N0} s ohne Rückmeldung (kein Hänger)" -f ($gap / 1000)) "INFO" }
+            elseif ($gap -gt 2500) { Write-WidgetLog ("UI-Stall: {0} ms ohne Rückmeldung (Programmzeit {1:N0} s)" -f $gap, ($now / 1000)) "WARN" }
         } catch { }
     })
     $script:StallTimer.Start()

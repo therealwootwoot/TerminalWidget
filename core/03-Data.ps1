@@ -942,6 +942,17 @@ function Get-SourceName {
     if ($h -like "*ntfy.sh" -or $h -like "*telegram.org") { return @{ Name = "Handy-Push"; Kind = "Other" } }
     if ($h -like "*github*") { return @{ Name = "Update-Prüfung"; Kind = "Other" } }
     if ($h.StartsWith("www.")) { $h = $h.Substring(4) }
+    if ($h -eq "news.google.com") {
+        # several Google News searches (e.g. site:cash.ch) are different sources: name them by the search
+        $q = [System.Text.RegularExpressions.Regex]::Match($u.Query, '[?&]q=([^&]*)')
+        if ($q.Success) {
+            $term = [uri]::UnescapeDataString($q.Groups[1].Value.Replace("+", " ")).Trim()
+            $site = [System.Text.RegularExpressions.Regex]::Match($term, 'site:(\S+)')
+            $label = if ($site.Success) { $site.Groups[1].Value } else { $term }
+            if ($label.Length -gt 30) { $label = $label.Substring(0, 30) }
+            if ($label) { return @{ Name = "News: Google ($label)"; Kind = "News" } }
+        }
+    }
     return @{ Name = "News: $h"; Kind = "News" }
 }
 

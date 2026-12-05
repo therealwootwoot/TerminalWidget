@@ -451,6 +451,7 @@ function Get-WhatsNewItems {
         @("20.3", "Woche in 15 Min oder 1 Std", "Im Fenster Handel hat die Woche jetzt eine Kerzengröße: 5 Min, 15 Min (Standard) oder 1 Std, oben rechts neben Tag / Woche / Monat. Stundenkerzen beginnen mit der Börseneröffnung. Auch im Replay als Woche wählbar.", "Intraday"),
         @("20.2", "Einheitliche Oberfläche", "Gemeinsame Regeln für Farben, Abstände und Schrift. Das Fenster Handel hat Reiter links und den Zeitraum-Schalter rechts, gleiche Abstände auf allen Seiten, Hauptknöpfe in der Akzentfarbe; Warnbalken mit lesbarer Schrift; Text auf Akzent-Knöpfen in allen Designs lesbar.", "Intraday"),
         @("20.8.1", "IBKR-Import geprüft", "Flex-Bericht mit Tagesauszügen: offene Positionen nur vom neuesten Tag. Devisenzeilen werden nicht gebucht, sondern gezählt. Test-Skript für IBKR korrigiert.", ""),
+        @("20.9", "Abnahme-Korrekturen", "Ruhezustand wird im Protokoll nicht mehr als Hänger gemeldet. Google-News-Quellen heißen in der Datenquellen-Ansicht nach ihrer Suche.", ""),
         @("20.0", "Woche und Monat im Intraday-Chart", "Im Intraday-Fenster schaltet 'Tag / Woche / Monat' den Chart um: 5 Handelstage in 5-Minuten-Kerzen oder 22 Tageskerzen, mit Wochen- und Monatshoch/-tief und denen der Vorperiode. Eigene Linien, Zonen und Notizen gelten in jedem Zeitraum.", "Intraday")
     )
     $cur = $null; $old = $null

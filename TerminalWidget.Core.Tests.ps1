@@ -5202,6 +5202,8 @@ Describe "Data-source status (20.8)" {
         (Get-SourceName "https://api.twelvedata.com/time_series?symbol=X").Kind | Should -Be "Provider"
         (Get-SourceName "https://finnhub.io/api/v1/quote?symbol=X").Name | Should -Be "Finnhub"
         (Get-SourceName "https://www.finanzen.ch/rss/news").Name | Should -Be "News: finanzen.ch"
+        (Get-SourceName "https://news.google.com/rss/search?q=site:cash.ch+ABB&hl=de").Name | Should -Be "News: Google (cash.ch)"
+        (Get-SourceName "https://news.google.com/rss/search?q=site:finanzen.net+ABB").Name | Should -Be "News: Google (finanzen.net)"
         (Get-SourceName "kein link").Name | Should -Be "?"
     }
     It "judges one answer" {
